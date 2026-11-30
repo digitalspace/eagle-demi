@@ -19,6 +19,7 @@ const PROD_PARAMS = read('azure/main.prod.bicepparam');
 const DEPLOY = read('scripts/deploy-infra.sh', '#');
 const COSMOS_MODULE = read('azure/modules/cosmos-nosql.bicep');
 const BLOBS = 'Microsoft.Storage/storageAccounts/blobServices/containers/blobs';
+const CONTAINER = '@Resource[Microsoft.Storage/storageAccounts/blobServices/containers:name]';
 
 const DEFENDER = resourceBlock(MODULE, 'defenderForStorage');
 
@@ -279,20 +280,23 @@ test('the intake account is keyless and uploads stay private to the account', ()
   assert.match(resourceBlock(MODULE, 'blobService'), /deleteRetentionPolicy: \{\n {6}enabled: true/);
 });
 
-test('the API identity cannot read an unscanned blob or mark one clean', () => {
-  const grant = resourceBlock(MODULE, 'apiBlobContributor');
-  assert.match(grant, /condition: apiCondition\n {4}conditionVersion: '2\.0'/);
-  // Without this clause an upload SAS carrying tag rights could set the result tag itself.
-  assert.match(MODULE, /\/tags&\$keys\$&\] ForAllOfAllValues:StringNotEquals \{\\'\$\{scanResultTag\}\\'\}/);
-  assert.match(resourceBlock(MODULE, 'apiBlobDelegator'), /principalId: apiPrincipalId/);
+// Neither Contributor nor Delegator grants blobs/tags/write, so the API identity (and any SAS it signs)
+// cannot set the scan-result tag. Owner would let it mark a file clean.
+test('the API identity holds only Contributor with apiCondition and Delegator, never Owner', () => {
+  assert.strictEqual(moduleString('blobDelegatorRoleId'), 'db58b8e5-c6ad-4a2a-8342-4190687cbf4a');
+  const grants = roleAssignments().filter(({ block }) => /principalId: apiPrincipalId\n/.test(block));
+  assert.deepStrictEqual(grants.map((g) => g.symbol).sort(), ['apiBlobContributor', 'apiBlobDelegator']);
+  for (const { symbol, block } of grants) {
+    assert.match(block, /roleDefinitions', (blobDataContributorRoleId|blobDelegatorRoleId)\)/, symbol);
+  }
+  assert.match(resourceBlock(MODULE, 'apiBlobContributor'), /condition: apiCondition\n {4}conditionVersion: '2\.0'/);
 });
 
 test('the API identity ABAC condition', async (t) => {
-  const CONTAINER = '@Resource[Microsoft.Storage/storageAccounts/blobServices/containers:name]';
   const clauses = apiConditionClauses();
 
-  await t.test('has exactly three AND clauses', () => {
-    assert.strictEqual(clauses.length, 3);
+  await t.test('has exactly two AND clauses', () => {
+    assert.strictEqual(clauses.length, 2);
   });
 
   // Listing is excluded so the API can still enumerate incoming; the blob read itself stays gated.
@@ -318,12 +322,6 @@ test('the API identity ABAC condition', async (t) => {
     assert.ok(clauses[1].endsWith(`OR ( ${CONTAINER} StringEquals 'incoming' ) )`), clauses[1]);
   });
 
-  await t.test('clause 3 denies tag writes unless none of them sets the scan-result tag', () => {
-    assert.strictEqual(clauses[2],
-      `( ${collapse(conditionText('tagHeaderDeny'))} OR ` +
-      `( @Request[${BLOBS}/tags&$keys$&] ForAllOfAllValues:StringNotEquals {'Malware scanning scan result'} ) )`);
-  });
-
   // The quarantine copy runs as demi-intake-<env>, which is the only identity that may touch these.
   await t.test('names neither quarantine nor deadletter', () => {
     assert.doesNotMatch(clauses.join(' '), /quarantine|deadletter/);
@@ -337,26 +335,27 @@ test('demi-intake-<env> reads tags but can never write one', async (t) => {
     `( !(ActionMatches{'${BLOBS}/write'} AND SubOperationMatches{'Blob.Write.WithTagHeaders'}) ` +
     `AND !(ActionMatches{'${BLOBS}/add/action'} AND SubOperationMatches{'Blob.Write.WithTagHeaders'}) )`;
 
-  await t.test('the Contributor deny covers both tag-header writes, with no OR branch', () => {
-    const deny = collapse(conditionText('tagHeaderDeny'));
-    assert.strictEqual(deny, HEADER_DENY);
-    assert.doesNotMatch(deny, /\bOR\b/);
-  });
-
   await t.test('the Owner deny adds Set Blob Tags, with no OR branch', () => {
     const deny = collapse(conditionText('tagWriteDeny'));
     assert.strictEqual(deny, `( ${HEADER_DENY} AND !(ActionMatches{'${BLOBS}/tags/write'}) )`);
     assert.doesNotMatch(deny, /\bOR\b/);
   });
 
-  const grants = { intakeBlobContributor: 'tagHeaderDeny', intakeTagReader: 'tagWriteDeny' };
-  for (const [symbol, deny] of Object.entries(grants)) {
-    await t.test(`${symbol} carries ${deny}`, () => {
-      const grant = resourceBlock(MODULE, symbol);
-      assert.match(grant, /principalId: intakeIdentity\.properties\.principalId\n/);
-      assert.match(grant, new RegExp(`condition: ${deny}\\n {4}conditionVersion: '2\\.0'`));
-    });
-  }
+  await t.test('intakeTagReader carries tagWriteDeny', () => {
+    const grant = resourceBlock(MODULE, 'intakeTagReader');
+    assert.match(grant, /principalId: intakeIdentity\.properties\.principalId\n/);
+    assert.match(grant, /condition: tagWriteDeny\n {4}conditionVersion: '2\.0'/);
+  });
+
+  // Reads and deletes in incoming must stay outside the clause; the copy into quarantine is its only write.
+  await t.test('the Contributor grant allows writes only into quarantine', () => {
+    const grant = resourceBlock(MODULE, 'intakeBlobContributor');
+    assert.match(grant, /principalId: intakeIdentity\.properties\.principalId\n/);
+    assert.match(grant, /condition: intakeCondition\n {4}conditionVersion: '2\.0'/);
+    assert.strictEqual(collapse(conditionText('intakeCondition')),
+      `( ( !(ActionMatches{'${BLOBS}/write'}) AND !(ActionMatches{'${BLOBS}/add/action'}) ) ` +
+      `OR ( ${CONTAINER} StringEquals 'quarantine' ) )`);
+  });
 
   // Data Contributor has no blobs/tags/read, so Owner is the grant that lets the sweep read the tag.
   await t.test('Owner is granted on incoming only', () => {
@@ -368,11 +367,15 @@ test('demi-intake-<env> reads tags but can never write one', async (t) => {
   });
 });
 
+/** Every role assignment in the module, as { symbol, block }. */
+function roleAssignments() {
+  return [...MODULE.matchAll(/^resource (\w+) 'Microsoft\.Authorization\/roleAssignments@/gm)]
+    .map((m) => ({ symbol: m[1], block: resourceBlock(MODULE, m[1]) }));
+}
+
 /** Every role assignment in the module with the given role id var, as { symbol, condition text }. */
 function conditionsForRole(roleVar) {
-  const symbols = [...MODULE.matchAll(/^resource (\w+) 'Microsoft\.Authorization\/roleAssignments@/gm)].map((m) => m[1]);
-  return symbols
-    .map((symbol) => ({ symbol, block: resourceBlock(MODULE, symbol) }))
+  return roleAssignments()
     .filter(({ block }) => block.includes(`roleDefinitions', ${roleVar})`))
     .map(({ symbol, block }) => {
       const cond = /condition: (\w+)\n/.exec(block);
@@ -382,13 +385,14 @@ function conditionsForRole(roleVar) {
 }
 
 // Azure rejects a condition that names an action its role does not grant (InvalidRoleAssignmentCondition).
-test('each tag-write deny names only actions its role grants', async (t) => {
-  await t.test('no Data Contributor condition names blobs/tags/write', () => {
+test('each role assignment condition fits its role', async (t) => {
+  // Data Contributor cannot set a tag, so a tag clause on it only refuses tagless uploads and copies.
+  await t.test('no Data Contributor condition names a tag write or a request tag', () => {
     assert.strictEqual(moduleString('blobDataContributorRoleId'), 'ba92f5b4-2d11-453d-a403-e96b0029c9fe');
     const grants = conditionsForRole('blobDataContributorRoleId');
     assert.deepStrictEqual(grants.map((g) => g.symbol).sort(), ['apiBlobContributor', 'intakeBlobContributor']);
     for (const { symbol, text } of grants) {
-      assert.doesNotMatch(text, /blobs\/tags\/write/, symbol);
+      assert.doesNotMatch(text, /blobs\/tags\/write|Blob\.Write\.WithTagHeaders|@Request\[[^\]]*\/blobs\/tags/, symbol);
     }
   });
 

@@ -224,11 +224,14 @@ test('an untagged blob over 2 GiB is quarantined and rejected too-large on the f
   assert.strictEqual(results(logs).rejected, 1);
 });
 
-test('"No threats found" releases', async (t) => {
+test('"No threats found" releases and logs the tag key names once', async (t) => {
   const blob = tagged('No threats found');
-  const { store, account, nrs, deps } = setup(t, [recent('a')], { a: blob });
+  const { store, account, nrs, logs, deps } = setup(t, [recent('a')], { a: blob });
+  // A fresh module: the key line logs once per process, so an earlier case may already have used it.
+  delete require.cache[require.resolve('../../src/intake/sweep')];
+  const { sweep: freshSweep } = require('../../src/intake/sweep');
 
-  await sweep(deps, NOW);
+  await freshSweep(deps, NOW);
 
   const settled = store.rows.get('a');
   assert.strictEqual(settled.scanStatus, 'clean');
@@ -236,6 +239,9 @@ test('"No threats found" releases', async (t) => {
   assert.strictEqual(settled.scannedAt, new Date(NOW).toISOString());
   assert.deepStrictEqual(nrs.objects.get(settled.s3Key).bytes, blob.bytes);
   assert.strictEqual(account.containers.incoming.has('a'), false);
+  assert.deepStrictEqual(logs.info.filter(l => l.message === '[intake] scan result tag key').map(l => l.meta), [
+    { key: 'Malware scanning scan result', keys: ['Malware scanning scan result', 'Malware scanning scan time'] }
+  ]);
 });
 
 test('clean tag with scan time before lastModified stays pending and logs \'scan older than blob\' once', async (t) => {
