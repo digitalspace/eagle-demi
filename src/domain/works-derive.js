@@ -6,6 +6,8 @@ const works = require('../repositories/works');
 const { logger } = require('../utils/logger');
 const { publicWorksOf } = require('../seed/track-mappers');
 const { timeLimitsOf } = require('./works-time-limit');
+const { activityGroupOf } = require('./workplans-activity');
+const { TRACK_STAFF_ID } = require('./track-work-staff');
 const {
   OVERRIDE_MARKER_ID, hiddenByOverride, listOf, overrideShown, sourceOf, validateMarker
 } = require('./work-model');
@@ -117,17 +119,24 @@ function sheetCountsOf(sheetWorks) {
 /** Largest id list one cross-partition IN query takes. */
 const ID_BATCH = 200;
 
-/** Each of `rows` with its live works and checked override marker; one works query and one marker query per ID_BATCH rows. */
-async function storedAcross(rows) {
+const byProjectOf = docs => new Map(docs.map(doc => [String(doc.projectId), doc]));
+
+/**
+ * Each of `rows` with its live works, checked override marker and, `withStaff`, its Track staff by work id;
+ * one works query, one marker query and one staff query per ID_BATCH rows.
+ */
+async function storedAcross(rows, { withStaff = false } = {}) {
   const out = [];
   for (let i = 0; i < rows.length; i += ID_BATCH) {
     const batch = rows.slice(i, i + ID_BATCH);
     const ids = batch.map(row => String(row.id));
     const storedOf = Map.groupBy(await works.listForReadAcross(ids), work => String(work.projectId));
-    const markers = new Map((await works.getEach(ids, OVERRIDE_MARKER_ID)).map(doc => [String(doc.projectId), doc]));
+    const markers = byProjectOf(await works.getEach(ids, OVERRIDE_MARKER_ID));
+    const staffDocs = withStaff ? byProjectOf(await works.getEach(ids, TRACK_STAFF_ID)) : new Map();
     out.push(...batch.map((row) => {
       const projectId = String(row.id);
-      return { row, projectId, stored: storedOf.get(projectId) || [], marker: checkedMarker(projectId, markers.get(projectId)) };
+      return { row, projectId, stored: storedOf.get(projectId) || [], marker: checkedMarker(projectId, markers.get(projectId)),
+        staff: staffDocs.get(projectId)?.works ?? {} };
     }));
   }
   return out;
@@ -253,6 +262,17 @@ function workplanOf(project, work, doc, today) {
   };
 }
 
+const STAFF_KEYS = ['name', 'role', 'username', 'email'];
+
+/** A Track work's team and staff from its project's staff document; none for a sheet work or a work it lacks. */
+function teamOf(work, staffByWorkId) {
+  const entry = work.source === 'track' && Object.hasOwn(staffByWorkId, work.workId) ? staffByWorkId[work.workId] : null;
+  return {
+    team: entry?.team ?? null,
+    staff: listOf(entry?.staff).map(person => Object.fromEntries(STAFF_KEYS.map(key => [key, person?.[key] ?? null])))
+  };
+}
+
 /**
  * The outcome of a sheet work with none, taken from the Track works it replaces when they agree on exactly one,
  * with `outcomeFrom: 'track'`; otherwise the work's own outcome and `outcomeFrom: null`.
@@ -265,19 +285,24 @@ function outcomeWithTwins(work, workById) {
 }
 
 /**
- * Every shown work, Track and sheet, of each of `rows` in the slim Workplans shape, sorted by `projectId`. Track works
+ * Every shown work, Track and sheet, of each of `rows` in the slim Workplans shape, sorted by `projectId`, each with
+ * its project's `activityGroup` from its shown works and `row.eacDecision`, which the caller redacts first. Track works
  * the sheet override hides are left out; stored works are not changed. Staff only; reads no WORKS_READ_SOURCES.
  */
 async function workplansOf(rows, today) {
   if (!rows.length) return [];
   const catalog = await catalogOf();
-  return (await storedAcross(rows)).sort(byProjectId).flatMap(({ row, projectId, stored, marker }) => {
+  return (await storedAcross(rows, { withStaff: true })).sort(byProjectId).flatMap(({ row, projectId, stored, marker, staff }) => {
     const storedById = new Map(stored.map(doc => [doc.id, doc]));
-    const project = { projectId, projectName: row.name ?? null, eagleId: row.eagleId ?? null };
     const marked = markedWorksFrom(stored, marker, row, catalog).works;
     const workById = new Map(marked.map(work => [work.workId, work]));
-    return marked.filter(work => work.shownAfterFlip)
-      .map(work => workplanOf(project, { ...work, ...outcomeWithTwins(work, workById) }, storedById.get(work.workId), today));
+    const shown = marked.filter(work => work.shownAfterFlip);
+    const project = { projectId, projectName: row.name ?? null, eagleId: row.eagleId ?? null,
+      activityGroup: activityGroupOf(row, shown) };
+    return shown.map(work => ({
+      ...workplanOf(project, { ...work, ...outcomeWithTwins(work, workById) }, storedById.get(work.workId), today),
+      ...teamOf(work, staff)
+    }));
   });
 }
 
