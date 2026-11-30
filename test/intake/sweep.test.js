@@ -25,7 +25,7 @@ const UPLOADED = new Date(NOW - 10 * MINUTE);
 
 /** A blob uploaded at UPLOADED and tagged by Defender a minute later, unless `scanTime` says otherwise. */
 function tagged(result, { scanTime = new Date(UPLOADED.getTime() + MINUTE).toISOString(),
-  resultKey = 'Malware scanning scan result', timeKey = 'Malware scanning scan time' } = {}) {
+  resultKey = 'Malware Scanning scan result', timeKey = 'Malware Scanning scan time UTC' } = {}) {
   return {
     bytes: Buffer.from(`%PDF ${result}`), etag: '"0x2"', contentType: 'application/pdf',
     lastModified: UPLOADED, tags: { [resultKey]: result, [timeKey]: scanTime }
@@ -240,7 +240,7 @@ test('"No threats found" releases and logs the tag key names once', async (t) =>
   assert.deepStrictEqual(nrs.objects.get(settled.s3Key).bytes, blob.bytes);
   assert.strictEqual(account.containers.incoming.has('a'), false);
   assert.deepStrictEqual(logs.info.filter(l => l.message === '[intake] scan result tag key').map(l => l.meta), [
-    { key: 'Malware scanning scan result', keys: ['Malware scanning scan result', 'Malware scanning scan time'] }
+    { key: 'Malware Scanning scan result', keys: ['Malware Scanning scan result', 'Malware Scanning scan time UTC'] }
   ]);
 });
 
@@ -305,8 +305,9 @@ test('getTags 403 counts failed, the row stays pending, and the next row still r
 
 test('a lowercase or uppercase key is read', async (t) => {
   const lower = tagged('No threats found',
-    { resultKey: 'malware scanning scan result', timeKey: 'malware scanning scan time' });
-  const upper = tagged('Malicious', { resultKey: 'MALWARE SCANNING SCAN RESULT', timeKey: 'MALWARE SCANNING SCAN TIME' });
+    { resultKey: 'malware scanning scan result', timeKey: 'malware scanning scan time utc' });
+  const upper = tagged('Malicious',
+    { resultKey: 'MALWARE SCANNING SCAN RESULT', timeKey: 'MALWARE SCANNING SCAN TIME UTC' });
   const { store, deps } = setup(t, [recent('lower'), recent('upper')], { lower, upper });
 
   await sweep(deps, NOW);

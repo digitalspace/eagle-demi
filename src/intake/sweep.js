@@ -18,8 +18,8 @@ const MAX_ROWS = 500;
 // host.json functionTimeout is 30 minutes; the timeout pass and month line need the rest.
 const RESULT_BUDGET_MS = 20 * 60 * 1000;
 const UPLOAD_GRACE_MS = (UPLOAD_LINK_SECONDS + 5 * 60) * 1000;
-const RESULT_TAG = 'malware scanning scan result';
-const TIME_TAG = 'malware scanning scan time';
+const RESULT_TAG = 'Malware Scanning scan result';
+const TIME_TAG = 'Malware Scanning scan time UTC';
 
 let resultKeyLogged = false;
 
@@ -63,7 +63,7 @@ async function sweepRow(row, { store, blobs }, summary) {
 
 /** The tag named `name`, matched case-insensitively, as `{ key, value }`, or null. */
 function findTag(tags, name) {
-  const key = Object.keys(tags).find(k => k.toLowerCase() === name);
+  const key = Object.keys(tags).find(k => k.toLowerCase() === name.toLowerCase());
   return key === undefined ? null : { key, value: tags[key] };
 }
 

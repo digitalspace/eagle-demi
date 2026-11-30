@@ -104,7 +104,7 @@ test('Defender settings match the intake plan table', async (t) => {
 
   await t.test('writes the result as a blob index tag, which the sweep and the ABAC condition read', () => {
     assert.match(DEFENDER, /blobScanResultsOptions: 'blobIndexTags'/);
-    assert.match(MODULE, /var scanResultTag = 'Malware scanning scan result'/);
+    assert.match(MODULE, /var scanResultTag = 'Malware Scanning scan result'/);
     assert.match(MODULE, /tags:\$\{scanResultTag\}<\$key_case_sensitive\$>\] StringEquals \\'No threats found\\'/);
   });
 
@@ -308,7 +308,7 @@ test('the API identity ABAC condition', async (t) => {
   await t.test('clause 1 allows a read only in incoming and only once tagged clean', () => {
     assert.ok(clauses[0].endsWith(
       `OR ( ${CONTAINER} StringEquals 'incoming' AND ` +
-      `@Resource[${BLOBS}/tags:Malware scanning scan result<$key_case_sensitive$>] StringEquals 'No threats found' ) )`),
+      `@Resource[${BLOBS}/tags:Malware Scanning scan result<$key_case_sensitive$>] StringEquals 'No threats found' ) )`),
       clauses[0]);
   });
 
