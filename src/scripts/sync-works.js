@@ -33,7 +33,7 @@ async function writeOne(projectId, id, stored, decide, live) {
       const { status } = decided.tombstone
         ? await works.tombstone(current, guard(current))
         : await works.save(decided.doc, guard(current));
-      // Another owner took the document over (or holds the id); Track no longer writes it.
+      // Another owner took the document over (or holds the id); Track leaves it alone.
       return { status: status === 'foreign' ? 'adopted' : status };
     },
     onLost: (_current, attempt) =>

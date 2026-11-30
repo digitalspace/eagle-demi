@@ -1,9 +1,6 @@
 'use strict';
 
-/**
- * Read-only upstream loaders for the seed: Track, eagle-api, checked-in boundaries.
- * All I/O lives here so `transform.js` and `merge/project.js` stay pure and testable.
- */
+// Read-only seed loaders (Track, eagle-api, boundaries); all I/O lives here so the transforms stay pure.
 
 const fs = require('fs');
 const path = require('path');
@@ -21,10 +18,7 @@ const {
 const EAGLE_API_BASE = process.env.EAGLE_API_BASE ||
   'https://eagle-dev.apps.silver.devops.gov.bc.ca/api/public';
 
-/**
- * The API caps pageSize at 100 regardless of what is requested — asking for 1000 silently
- * returns 100, which makes a naive loop appear to work while reading a tenth of the data.
- */
+/** The API caps pageSize at 100: asking for more silently returns 100 rows a page. */
 const PAGE_SIZE = 100;
 
 const FETCH_TIMEOUT_MS = parseInt(process.env.SEED_FETCH_TIMEOUT_MS || '120000', 10);
