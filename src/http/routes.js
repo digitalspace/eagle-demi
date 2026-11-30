@@ -10,6 +10,7 @@ const {
   requireWrite, requireAdmin, requireRole, requireEagleMirror, requireEngageWriter, requirePdfTitleWorker
 } = require('../middleware/require-roles');
 const { credentialsMiddleware } = require('../middleware/credentials');
+const { isDevOrTest } = require('../domain/track-work-staff');
 // The sealed compartment's own verifier. NOT authMiddleware — see middleware/sealed-auth.js.
 const sealedAuth = require('../middleware/sealed-auth');
 
@@ -348,7 +349,7 @@ const routes = [
 ];
 
 // Served only when ENVIRONMENT is dev or test; a missing ENVIRONMENT reads as dev.
-if (['dev', 'test'].includes(config.environmentName)) {
+if (isDevOrTest(config.environmentName)) {
   routes.push(
     { method: 'get', path: '/api-docs', guards: [], load: () => openApiSpec },
     { method: 'get', path: '/projects/:id/sheet-works', guards: [authMiddleware, credentialsMiddleware], load: () => require('../controllers/nosql/works-staff').getSheetWorks },

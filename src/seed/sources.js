@@ -10,7 +10,7 @@ const { logger } = require('../utils/logger');
 const { clientCredentialsToken } = require('../services/keycloak-client-token');
 const { mapLimit } = require('../utils/worker-pool');
 const { pickAssessmentWork } = require('../merge/assessment-work');
-const { staffPullOn } = require('../domain/track-work-staff');
+const { isDevOrTest } = require('../domain/track-work-staff');
 const {
   nameOf, workTypeIdOf, isMirrored, projectKeyOf, isoOrNull, trackWorkToPublic, orderedPhases, shownEvents,
   phaseEventsOf
@@ -405,7 +405,7 @@ async function fetchTrackWorks(token, get = fetchJson, opts = {}) {
       const wp = row.work_phase || {};
       phases.push({ ...wp, events: await eventsOf(wp.id) });
     }
-    return staffPullOn(config.environmentName) ? { ...work, phases, staff_roles: await staffRolesOf(work.id) } : { ...work, phases };
+    return isDevOrTest(config.environmentName) ? { ...work, phases, staff_roles: await staffRolesOf(work.id) } : { ...work, phases };
   };
 
   const byProject = new Map();

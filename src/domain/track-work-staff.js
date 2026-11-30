@@ -8,8 +8,8 @@ const TRACK_STAFF_KIND = 'track-staff';
 const WORK_LEAD = 'Work Lead';
 const RESPONSIBLE_EPD = 'Responsible EPD';
 
-/** Staff and team are read and stored only where the Workplans route runs. */
-const staffPullOn = (environmentName) => ['dev', 'test'].includes(environmentName);
+/** The staff routes are served, and Track staff read and stored, only on dev and test. */
+const isDevOrTest = (environmentName) => ['dev', 'test'].includes(environmentName);
 
 const emailKey = (staff) => (staff.email ? String(staff.email).trim().toLowerCase() : '');
 
@@ -44,4 +44,4 @@ function trackWorkStaff(work, staffRoles = []) {
   return { team: (work.eao_team && work.eao_team.name) || null, staff };
 }
 
-module.exports = { TRACK_STAFF_ID, TRACK_STAFF_KIND, staffPullOn, emailKey, usernameFor, trackWorkStaff };
+module.exports = { TRACK_STAFF_ID, TRACK_STAFF_KIND, isDevOrTest, emailKey, usernameFor, trackWorkStaff };

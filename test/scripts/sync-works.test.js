@@ -9,7 +9,8 @@ const config = require('../../src/config');
 const { syncWorkDocs } = require('../../src/scripts/sync-works');
 const { TRACK_OWNED } = require('../../src/merge/track-record');
 const { workDocOf } = require('../../src/seed/track-mappers');
-const { fakeWorks, useWorks } = require('../helpers/track-sync-fakes');
+const { fakeWorks, useWorks, preconditionFailed } = require('../helpers/track-sync-fakes');
+const { logger } = require('../../src/utils/logger');
 
 const PULL_START = 1762675200000;
 const NOW = '2026-11-10T00:00:00.000Z';
@@ -174,6 +175,35 @@ test('a staff document equal to the stored one is not written again', async (t) 
   await sync([withStaff([ROLE])]);
 
   assert.deepStrictEqual(idsSaved(fake), ['track-2001']);
+});
+
+test('a staff document write that keeps losing its etag race is one logged failure', async (t) => {
+  writeOn(t);
+  inEnvironment(t, 'test');
+  t.mock.method(logger, 'warn', () => {});
+  const error = t.mock.method(logger, 'error', () => {});
+  const fake = fakeWorks();
+  useWorks(t, { ...fake, save: async (doc, opts) => {
+    if (doc.id === 'track-staff') throw preconditionFailed();
+    return fake.save(doc, opts);
+  } });
+
+  const counts = await sync([withStaff([ROLE])]);
+
+  assert.deepStrictEqual([counts.written, counts.failed], [1, 1]);
+  assert.deepStrictEqual(error.mock.calls.map(c => c.arguments[0]), ['[track-works] staff 207 not written']);
+});
+
+test('a staff document write that lands is no failure', async (t) => {
+  writeOn(t);
+  inEnvironment(t, 'test');
+  const error = t.mock.method(logger, 'error', () => {});
+  useWorks(t, fakeWorks());
+
+  const counts = await sync([withStaff([ROLE])]);
+
+  assert.deepStrictEqual([counts.written, counts.failed], [1, 0]);
+  assert.deepStrictEqual(error.mock.calls, []);
 });
 
 test('on prod no staff document is written', async (t) => {

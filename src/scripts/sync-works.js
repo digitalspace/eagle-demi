@@ -10,7 +10,7 @@ const works = require('../repositories/works');
 const { writeGuarded } = require('../helpers/etag-write');
 const { workDocOf } = require('../seed/track-mappers');
 const { TRACK_OWNED } = require('../merge/track-record');
-const { TRACK_STAFF_ID, TRACK_STAFF_KIND, staffPullOn, trackWorkStaff } = require('../domain/track-work-staff');
+const { TRACK_STAFF_ID, TRACK_STAFF_KIND, isDevOrTest, trackWorkStaff } = require('../domain/track-work-staff');
 const { logger } = require('../utils/logger');
 
 /** Any stamp after {pushedAt}: a push read Track after this pull did. */
@@ -105,7 +105,7 @@ async function syncWorkDocs(projectId, trackWorks, { pushedAt = null, live = fal
     for (const [id, doc] of stored) {
       if (!listed.has(id) && doc.deleted !== true) tally(id, await writeOne(projectId, id, doc, vanish(pushedAt), live));
     }
-    if (staffPullOn(config.environmentName)) await syncStaffDoc(projectId, listed, live, counts);
+    if (isDevOrTest(config.environmentName)) await syncStaffDoc(projectId, listed, live, counts);
   } catch (err) {
     counts.failed++;
     logger.error(`[track-works] project ${projectId} works not written`, { error: err.message, stack: err.stack });
