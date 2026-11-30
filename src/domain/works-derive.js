@@ -265,20 +265,16 @@ function workplanOf(project, work, doc, today) {
 const STAFF_KEYS = ['name', 'role', 'username', 'email'];
 
 /**
- * A work's team and staff from its project's staff document: a Track work's own entry, or for a sheet work the entries
- * of the Track works it replaces, staff joined without exact repeats and the team only when they agree on one.
+ * A work's team and staff from its project's staff document: a Track work's own entry, or the entry of the Track work
+ * a sheet work replaces (a valid marker pairs a sheet work with one Track work at most); none when there is no entry.
  */
 function teamOf(work, staffByWorkId) {
-  const ids = work.source === 'track' ? [work.workId] : listOf(work.replaces).map(twin => twin.workId);
-  const entries = ids.filter(id => Object.hasOwn(staffByWorkId, id)).map(id => staffByWorkId[id]);
-  const teams = new Set(entries.map(entry => entry?.team).filter(team => team != null));
-  const staff = new Map();
-  for (const person of entries.flatMap(entry => listOf(entry?.staff))) {
-    const picked = Object.fromEntries(STAFF_KEYS.map(key => [key, person?.[key] ?? null]));
-    const key = JSON.stringify(picked);
-    if (!staff.has(key)) staff.set(key, picked);
-  }
-  return { team: teams.size === 1 ? [...teams][0] : null, staff: [...staff.values()] };
+  const id = work.source === 'track' ? work.workId : listOf(work.replaces)[0]?.workId;
+  const entry = id && Object.hasOwn(staffByWorkId, id) ? staffByWorkId[id] : null;
+  return {
+    team: entry?.team ?? null,
+    staff: listOf(entry?.staff).map(person => Object.fromEntries(STAFF_KEYS.map(key => [key, person?.[key] ?? null])))
+  };
 }
 
 /**
