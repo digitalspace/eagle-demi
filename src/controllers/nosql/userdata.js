@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Saved lassos, saved queries and prefs. The partition key comes from the verified token, never
+ * Saved lassos, saved queries, prefs and the Workplans view. The partition key comes from the verified token, never
  * from a client `userId`. Reads are unaudited; every write leaves an audit row.
  */
 
@@ -9,6 +9,7 @@ const userdata = require('../../repositories/userdata');
 const { logger } = require('../../utils/logger');
 const { serverError } = require('../../helpers/response');
 const { auditEvent } = require('../../utils/audit');
+const { PROJECT_ID } = require('./works-staff');
 
 const MAX_NAME_LENGTH = 80;
 const MAX_LASSOS = 50;
@@ -30,11 +31,18 @@ const LANDING_SCREENS = [
   'profile', 'sessions'
 ];
 const DEFAULT_PREFS = { landing: 'map', perPage: 6 };
+const VIEW_ID = 'workplans-view';
+/** The Acts the Workplans Timeline groups by, as `ACT_YEARS` in frontend/src/workplans/chart-facts.ts. */
+const ACT_YEARS = [1996, 2002, 2018];
+const MAX_OPEN_PROJECTS = 1000;
 
 /** The owner, and the partition key. Lowercased so `createdBy` casing cannot split one user's rows. */
 function owner(req) {
   return ((req.user && req.user.preferred_username) || '').toLowerCase();
 }
+
+/** Every token with no username would share the '' partition, so each handler refuses it first. */
+const NO_OWNER = { error: 'The token names no user.' };
 
 /** The stored key, derived from the name. Same rule for every named row here. */
 function slugFor(name) {
@@ -71,6 +79,17 @@ function ringError(ring) {
   return null;
 }
 
+function viewProblem({ minimizedActs, openProjects }) {
+  if (!Array.isArray(minimizedActs) || !minimizedActs.every((year) => Number.isInteger(year) && ACT_YEARS.includes(year))) {
+    return `minimizedActs must be an array of: ${ACT_YEARS.join(', ')}`;
+  }
+  if (!Array.isArray(openProjects) || openProjects.length > MAX_OPEN_PROJECTS ||
+    !openProjects.every((id) => typeof id === 'string' && PROJECT_ID.test(id))) {
+    return `openProjects must be an array of at most ${MAX_OPEN_PROJECTS} project ids`;
+  }
+  return null;
+}
+
 function presentLasso(record) {
   return {
     slug: record.slug,
@@ -91,7 +110,9 @@ function presentQuery(record) {
 
 exports.getMyData = async (req, res) => {
   try {
-    const rows = await userdata.listAll(owner(req));
+    const me = owner(req);
+    if (!me) return res.status(403).json(NO_OWNER);
+    const rows = await userdata.listAll(me);
     const prefs = rows.find((row) => row.type === 'prefs');
     return res.json({
       prefs: prefs ? { landing: prefs.landing, perPage: prefs.perPage } : { ...DEFAULT_PREFS },
@@ -106,6 +127,7 @@ exports.getMyData = async (req, res) => {
 exports.saveLasso = async (req, res) => {
   try {
     const me = owner(req);
+    if (!me) return res.status(403).json(NO_OWNER);
     const body = req.body || {};
     const problem = bodyProblem(body, ['name', 'ring']);
     if (problem) {
@@ -157,6 +179,7 @@ exports.saveLasso = async (req, res) => {
 exports.deleteLasso = async (req, res) => {
   try {
     const me = owner(req);
+    if (!me) return res.status(403).json(NO_OWNER);
     const slug = String(req.params.slug).toLowerCase();
     if (!SLUG.test(slug)) {
       return res.status(404).json({ error: 'Saved area not found' });
@@ -184,6 +207,7 @@ exports.deleteLasso = async (req, res) => {
 exports.saveQuery = async (req, res) => {
   try {
     const me = owner(req);
+    if (!me) return res.status(403).json(NO_OWNER);
     const body = req.body || {};
     const problem = bodyProblem(body, ['name', 'params']);
     if (problem) {
@@ -237,6 +261,7 @@ exports.saveQuery = async (req, res) => {
 exports.deleteQuery = async (req, res) => {
   try {
     const me = owner(req);
+    if (!me) return res.status(403).json(NO_OWNER);
     const slug = String(req.params.slug).toLowerCase();
     if (!SLUG.test(slug)) {
       return res.status(404).json({ error: 'Saved query not found' });
@@ -264,6 +289,7 @@ exports.deleteQuery = async (req, res) => {
 exports.putPrefs = async (req, res) => {
   try {
     const me = owner(req);
+    if (!me) return res.status(403).json(NO_OWNER);
     const body = req.body || {};
     const problem = bodyProblem(body, ['landing', 'perPage']);
     if (problem) {
@@ -290,5 +316,51 @@ exports.putPrefs = async (req, res) => {
     return res.json(prefs);
   } catch (err) {
     return serverError(res, err, 'preferences write failed');
+  }
+};
+
+/** Nothing stored reads as the screen's defaults: every Act open, every project row minimized. */
+exports.getWorkplansView = async (req, res) => {
+  try {
+    const me = owner(req);
+    if (!me) return res.status(403).json(NO_OWNER);
+    const stored = await userdata.getItem(me, VIEW_ID);
+    return res.json({
+      minimizedActs: (stored && stored.minimizedActs) || [],
+      openProjects: (stored && stored.openProjects) || []
+    });
+  } catch (err) {
+    return serverError(res, err, 'workplans view read failed');
+  }
+};
+
+exports.putWorkplansView = async (req, res) => {
+  try {
+    const me = owner(req);
+    if (!me) return res.status(403).json(NO_OWNER);
+    const body = req.body || {};
+    const problem = bodyProblem(body, ['minimizedActs', 'openProjects']) || viewProblem(body);
+    if (problem) {
+      return res.status(400).json({ error: problem });
+    }
+
+    const view = {
+      minimizedActs: [...new Set(body.minimizedActs)].sort((a, b) => a - b),
+      openProjects: [...new Set(body.openProjects)].sort()
+    };
+    await userdata.put(me, { id: VIEW_ID, type: VIEW_ID, ...view, updatedAt: new Date().toISOString() });
+
+    logger.info(`[demi-api] workplans view stored for ${me}`);
+    auditEvent(req, {
+      action: 'userdata.workplansView.update',
+      targetType: 'userdata',
+      targetId: VIEW_ID,
+      // Counts, never the ids: an audit row must not become a copy of the user's data.
+      detail: { minimizedActs: view.minimizedActs.length, openProjects: view.openProjects.length }
+    });
+
+    return res.json(view);
+  } catch (err) {
+    return serverError(res, err, 'workplans view write failed');
   }
 };

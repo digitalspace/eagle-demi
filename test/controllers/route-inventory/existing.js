@@ -60,5 +60,6 @@ module.exports = {
   'DELETE /me/lassos/:slug': { action: 'userdata.lasso.delete' },
   'PUT /me/queries': { action: 'userdata.query.save' },
   'DELETE /me/queries/:slug': { action: 'userdata.query.delete' },
-  'PUT /me/prefs': { action: 'userdata.prefs.update' }
+  'PUT /me/prefs': { action: 'userdata.prefs.update' },
+  'PUT /me/workplans-view': { action: 'userdata.workplansView.update' }
 };

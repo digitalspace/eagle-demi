@@ -135,7 +135,9 @@ const gatedRoutes = [
   { method: 'delete', path: '/me/lassos/:slug', gate: null },
   { method: 'put', path: '/me/queries', gate: null },
   { method: 'delete', path: '/me/queries/:slug', gate: null },
-  { method: 'put', path: '/me/prefs', gate: null }
+  { method: 'put', path: '/me/prefs', gate: null },
+  { method: 'get', path: '/me/workplans-view', gate: null },
+  { method: 'put', path: '/me/workplans-view', gate: null }
 ];
 
 /** @returns {{name: string, source: string}[]} every repository module, allowlisted or not. */

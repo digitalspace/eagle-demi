@@ -126,3 +126,5 @@ exports.getWorkplans = async (req, res) => {
     return serverError(res, err, 'workplans read failed');
   }
 };
+
+exports.PROJECT_ID = PROJECT_ID;
