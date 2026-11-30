@@ -12024,8 +12024,7 @@ components:
       properties:
         minimizedActs:
           type: array
-          description: The Acts shown minimized. Stored without duplicates.
-          maxItems: 3
+          description: The Acts shown minimized. Duplicates are dropped.
           items:
             type: integer
             enum: [1996, 2002, 2018]
@@ -12035,3 +12034,4 @@ components:
           maxItems: 1000
           items:
             type: string
+            pattern: '^(?:0|[1-9]\d{0,15}|eagle-[0-9a-fA-F]{24}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$'
