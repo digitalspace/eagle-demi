@@ -9,6 +9,7 @@ const cosmos = require('../../src/db/cosmos-nosql');
 const projectsRepo = require('../../src/repositories/projects');
 const history = require('../../src/repositories/project-staff-history');
 const catalog = require('../../src/vis/catalog/projects');
+const { systemAccess } = require('../../src/helpers/access-sql');
 const { mirrorStore } = require('../helpers/mirror-store');
 
 // buildCriteria rejects a field the caller cannot see, so an uncatalogued key would throw for every caller.
@@ -190,6 +191,19 @@ test('patchDerived stores composed works when worksForDerive is non-empty and le
   assert.deepStrictEqual(await storedWorks([work(2)]), [2]);
   assert.deepStrictEqual(await storedWorks([]), [1]);
   assert.deepStrictEqual(await storedWorks(undefined), [1]);
+});
+
+test('listByIds adds the EA decision only when asked, so the search label read stays narrow', async (t) => {
+  t.afterEach(() => t.mock.restoreAll());
+  const selectOf = async (opts) => {
+    let spec;
+    t.mock.method(cosmos, 'query', async (_container, s) => { spec = s; return { items: [] }; });
+    await projectsRepo.listByIds(systemAccess(), ['207'], opts);
+    return /^SELECT (.*) FROM c /.exec(spec.query)[1];
+  };
+
+  assert.strictEqual(await selectOf(), 'c.id, c.name, c.eagleId, c.vis');
+  assert.strictEqual(await selectOf({ withEacDecision: true }), 'c.id, c.name, c.eagleId, c.vis, c.eacDecision');
 });
 
 test('project staff history writes', async (t) => {
