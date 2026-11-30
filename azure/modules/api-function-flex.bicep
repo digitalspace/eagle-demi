@@ -675,6 +675,12 @@ resource apiFunctionApp 'Microsoft.Web/sites@2023-12-01' = {
         name: 'node'
         version: '24'
       }
+      // Published types lag the service here. The default, Recreate, restarts every instance at
+      // once on each deploy or setting change.
+      #disable-next-line BCP037
+      siteUpdateStrategy: {
+        type: 'RollingUpdate'
+      }
     }
     siteConfig: {
       minTlsVersion: '1.2'
