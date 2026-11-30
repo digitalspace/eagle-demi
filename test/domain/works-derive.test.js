@@ -265,12 +265,13 @@ test('sheetWorksOf', async (t) => {
   });
 });
 
-/** Stores the docs and markers of several projects behind the two cross-partition reads of the summary. */
+/** Stores the docs of several projects, and their markers and staff documents, behind the cross-partition reads. */
 function storeAcross(t, docs, markers) {
   t.mock.method(phaseCatalog, 'load', async () => ({}));
-  t.mock.method(cosmos, 'query', async (container, spec) => ({
-    items: structuredClone(spec.parameters.some(p => p.name === '@id') ? markers : docs), continuationToken: undefined
-  }));
+  t.mock.method(cosmos, 'query', async (container, spec) => {
+    const id = spec.parameters.find(p => p.name === '@id');
+    return { items: structuredClone(id ? markers.filter(doc => doc.id === id.value) : docs), continuationToken: undefined };
+  });
 }
 
 test('sheetWorksSummaryOf', async (t) => {
@@ -327,4 +328,47 @@ test('workplansOf judges a Track phase\'s extension and interregnum against the 
   const [{ phases: [{ timeLimit }] }] = await workplansOf([{ id: 'p1' }], '2026-11-27');
 
   assert.deepStrictEqual([timeLimit.allowedDays, timeLimit.overDays, timeLimit.coveredByExtension], [55, 6, false]);
+});
+
+const STAFF_ONE = { name: 'Staff One', role: 'Work Lead', username: '00000000-0000-0000-0000-000000000000@idir',
+  email: 'staff.one@example.invalid' };
+const staffDoc = (projectId, entries) => ({ id: 'track-staff', projectId, kind: 'track-staff', owner: 'track', works: entries });
+
+test('workplansOf joins each Track work\'s team and staff from its staff document, and none to a sheet work or a work it lacks', async (t) => {
+  const shownSheet = sheetWork(1, { workTypeCode: 'assessment' });
+  storeAcross(t, [trackWork(1), trackWork(2), shownSheet], [staffDoc('p1', {
+    'track-1': { team: 'Team One', staff: [{ ...STAFF_ONE, phone: '000-000-0000' }] },
+    [shownSheet.id]: { team: 'Team One', staff: [STAFF_ONE] }
+  })]);
+
+  const rows = await workplansOf([{ id: 'p1' }], '2026-11-27');
+
+  assert.deepStrictEqual(Object.fromEntries(rows.map(row => [row.workId, [row.team, row.staff]])), {
+    'track-1': ['Team One', [STAFF_ONE]], 'track-2': [null, []], [shownSheet.id]: [null, []]
+  });
+});
+
+test('workplansOf gives every row of a project the same activityGroup', async (t) => {
+  const running = trackWork(1, { workState: 'IN_PROGRESS', isActive: true });
+  const ended = sheetWork(1, { workTypeCode: 'assessment', decisionDate: '1999-01-01' });
+  const inProject = (projectId, docs) => docs.map(doc => ({ ...doc, projectId }));
+  storeAcross(t, [...inProject('p-active', [running, ended]), ...inProject('p-done', [assessment, ended]),
+    ...inProject('p-steady', [assessment, ended])], []);
+  const refused = { eacDecision: { name: 'Certificate Refused' } };
+
+  const rows = await workplansOf([{ id: 'p-active', ...refused }, { id: 'p-done', ...refused }, { id: 'p-steady' }], '2026-11-27');
+
+  const groups = Map.groupBy(rows, row => row.projectId);
+  assert.deepStrictEqual([...groups].map(([projectId, works]) => [projectId, works.length, [...new Set(works.map(w => w.activityGroup))]]),
+    [['p-active', 2, ['active']], ['p-done', 2, ['completed']], ['p-steady', 2, ['steady-state']]]);
+});
+
+test('workplansOf groups a project by its shown works only, so a running Track work the override hides does not make it active', async (t) => {
+  // Decided before the boundary, so the override hides it whatever its state says.
+  const hiddenRunning = trackWork(7, { decisionDate: '2024-06-01', workState: 'IN_PROGRESS', isActive: true });
+  storeAcross(t, [hiddenRunning, sheetWork(1, { decisionDate: '2024-06-01' })], [markerDoc(listed)]);
+
+  const rows = await workplansOf([{ id: 'p1', eacDecision: { name: 'Certificate Refused' } }], '2026-11-27');
+
+  assert.deepStrictEqual(rows.map(row => [row.workId, row.activityGroup]), [[sheetId(1), 'completed']]);
 });

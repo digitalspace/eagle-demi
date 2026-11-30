@@ -234,12 +234,15 @@ test('sheet-works returns only sheet works, with no staff entries, marker detail
 });
 
 // Project 999 has sheet works the caller's projects read does not return.
-async function callSummary(t, user, { handler = getSheetWorksSummary, track = TRACK_WORK, sheet = SHEET_WORK, marker = MARKER } = {}) {
+const PROJECT_ROW = { id: ROW.id, name: ROW.name, eagleId: EAGLE_ID };
+
+async function callSummary(t, user, { handler = getSheetWorksSummary, track = TRACK_WORK, sheet = SHEET_WORK, marker = MARKER,
+  row = PROJECT_ROW } = {}) {
   const stored = [track, { ...sheet, actYear: 1996 }, { ...SHEET_WORK, projectId: '999', actYear: 2002 }];
   const reads = [t.mock.method(works, 'liveProjectIds', async () => ['412', '999', '412']),
-    t.mock.method(projects, 'listByIds', async () => [{ id: ROW.id, name: ROW.name, eagleId: EAGLE_ID }])];
+    t.mock.method(projects, 'listByIds', async () => [structuredClone(row)])];
   t.mock.method(works, 'listForReadAcross', async (ids) => structuredClone(stored.filter(work => ids.includes(work.projectId))));
-  t.mock.method(works, 'getEach', async (ids) => [structuredClone(marker)].filter(m => ids.includes(m.projectId)));
+  t.mock.method(works, 'getEach', async (ids, id) => [structuredClone(marker)].filter(m => m.id === id && ids.includes(m.projectId)));
   t.mock.method(phaseCatalog, 'load', async () => ({}));
   const res = mockRes();
   await handler({ params: {}, query: {}, user }, res);
@@ -276,7 +279,7 @@ const milestone = (eventType, actualDate, numberOfDays, anticipatedDate = null) 
 
 test('workplans leaves out the Track work the sheet override hides, which the sheet work still names', async (t) => {
   const { res, projectReads } = await callSummary(t, STAFF, { handler: getWorkplans });
-  assert.deepStrictEqual(projectReads, [[resolveAccess({ user: STAFF }), ['412', '999']]]);
+  assert.deepStrictEqual(projectReads, [[resolveAccess({ user: STAFF }), ['412', '999'], { withEacDecision: true }]]);
   assert.strictEqual(res.statusCode, 200);
   assert.deepStrictEqual(res.body.works.map(work => [work.workId, work.shownAfterFlip]), [[SHEET_WORK.id, true]]);
   assert.strictEqual(res.body.works[0].replaces[0].workId, TRACK_WORK.id);
@@ -321,10 +324,10 @@ test('workplans gives every shown work with its project\'s Eagle id, Track rows 
     [['412', EAGLE_ID, TRACK_WORK.id, 'track'], ['412', EAGLE_ID, SHEET_WORK.id, 'sheet']]);
   const [track, sheet] = res.body.works;
   assert.deepStrictEqual([track.shownAfterFlip, track.untilTrack, track.replaces], [true, false, []]);
-  assert.deepStrictEqual(Object.keys(track), ['projectId', 'projectName', 'eagleId', 'workId', 'source', 'title', 'workTypeCode',
-    'workType', 'actYear', 'workState', 'isActive', 'startDate', 'decisionDate', 'anticipatedDecisionDate', 'outcome', 'outcomeFrom',
-    'transitionOut', 'undated', 'shownAfterFlip', 'untilTrack', 'replaces', 'decisionEventDate', 'certificateKind', 'complexityCode',
-    'transitionIn', 'phases', 'milestones']);
+  assert.deepStrictEqual(Object.keys(track), ['projectId', 'projectName', 'eagleId', 'activityGroup', 'workId', 'source', 'title',
+    'workTypeCode', 'workType', 'actYear', 'workState', 'isActive', 'startDate', 'decisionDate', 'anticipatedDecisionDate', 'outcome',
+    'outcomeFrom', 'transitionOut', 'undated', 'shownAfterFlip', 'untilTrack', 'replaces', 'decisionEventDate', 'certificateKind',
+    'complexityCode', 'transitionIn', 'phases', 'milestones', 'team', 'staff']);
   assert.deepStrictEqual([track.decisionEventDate, sheet.decisionEventDate], ['2025-06-01', null]);
   const sheetInfo = (work) => [work.certificateKind, work.complexityCode, work.transitionIn];
   assert.deepStrictEqual([sheetInfo(track), sheetInfo(sheet)], [[null, null, null], Object.values(SHEET_INFO)]);
@@ -382,10 +385,38 @@ test('workplans reads every project past the first id batch', async (t) => {
   t.mock.method(projects, 'listByIds', async (access, batch) => batch.map(id => ({ id, name: `Project ${id}` })));
   // An assessment, so no override marker is needed to show it.
   t.mock.method(works, 'listForReadAcross', async (batch) => batch.map(projectId => ({ ...SHEET_WORK, projectId, workTypeCode: 'assessment' })));
-  t.mock.method(works, 'getEach', async () => []);
+  const pointReads = t.mock.method(works, 'getEach', async () => []);
   t.mock.method(phaseCatalog, 'load', async () => ({}));
   const res = mockRes();
   await getWorkplans({ params: {}, query: {}, user: STAFF }, res);
   assert.strictEqual(res.statusCode, 200);
   assert.deepStrictEqual(res.body.works.map(work => work.projectId), ids);
+  assert.deepStrictEqual(pointReads.mock.calls.map(({ arguments: [batch, id] }) => [batch.length, id]),
+    [ID_BATCH, ID_BATCH, 1].flatMap(size => [[size, 'sheet-override'], [size, 'track-staff']]));
+});
+
+const SYSADMIN = { realm_access: { roles: ['sysadmin'] } };
+
+test('workplans groups a project by the EA decision the caller may read, and never returns the decision', async (t) => {
+  const refused = { ...PROJECT_ROW, eacDecision: { name: 'Certificate Refused' } };
+  const dialed = { ...refused, vis: { eacDecision: 1 } };
+  const running = { ...TRACK_WORK, workState: 'IN_PROGRESS', isActive: true };
+  const results = [];
+  for (const [user, row, track] of [[STAFF, refused, TRACK_WORK], [STAFF, dialed, TRACK_WORK], [STAFF, dialed, running],
+    [SYSADMIN, dialed, TRACK_WORK]]) {
+    const { res } = await callSummary(t, user, { handler: getWorkplans, marker: NO_HIDING_MARKER, track, row });
+    const text = JSON.stringify(res.body);
+    results.push([res.body.works.length, [...new Set(res.body.works.map(work => work.activityGroup))],
+      text.includes('eacDecision') || text.includes('Certificate Refused')]);
+    t.mock.restoreAll();
+  }
+  assert.deepStrictEqual(results, [[2, ['completed'], false], [2, ['steady-state'], false], [2, ['active'], false],
+    [2, ['completed'], false]]);
+});
+
+test('workplans keeps the works and name of a project whose id and name are dialed below the caller', async (t) => {
+  const { res } = await callSummary(t, STAFF, { handler: getWorkplans, marker: NO_HIDING_MARKER,
+    row: { ...PROJECT_ROW, vis: { id: 1, name: 1, eagleId: 1 } } });
+  assert.deepStrictEqual(res.body.works.map(work => [work.projectId, work.projectName, work.eagleId, work.workId]),
+    [[ROW.id, ROW.name, EAGLE_ID, TRACK_WORK.id], [ROW.id, ROW.name, EAGLE_ID, SHEET_WORK.id]]);
 });
