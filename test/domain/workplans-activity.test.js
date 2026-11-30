@@ -20,8 +20,8 @@ test('a suspended work counts as active', () => {
 
 test('each ending decision is completed in any case and with surrounding spaces', () => {
   const names = ['  WITHDRAWN', 'Application Withdrawn ', 'terminated', ' Assessment TERMINATED ', 'certificate refused',
-    'Certificate Expired'];
-  assert.deepStrictEqual(names.map(name => activityGroupOf(decided(name), [])), Array(6).fill('completed'));
+    'Certificate Expired', ' project designated NON-REVIEWABLE', 'Not Designated Reviewable  ', 'REGULATORY transfer'];
+  assert.deepStrictEqual(names.map(name => activityGroupOf(decided(name), [])), Array(9).fill('completed'));
 });
 
 test('a decision stored as a bare string is read as its name', () => {
@@ -32,6 +32,8 @@ test('a project with no running work and no ending decision is steady-state', ()
   const idle = [sheetWork('completed'), sheetWork('inactive'), trackWork('IN_PROGRESS', false)];
   assert.strictEqual(activityGroupOf(decided('Certificate Issued'), idle), 'steady-state');
   assert.strictEqual(activityGroupOf(decided('Certificate Not Required'), []), 'steady-state');
+  assert.strictEqual(activityGroupOf(decided('Exemption Order'), []), 'steady-state');
+  assert.strictEqual(activityGroupOf(decided('Pre-EA Act Approval'), []), 'steady-state');
 });
 
 test('a missing, null or redacted decision is steady-state unless a work runs', () => {

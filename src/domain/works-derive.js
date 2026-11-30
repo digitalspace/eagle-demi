@@ -264,13 +264,21 @@ function workplanOf(project, work, doc, today) {
 
 const STAFF_KEYS = ['name', 'role', 'username', 'email'];
 
-/** A Track work's team and staff from its project's staff document; none for a sheet work or a work it lacks. */
+/**
+ * A work's team and staff from its project's staff document: a Track work's own entry, or for a sheet work the entries
+ * of the Track works it replaces, staff joined without exact repeats and the team only when they agree on one.
+ */
 function teamOf(work, staffByWorkId) {
-  const entry = work.source === 'track' && Object.hasOwn(staffByWorkId, work.workId) ? staffByWorkId[work.workId] : null;
-  return {
-    team: entry?.team ?? null,
-    staff: listOf(entry?.staff).map(person => Object.fromEntries(STAFF_KEYS.map(key => [key, person?.[key] ?? null])))
-  };
+  const ids = work.source === 'track' ? [work.workId] : listOf(work.replaces).map(twin => twin.workId);
+  const entries = ids.filter(id => Object.hasOwn(staffByWorkId, id)).map(id => staffByWorkId[id]);
+  const teams = new Set(entries.map(entry => entry?.team).filter(team => team != null));
+  const staff = new Map();
+  for (const person of entries.flatMap(entry => listOf(entry?.staff))) {
+    const picked = Object.fromEntries(STAFF_KEYS.map(key => [key, person?.[key] ?? null]));
+    const key = JSON.stringify(picked);
+    if (!staff.has(key)) staff.set(key, picked);
+  }
+  return { team: teams.size === 1 ? [...teams][0] : null, staff: [...staff.values()] };
 }
 
 /**
@@ -285,9 +293,8 @@ function outcomeWithTwins(work, workById) {
 }
 
 /**
- * Every shown work, Track and sheet, of each of `rows` in the slim Workplans shape, sorted by `projectId`, each with
- * its project's `activityGroup` from its shown works and `row.eacDecision`, which the caller redacts first. Track works
- * the sheet override hides are left out; stored works are not changed. Staff only; reads no WORKS_READ_SOURCES.
+ * Every shown work of `rows` in the slim Workplans shape, by `projectId`, with its project's `activityGroup` from shown
+ * works and `row.eacDecision` (redacted by the caller). Staff only; reads no WORKS_READ_SOURCES.
  */
 async function workplansOf(rows, today) {
   if (!rows.length) return [];

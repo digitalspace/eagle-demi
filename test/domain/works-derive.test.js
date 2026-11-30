@@ -348,6 +348,15 @@ test('workplansOf joins each Track work\'s team and staff from its staff documen
   });
 });
 
+test('workplansOf gives a sheet work the team and staff of the Track work it replaces', async (t) => {
+  storeAcross(t, [trackWork(7, { decisionDate: '2024-06-01' }), sheetWork(1, { decisionDate: '2024-06-01' })],
+    [markerDoc(listed), staffDoc('p1', { 'track-7': { team: 'Team One', staff: [STAFF_ONE] } })]);
+
+  const rows = await workplansOf([{ id: 'p1' }], '2026-11-27');
+
+  assert.deepStrictEqual(rows.map(row => [row.workId, row.team, row.staff]), [[sheetId(1), 'Team One', [STAFF_ONE]]]);
+});
+
 test('workplansOf gives every row of a project the same activityGroup', async (t) => {
   const running = trackWork(1, { workState: 'IN_PROGRESS', isActive: true });
   const ended = sheetWork(1, { workTypeCode: 'assessment', decisionDate: '1999-01-01' });
