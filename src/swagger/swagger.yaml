@@ -8887,6 +8887,67 @@ paths:
         '401':
           description: Unauthorized.
 
+  /api/me/workplans-view:
+    get:
+      summary: Read the calling user's Workplans view state
+      description: |-
+        Which Acts the person has minimized and which project rows they have open on the Workplans
+        screen, as `{minimizedActs, openProjects}`. A person with nothing stored gets two empty
+        arrays. The state belongs to the signed-in person, taken from the token's
+        `preferred_username`, and never to the request. Routed only when `ENVIRONMENT` is `dev` or
+        `test`; unset reads as `dev`. Elsewhere every caller gets the router's 404. The edge read
+        allowlist does not include this path, so the public host refuses it.
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: The stored view state, or two empty arrays when nothing is stored.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkplansView'
+        '401':
+          description: Unauthorized.
+        '403':
+          description: The caller has no session role, or the token has no `preferred_username`.
+        '404':
+          description: Not on `dev` or `test`.
+    put:
+      summary: Save the calling user's Workplans view state
+      description: |-
+        Whole-object write of `{minimizedActs, openProjects}`; the last write wins. Both lists are
+        required and no other field is accepted. The body is at most 64 KiB. `minimizedActs` is
+        stored without duplicates. `openProjects` takes at most 1000 project ids and is stored
+        without duplicates and sorted. Routed only when `ENVIRONMENT` is `dev` or `test`; unset
+        reads as `dev`. Elsewhere every caller gets the router's 404. The edge read allowlist does
+        not include this path, so the public host refuses it.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WorkplansView'
+      responses:
+        '200':
+          description: The stored view state.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkplansView'
+        '400':
+          description: >-
+            The body is over 64 KiB, a list is missing or is not an array, `minimizedActs` holds
+            something other than the integers 1996, 2002 or 2018, `openProjects` holds more than
+            1000 entries or a string that is not a project id, or an unknown field was sent.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: The caller has no session role, or the token has no `preferred_username`.
+        '404':
+          description: Not on `dev` or `test`.
+
   /api/credentials:
     post:
       summary: Grant a Selected Credential
@@ -11953,3 +12014,24 @@ components:
         perPage:
           type: integer
           enum: [6, 12, 24]
+
+    WorkplansView:
+      type: object
+      additionalProperties: false
+      required:
+        - minimizedActs
+        - openProjects
+      properties:
+        minimizedActs:
+          type: array
+          description: The Acts shown minimized. Stored without duplicates.
+          maxItems: 3
+          items:
+            type: integer
+            enum: [1996, 2002, 2018]
+        openProjects:
+          type: array
+          description: The ids of the project rows shown open. Stored without duplicates and sorted.
+          maxItems: 1000
+          items:
+            type: string
