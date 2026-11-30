@@ -7,6 +7,8 @@
 
 const { PassThrough, Readable } = require('node:stream');
 const { logger } = require('../../src/utils/logger');
+const { PATCH_MAX_OPERATIONS } = require('../../src/db/cosmos-nosql');
+const { patchesFor } = require('../../src/intake/store');
 
 const ACCOUNT = 'demiintest';
 const INTAKE_VARS = [
@@ -30,13 +32,20 @@ function setIntakeEnv(t, values = { INTAKE_STORAGE_ACCOUNT: ACCOUNT }) {
   });
 }
 
-/** Rows by id. `settle` only lands on a pending row, as the real conditional patch does. */
+/**
+ * Rows by id. `settle` only lands on a pending row, as the real conditional patch does, and throws
+ * on a field set the real store would send as a patch over the Cosmos operation limit.
+ */
 function fakeStore(rows) {
   const byId = new Map(rows.map(r => [r.id, { ...r }]));
   return {
     rows: byId,
     async findById(id) { return byId.has(id) ? { ...byId.get(id) } : null; },
     async settle(row, fields) {
+      const widest = Math.max(...patchesFor(fields).map(ops => ops.length));
+      if (widest > PATCH_MAX_OPERATIONS) {
+        throw new RangeError(`[Cosmos] patch() supports at most ${PATCH_MAX_OPERATIONS} operations, got ${widest}.`);
+      }
       const stored = byId.get(row.id);
       if (!stored || stored.scanStatus !== 'pending') return false;
       Object.assign(stored, fields);

@@ -88,6 +88,41 @@ test('a pending row with no blob is rejected as no-upload', async (t) => {
   assert.strictEqual(account.containers.quarantine.size, 0);
 });
 
+const COPY = { bytes: Buffer.from('released copy'), contentType: 'application/pdf' };
+
+test('a timeout reject of a row without s3Key removes the copy at its derived key', async (t) => {
+  const { store, nrs, deps } = setup(t, [row('old-1', ago(7 * HOUR), { fileExt: 'pdf' })], { 'old-1': BLOB });
+  nrs.objects.set('proj-1/old1.pdf', COPY);
+
+  await sweep(deps, NOW);
+
+  assert.strictEqual(store.rows.get('old-1').scanRejectReason, 'timeout');
+  assert.strictEqual(nrs.objects.has('proj-1/old1.pdf'), false);
+});
+
+test('a timeout reject of a row with s3Key removes no object', async (t) => {
+  const keyed = row('old-1', ago(7 * HOUR), { fileExt: 'pdf', s3Key: 'proj-1/shared.pdf' });
+  const { store, nrs, deps } = setup(t, [keyed], { 'old-1': BLOB });
+  nrs.objects.set('proj-1/shared.pdf', COPY);
+  nrs.objects.set('proj-1/old1.pdf', COPY);
+
+  await sweep(deps, NOW);
+
+  assert.strictEqual(store.rows.get('old-1').scanRejectReason, 'timeout');
+  assert.deepStrictEqual([...nrs.objects.keys()].sort(), ['proj-1/old1.pdf', 'proj-1/shared.pdf']);
+});
+
+test('a copy that cannot be removed is logged and the row is still rejected', async (t) => {
+  const { store, nrs, logs, deps } = setup(t, [row('old-1', ago(7 * HOUR), { fileExt: 'pdf' })], { 'old-1': BLOB });
+  nrs.removeObject = async () => { throw new Error('object store down'); };
+
+  await sweep(deps, NOW);
+
+  assert.strictEqual(store.rows.get('old-1').scanRejectReason, 'timeout');
+  assert.strictEqual(logs.error.at(-1).meta.key, 'proj-1/old1.pdf');
+  assert.strictEqual(logs.info.find(l => l.message === 'intake sweep').meta.failed, 0);
+});
+
 test('a settled row is not swept', async (t) => {
   const clean = row('clean', ago(9 * HOUR), { scanStatus: 'clean', read: ['public'] });
   const { store, deps } = setup(t, [clean], {});
