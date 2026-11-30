@@ -69,8 +69,11 @@ test('user data controller', async (t) => {
       req({ body: { name: 'Mine', params: PARAMS }, query: impersonation }), mockRes());
     await controller.deleteQuery(
       req({ params: { slug: 'mine', userId: 'someone.else' }, query: impersonation }), mockRes());
+    await controller.getWorkplansView(req({ query: impersonation }), mockRes());
+    await controller.putWorkplansView(
+      req({ body: { minimizedActs: [], openProjects: [] }, query: impersonation }), mockRes());
 
-    assert.ok(seen.length >= 8);
+    assert.ok(seen.length >= 10);
     assert.deepStrictEqual([...new Set(seen)], [ME], 'a repository call reached another partition');
   });
 
@@ -453,6 +456,68 @@ test('user data controller', async (t) => {
 
     assert.strictEqual(res.statusCode, 500);
     assert.deepStrictEqual(res.body, { success: false, error: 'Internal server error.' });
+  });
+
+  await t.test('an empty partition reads as no minimized Acts and no open projects', async () => {
+    t.mock.method(userdata, 'getItem', async () => null);
+
+    const res = mockRes();
+    await controller.getWorkplansView(req(), res);
+
+    assert.strictEqual(res.statusCode, 200);
+    assert.deepStrictEqual(res.body, { minimizedActs: [], openProjects: [] });
+  });
+
+  await t.test('the view is stored under the lowercased owner as one workplans-view row, deduplicated and sorted', async () => {
+    let owner, record;
+    t.mock.method(userdata, 'put', async (userId, item) => { owner = userId; record = item; return item; });
+
+    const res = mockRes();
+    await controller.putWorkplansView(req({ body: {
+      minimizedActs: [2018, 1996, 2018],
+      openProjects: ['412', 'eagle-0123456789abcdef01234567', '412', '35']
+    } }), res);
+
+    const view = { minimizedActs: [1996, 2018], openProjects: ['35', '412', 'eagle-0123456789abcdef01234567'] };
+    assert.strictEqual(res.statusCode, 200);
+    assert.strictEqual(owner, ME);
+    assert.strictEqual(record.id, 'workplans-view');
+    assert.strictEqual(record.type, 'workplans-view');
+    assert.deepStrictEqual({ minimizedActs: record.minimizedActs, openProjects: record.openProjects }, view);
+    assert.deepStrictEqual(res.body, view);
+
+    let asked;
+    t.mock.method(userdata, 'getItem', async (userId, id) => { asked = [userId, id]; return { ...record, _etag: 'x' }; });
+    const read = mockRes();
+    await controller.getWorkplansView(req(), read);
+    assert.deepStrictEqual(asked, [ME, 'workplans-view']);
+    assert.deepStrictEqual(read.body, view);
+  });
+
+  await t.test('a stray key, a missing list, a string Act, an unknown Act (2025), a malformed project id or 1001 ids is a 400 that never reaches storage', async () => {
+    let stored = false;
+    t.mock.method(userdata, 'put', async () => { stored = true; return {}; });
+
+    const bodies = [
+      { minimizedActs: [], openProjects: [], userId: 'someone.else' },
+      { openProjects: [] },
+      { minimizedActs: [] },
+      { minimizedActs: 1996, openProjects: [] },
+      { minimizedActs: ['2002'], openProjects: [] },
+      { minimizedActs: [2025], openProjects: [] },
+      { minimizedActs: [1996.5], openProjects: [] },
+      { minimizedActs: [], openProjects: ['not a project'] },
+      { minimizedActs: [], openProjects: [412] },
+      { minimizedActs: [], openProjects: Array.from({ length: 1001 }, (_, i) => String(i + 1)) }
+    ];
+
+    for (const body of bodies) {
+      const res = mockRes();
+      await controller.putWorkplansView(req({ body }), res);
+      assert.strictEqual(res.statusCode, 400, JSON.stringify(body).slice(0, 60));
+      assert.ok(res.body.error && res.body.error.length > 0);
+    }
+    assert.strictEqual(stored, false, 'nothing reaches storage once validation fails');
   });
 
   await t.test('an oversized body is refused for its size before its stray keys are named', async () => {

@@ -354,7 +354,9 @@ if (isDevOrTest(config.environmentName)) {
     { method: 'get', path: '/api-docs', guards: [], load: () => openApiSpec },
     { method: 'get', path: '/projects/:id/sheet-works', guards: [authMiddleware, credentialsMiddleware], load: () => require('../controllers/nosql/works-staff').getSheetWorks },
     { method: 'get', path: '/sheet-works/summary', guards: [authMiddleware, credentialsMiddleware], load: () => require('../controllers/nosql/works-staff').getSheetWorksSummary },
-    { method: 'get', path: '/workplans', guards: [authMiddleware, credentialsMiddleware], load: () => require('../controllers/nosql/works-staff').getWorkplans }
+    { method: 'get', path: '/workplans', guards: [authMiddleware, credentialsMiddleware], load: () => require('../controllers/nosql/works-staff').getWorkplans },
+    { method: 'get', path: '/me/workplans-view', guards: [authMiddleware], load: () => userDataController().getWorkplansView },
+    { method: 'put', path: '/me/workplans-view', guards: [authMiddleware], load: () => userDataController().putWorkplansView }
   );
 }
 

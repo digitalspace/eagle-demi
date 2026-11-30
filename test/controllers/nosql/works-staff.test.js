@@ -185,17 +185,18 @@ async function asDeployment(environmentName, fn) {
   }
 }
 
-test('the sheet-works and workplans paths are not routed outside dev and test, token or not, and reach auth on dev and test', async (t) => {
+test('the sheet-works, workplans and workplans-view paths are not routed outside dev and test, token or not, and reach auth on dev and test', async (t) => {
   const reads = [t.mock.method(projects, 'getById', async () => structuredClone(ROW)),
     t.mock.method(projects, 'listByIds', async () => [structuredClone(ROW)])];
   const results = [];
   const before = config.environmentName;
-  const urls = [`/api/projects/${ROW.id}/sheet-works`, '/api/sheet-works/summary', '/api/workplans'];
-  for (const url of urls) {
+  const calls = [`/api/projects/${ROW.id}/sheet-works`, '/api/sheet-works/summary', '/api/workplans', '/api/me/workplans-view']
+    .map(url => ['GET', url]).concat([['PUT', '/api/me/workplans-view']]);
+  for (const [method, url] of calls) {
     for (const environmentName of ['prod', 'staging', 'dev', 'test']) {
       await asDeployment(environmentName, async (call) => {
         for (const headers of [{}, { authorization: 'Bearer not-a-token' }]) {
-          results.push([url, environmentName, Boolean(headers.authorization), (await call(url, { headers })).status]);
+          results.push([method, url, environmentName, Boolean(headers.authorization), (await call(url, { method, headers })).status]);
         }
       });
     }
@@ -204,7 +205,7 @@ test('the sheet-works and workplans paths are not routed outside dev and test, t
     ['prod', false, 404], ['prod', true, 404], ['staging', false, 404], ['staging', true, 404],
     ['dev', false, 401], ['dev', true, 401], ['test', false, 401], ['test', true, 401]
   ];
-  assert.deepStrictEqual(results, urls.flatMap(url => expected.map(row => [url, ...row])));
+  assert.deepStrictEqual(results, calls.flatMap(pair => expected.map(row => [...pair, ...row])));
   assert.deepStrictEqual(reads.map(read => read.mock.callCount()), [0, 0]);
   assert.strictEqual(config.environmentName, before);
 });
