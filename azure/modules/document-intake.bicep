@@ -47,7 +47,8 @@ var intakeContainers = {
 var incomingContainer = intakeContainers.incoming
 var quarantineContainer = intakeContainers.quarantine
 var deadletterContainer = intakeContainers.deadletter
-var scanResultTag = 'Malware scanning scan result'
+// Defender's own casing; the API condition matches the key case-sensitively.
+var scanResultTag = 'Malware Scanning scan result'
 var privateEndpointName = 'demi-intake-pe-${environmentName}'
 
 var blobDataContributorRoleId = 'ba92f5b4-2d11-453d-a403-e96b0029c9fe'
