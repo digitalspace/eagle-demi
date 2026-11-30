@@ -123,4 +123,4 @@ function timeLimitOf(work, phases, i, today) {
  */
 const timeLimitsOf = (work, phases, today) => phases.map((_, i) => timeLimitOf(work, phases, i, today));
 
-module.exports = { timeLimitsOf };
+module.exports = { isRunningWork, timeLimitsOf };
