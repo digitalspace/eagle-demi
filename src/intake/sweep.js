@@ -8,7 +8,7 @@
 const config = require('../config');
 const { logger } = require('../utils/logger');
 const { moveToQuarantine } = require('./blobs');
-const { applyScanResult, rejectUnscannable } = require('./handler');
+const { applyScanResult, rejectUnscannable, objectKeyFor } = require('./handler');
 const { UPLOAD_LINK_SECONDS, MAX_SCAN_BYTES } = require('./decision');
 
 const HOUR_MS = 60 * 60 * 1000;
@@ -42,8 +42,24 @@ function defaultDeps() {
   };
 }
 
+/**
+ * A release that copied the upload and then failed to settle leaves an object no row names. Only a
+ * row without `s3Key`: a key the row carries can name an object another row uses.
+ */
+async function removeUnreleasedCopy(row, nrs) {
+  if (row.s3Key) return;
+  const key = objectKeyFor(row);
+  try {
+    await nrs.removeObject(key);
+  } catch (err) {
+    logger.error('[intake] could not remove the copy of a rejected upload; no row names it', {
+      documentId: row.id, key, error: err.message, stack: err.stack
+    });
+  }
+}
+
 /** One settled row; a failure is counted and logged so the rest of the batch still runs. */
-async function sweepRow(row, { store, blobs }, summary) {
+async function sweepRow(row, { store, blobs, nrs }, summary) {
   try {
     const stat = await moveToQuarantine(blobs.quarantine(), row.id);
     const reason = stat ? 'timeout' : 'no-upload';
@@ -53,6 +69,7 @@ async function sweepRow(row, { store, blobs }, summary) {
     if (!settled) return;
     summary[reason === 'timeout' ? 'timedOut' : 'noUpload'] += 1;
     if (stat) logger.warn('intake quarantined', { documentId: row.id, result: null, reason, moved: true });
+    await removeUnreleasedCopy(row, nrs);
   } catch (err) {
     summary.failed += 1;
     logger.error('[intake] sweep could not reject a pending upload', {

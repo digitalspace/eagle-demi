@@ -246,4 +246,4 @@ async function rejectUnscannable(row, reason, deps) {
   return outcome;
 }
 
-module.exports = { applyScanResult, rejectUnscannable };
+module.exports = { applyScanResult, rejectUnscannable, objectKeyFor };

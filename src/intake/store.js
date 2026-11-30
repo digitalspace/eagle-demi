@@ -28,11 +28,29 @@ async function patchWhen(row, ops, condition) {
   }
 }
 
-/** Set fields on a row still pending. False when another writer settled it first. */
-function settle(row, fields) {
-  const ops = Object.entries({ ...fields, updatedAt: new Date().toISOString() })
-    .map(([key, value]) => ({ op: 'set', path: `/${key}`, value }));
-  return patchWhen(row, ops, STILL_PENDING);
+// Written before the status, in a patch of their own: Cosmos caps one patch at PATCH_MAX_OPERATIONS.
+const DETAIL_FIELDS = Object.freeze(['fileSize', 'uploadSha256', 'mimeType', 'scanSizeBytes']);
+
+const setOps = fields => Object.entries(fields).map(([key, value]) => ({ op: 'set', path: `/${key}`, value }));
+
+/** The patches `settle` sends, in order: the detail fields if any, then the rest with `updatedAt`. */
+function patchesFor(fields) {
+  const details = {};
+  const rest = {};
+  for (const [key, value] of Object.entries(fields)) (DETAIL_FIELDS.includes(key) ? details : rest)[key] = value;
+  const status = setOps({ ...rest, updatedAt: new Date().toISOString() });
+  return Object.keys(details).length ? [setOps(details), status] : [status];
+}
+
+/**
+ * Set fields on a row still pending, the status in the last patch, so a failure between patches
+ * leaves the row pending for the next tick. False when another writer settled it first.
+ */
+async function settle(row, fields) {
+  for (const ops of patchesFor(fields)) {
+    if (!(await patchWhen(row, ops, STILL_PENDING))) return false;
+  }
+  return true;
 }
 
 /** Record why a publish on release was refused, on a released row only. False when not released. */
@@ -43,7 +61,7 @@ function markPublishRefused(row, reason) {
 /** Rows still pending that were created before `cutoff` (ISO string). */
 async function listStalePending(cutoff) {
   const { items } = await cosmos.query(documents.CONTAINER, {
-    query: 'SELECT c.id, c.projectId, c.createdAt FROM c ' +
+    query: 'SELECT c.id, c.projectId, c.createdAt, c.s3Key, c.fileExt FROM c ' +
       'WHERE c.scanStatus = @pending AND c.createdAt < @cutoff',
     parameters: [{ name: '@pending', value: 'pending' }, { name: '@cutoff', value: cutoff }]
   });
@@ -102,4 +120,4 @@ async function scannedBytesBetween(from, to) {
   return Number(total) || 0;
 }
 
-module.exports = { findById, settle, markPublishRefused, listPending, listForProject, countPendingAfter, listStalePending, scannedBytesBetween };
+module.exports = { findById, settle, patchesFor, markPublishRefused, listPending, listForProject, countPendingAfter, listStalePending, scannedBytesBetween };

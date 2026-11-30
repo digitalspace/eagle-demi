@@ -12,17 +12,51 @@ const store = require('../../src/intake/store');
 
 const ROW = { id: 'doc-1', projectId: 'proj-1' };
 
-test('settle patches the row in its partition, guarded on scanStatus pending', async (t) => {
-  let call;
-  t.mock.method(cosmos, 'patch', async (...args) => { call = args; return {}; });
+/** The widest field set a release settles: content type, requested read and a publish refusal. */
+const WIDEST_RELEASE = {
+  scanStatus: 'clean', scanResult: 'No threats found', scannedAt: '2026-11-30T19:10:00.000Z',
+  scanSizeBytes: 136, s3Key: 'proj-1/doc1.pdf', fileSize: 136, uploadSha256: 'ab'.repeat(32),
+  mimeType: 'application/pdf', read: ['staff'], isPublished: false, publishRefused: 'project-not-public'
+};
 
-  const settled = await store.settle(ROW, { scanStatus: 'clean' });
+/** Patches that passed the real `cosmos.patch` checks; with no COSMOS_ENDPOINT nothing is sent. */
+function recordPatches(t) {
+  const realPatch = cosmos.patch;
+  const sent = [];
+  t.mock.method(cosmos, 'patch', async (...args) => {
+    await realPatch(...args);
+    sent.push(args);
+    return {};
+  });
+  return sent;
+}
 
-  assert.strictEqual(settled, true);
-  const [container, id, partition, ops, condition] = call;
-  assert.deepStrictEqual([container, id, partition], ['documents', 'doc-1', 'proj-1']);
-  assert.deepStrictEqual(ops.find(o => o.path === '/scanStatus'), { op: 'set', path: '/scanStatus', value: 'clean' });
-  assert.match(condition, /c\.scanStatus = 'pending'/);
+test('settle writes the widest release in the row\'s partition, guarded on pending, status last', async (t) => {
+  const sent = recordPatches(t);
+
+  assert.strictEqual(await store.settle(ROW, WIDEST_RELEASE), true);
+
+  const target = ['documents', 'doc-1', 'proj-1'];
+  assert.deepStrictEqual(sent.map(args => args.slice(0, 3)), [target, target]);
+  assert.ok(sent.every(args => /c\.scanStatus = 'pending'/.test(args[4])), 'every patch guarded on pending');
+  const fieldsOf = ops => Object.fromEntries(ops.map(o => [o.path.slice(1), o.value]));
+  const { updatedAt, ...written } = { ...fieldsOf(sent[0][3]), ...fieldsOf(sent[1][3]) };
+  assert.deepStrictEqual(written, WIDEST_RELEASE);
+  assert.ok(updatedAt);
+  assert.strictEqual(fieldsOf(sent[1][3]).scanStatus, 'clean');
+  assert.strictEqual(fieldsOf(sent[0][3]).scanStatus, undefined);
+});
+
+test('settle sends no status patch after a 412 on the detail patch', async (t) => {
+  const sent = [];
+  t.mock.method(cosmos, 'patch', async (...args) => {
+    sent.push(args[3]);
+    throw Object.assign(new Error('precondition'), { code: 412 });
+  });
+
+  assert.strictEqual(await store.settle(ROW, WIDEST_RELEASE), false);
+  assert.strictEqual(sent.length, 1);
+  assert.ok(!sent[0].some(o => o.path === '/scanStatus'));
 });
 
 test('markPublishRefused sets only publishRefused, guarded on a released row', async (t) => {
@@ -108,6 +142,8 @@ test('listStalePending asks for pending rows created before the cutoff', async (
   const params = Object.fromEntries(spec.parameters.map(p => [p.name, p.value]));
   assert.deepStrictEqual(params, { '@pending': 'pending', '@cutoff': '2026-10-14T12:00:00.000Z' });
   assert.match(spec.query, /c\.scanStatus = @pending AND c\.createdAt < @cutoff/);
+  // The timeout pass derives the object key of a row without s3Key from these.
+  assert.match(spec.query, /^SELECT c\.id, c\.projectId, c\.createdAt, c\.s3Key, c\.fileExt FROM c /);
 });
 
 test('listForProject reads one partition for the given statuses since the given time, newest first', async (t) => {
