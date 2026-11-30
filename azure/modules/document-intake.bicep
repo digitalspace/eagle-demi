@@ -1,14 +1,5 @@
-// Document intake staging account, scanned by Microsoft Defender for Storage on upload.
-//
-// The browser uploads to `incoming` with a user-delegation SAS. Defender scans each blob and writes the
-// result as a blob index tag. `intakeScanSweep` in the API app reads that tag every 5 minutes, then
-// moves the file on or copies it to `quarantine`. The ABAC condition on the API identity means a blob
-// in `incoming` cannot be read until Defender has tagged it clean.
-//
-// No Event Grid topic: policy Deny-PublicPaaSEndpoints refuses a public custom topic, and Defender
-// cannot deliver scan results to one without public network access.
-//
-// The only DEMI account with Defender on. Every other module opts out (see document-storage.bicep).
+// Intake staging account, the only DEMI account with Defender on. No Event Grid topic: policy refuses a
+// public one and Defender cannot deliver to a private one, so intakeScanSweep polls the result tag.
 
 @description('Location for the intake resources')
 param location string = resourceGroup().location
@@ -309,8 +300,9 @@ resource privateEndpoint 'Microsoft.Network/privateEndpoints@2023-09-01' = if (!
 }
 
 // ── Scan cap alerts ─────────────────────────────────────────────────────────────────────────────
-// A log alert reads at most two days, so the sweep logs the month-to-date total from Cosmos and the
-// cap it applies; the rule reads the newest line. Warning at 75%, error at 100%: scanning has stopped.
+
+// A log alert reads at most two days, so the sweep logs the month-to-date total and cap; the rule reads
+// the newest line. Error at 100%: scanning has stopped.
 var capAlerts = [
   { percent: 75, severity: 2 }
   { percent: 100, severity: 1 }
@@ -350,9 +342,8 @@ resource capAlert 'Microsoft.Insights/scheduledQueryRules@2022-06-15' = [for a i
   }
 }]
 
-// The sweep logs the month-to-date line every 5 minutes. None for 2 hours means the sweep is dead,
-// so no scan result is read, pending uploads are never timed out and the cap alerts above go silent.
-// Not gated: it fires if the API code deploy lags this module by more than 2 hours.
+// No month-to-date line for 2 hours means the sweep is dead and the cap alerts go silent. Not gated: it
+// also fires when the API code deploy lags this module by more than 2 hours.
 resource sweepSilentAlert 'Microsoft.Insights/scheduledQueryRules@2022-06-15' = {
   name: 'demi-intake-sweep-silent-${environmentName}'
   location: location
