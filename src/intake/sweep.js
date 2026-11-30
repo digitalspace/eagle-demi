@@ -92,7 +92,8 @@ async function pollRow(row, deps, summary, now) {
     }
     if (!resultKeyLogged) {
       resultKeyLogged = true;
-      logger.info('[intake] scan result tag key', { key: result.key });
+      // Names only, never values: shows the exact keys Defender writes, which its docs do not give.
+      logger.info('[intake] scan result tag key', { key: result.key, keys: Object.keys(tags) });
     }
 
     const time = findTag(tags, TIME_TAG);

@@ -1,14 +1,5 @@
-// Document intake staging account, scanned by Microsoft Defender for Storage on upload.
-//
-// The browser uploads to `incoming` with a user-delegation SAS. Defender scans each blob and writes the
-// result as a blob index tag. `intakeScanSweep` in the API app reads that tag every 5 minutes, then
-// moves the file on or copies it to `quarantine`. The ABAC condition on the API identity means a blob
-// in `incoming` cannot be read until Defender has tagged it clean.
-//
-// No Event Grid topic: policy Deny-PublicPaaSEndpoints refuses a public custom topic, and Defender
-// cannot deliver scan results to one without public network access.
-//
-// The only DEMI account with Defender on. Every other module opts out (see document-storage.bicep).
+// Intake staging account, the only DEMI account with Defender on. No Event Grid topic: policy refuses a
+// public one and Defender cannot deliver to a private one, so intakeScanSweep polls the result tag.
 
 @description('Location for the intake resources')
 param location string = resourceGroup().location
@@ -153,11 +144,8 @@ resource defenderForStorage 'Microsoft.Security/defenderForStorageSettings@2025-
 var blobsAction = 'Microsoft.Storage/storageAccounts/blobServices/containers/blobs'
 var containerNameAttr = '@Resource[Microsoft.Storage/storageAccounts/blobServices/containers:name]'
 
-// A condition may only name actions its role grants. Data Contributor has no blobs/tags/write, so naming it
-// fails the deploy ("Action pattern .../blobs/tags/write is not referenced in role ba92f5b4-..."). Keep two
-// vars: tagHeaderDeny for Contributor grants, tagWriteDeny (adds Set Blob Tags) for Owner grants.
-
-// Denies a write or create that carries tag headers. With Contributor this is every way to set a tag.
+// Data Contributor cannot set a tag (no blobs/tags/write), so its grants carry no tag clause: one would also
+// refuse every tagless upload and copy, since those still match Blob.Write.WithTagHeaders.
 var tagHeaderDeny = join([
   '('
   ' !(ActionMatches{\'${blobsAction}/write\'} AND SubOperationMatches{\'Blob.Write.WithTagHeaders\'})'
@@ -166,7 +154,7 @@ var tagHeaderDeny = join([
   ')'
 ], '\n')
 
-// Owner also grants Set Blob Tags (blobs/tags/write), so its deny adds that action.
+// Owner can set tags, so its grant denies tag-header writes and Set Blob Tags (blobs/tags/write).
 var tagWriteDeny = join([
   '('
   tagHeaderDeny
@@ -175,9 +163,23 @@ var tagWriteDeny = join([
   ')'
 ], '\n')
 
+// The quarantine copy is the only write demi-intake-<env> makes; reads and deletes are not limited here.
+var intakeCondition = join([
+  '('
+  ' ('
+  '  !(ActionMatches{\'${blobsAction}/write\'})'
+  '  AND'
+  '  !(ActionMatches{\'${blobsAction}/add/action\'})'
+  ' )'
+  ' OR'
+  ' ('
+  '  ${containerNameAttr} StringEquals \'${quarantineContainer}\''
+  ' )'
+  ')'
+], '\n')
+
 // Reads scan-result tags and moves rejected files to quarantine. It can never write a tag, so a wrong
-// sweep decision cannot mark a file clean. The API identity cannot write outside `incoming` or read an
-// unscanned blob.
+// sweep decision cannot mark a file clean.
 resource intakeIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' = {
   name: 'demi-intake-${environmentName}'
   location: location
@@ -191,7 +193,7 @@ resource intakeBlobContributor 'Microsoft.Authorization/roleAssignments@2022-04-
     roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', blobDataContributorRoleId)
     principalId: intakeIdentity.properties.principalId
     principalType: 'ServicePrincipal'
-    condition: tagHeaderDeny
+    condition: intakeCondition
     conditionVersion: '2.0'
   }
 }
@@ -221,10 +223,8 @@ resource intakeBlobDelegator 'Microsoft.Authorization/roleAssignments@2022-04-01
   }
 }
 
-// Three clauses, all must hold for the API identity:
-// 1. a blob read (not a list) is allowed only in `incoming` and only once Defender tagged it clean;
-// 2. writes and deletes are allowed only in `incoming`;
-// 3. no write may set the scan-result tag, or an upload SAS with tag rights could pre-mark a file clean.
+// Blob reads (not lists) only in `incoming` once Defender tagged the blob clean; writes and deletes only in
+// `incoming`. No tag clause: neither API role grants blobs/tags/write, which a write with x-ms-tags needs.
 var apiCondition = join([
   '('
   ' ('
@@ -249,14 +249,6 @@ var apiCondition = join([
   ' OR'
   ' ('
   '  ${containerNameAttr} StringEquals \'${incomingContainer}\''
-  ' )'
-  ')'
-  'AND'
-  '('
-  tagHeaderDeny
-  ' OR'
-  ' ('
-  '  @Request[${blobsAction}/tags&$keys$&] ForAllOfAllValues:StringNotEquals {\'${scanResultTag}\'}'
   ' )'
   ')'
 ], '\n')
@@ -308,8 +300,9 @@ resource privateEndpoint 'Microsoft.Network/privateEndpoints@2023-09-01' = if (!
 }
 
 // ── Scan cap alerts ─────────────────────────────────────────────────────────────────────────────
-// A log alert reads at most two days, so the sweep logs the month-to-date total from Cosmos and the
-// cap it applies; the rule reads the newest line. Warning at 75%, error at 100%: scanning has stopped.
+
+// A log alert reads at most two days, so the sweep logs the month-to-date total and cap; the rule reads
+// the newest line. Error at 100%: scanning has stopped.
 var capAlerts = [
   { percent: 75, severity: 2 }
   { percent: 100, severity: 1 }
@@ -349,9 +342,8 @@ resource capAlert 'Microsoft.Insights/scheduledQueryRules@2022-06-15' = [for a i
   }
 }]
 
-// The sweep logs the month-to-date line every 5 minutes. None for 2 hours means the sweep is dead,
-// so no scan result is read, pending uploads are never timed out and the cap alerts above go silent.
-// Not gated: it fires if the API code deploy lags this module by more than 2 hours.
+// No month-to-date line for 2 hours means the sweep is dead and the cap alerts go silent. Not gated: it
+// also fires when the API code deploy lags this module by more than 2 hours.
 resource sweepSilentAlert 'Microsoft.Insights/scheduledQueryRules@2022-06-15' = {
   name: 'demi-intake-sweep-silent-${environmentName}'
   location: location
