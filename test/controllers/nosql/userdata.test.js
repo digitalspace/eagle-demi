@@ -74,6 +74,22 @@ test('user data controller', async (t) => {
     assert.deepStrictEqual([...new Set(seen)], [ME], 'a repository call reached another partition');
   });
 
+  await t.test('a token with no preferred_username is a 403 on every /me handler before any repository call', async () => {
+    const calls = [];
+    for (const method of ['listAll', 'getItem', 'countByType', 'put', 'remove']) {
+      t.mock.method(userdata, method, async () => { calls.push(method); return null; });
+    }
+
+    for (const user of [{ sub: 'kc-sub-2' }, { sub: 'kc-sub-2', preferred_username: '' }]) {
+      for (const [name, handler] of Object.entries(controller)) {
+        const res = mockRes();
+        await handler(req({ user, params: { slug: 'mine' } }), res);
+        assert.strictEqual(res.statusCode, 403, name);
+      }
+    }
+    assert.deepStrictEqual(calls, []);
+  });
+
   await t.test('a client-supplied userId in the body is a 400, not a stored field', async () => {
     let stored = false;
     t.mock.method(userdata, 'put', async () => { stored = true; return {}; });

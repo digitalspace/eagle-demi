@@ -36,6 +36,9 @@ function owner(req) {
   return ((req.user && req.user.preferred_username) || '').toLowerCase();
 }
 
+/** Every token with no username would share the '' partition, so each handler refuses it first. */
+const NO_OWNER = { error: 'The token names no user.' };
+
 /** The stored key, derived from the name. Same rule for every named row here. */
 function slugFor(name) {
   return name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '');
@@ -91,7 +94,9 @@ function presentQuery(record) {
 
 exports.getMyData = async (req, res) => {
   try {
-    const rows = await userdata.listAll(owner(req));
+    const me = owner(req);
+    if (!me) return res.status(403).json(NO_OWNER);
+    const rows = await userdata.listAll(me);
     const prefs = rows.find((row) => row.type === 'prefs');
     return res.json({
       prefs: prefs ? { landing: prefs.landing, perPage: prefs.perPage } : { ...DEFAULT_PREFS },
@@ -106,6 +111,7 @@ exports.getMyData = async (req, res) => {
 exports.saveLasso = async (req, res) => {
   try {
     const me = owner(req);
+    if (!me) return res.status(403).json(NO_OWNER);
     const body = req.body || {};
     const problem = bodyProblem(body, ['name', 'ring']);
     if (problem) {
@@ -157,6 +163,7 @@ exports.saveLasso = async (req, res) => {
 exports.deleteLasso = async (req, res) => {
   try {
     const me = owner(req);
+    if (!me) return res.status(403).json(NO_OWNER);
     const slug = String(req.params.slug).toLowerCase();
     if (!SLUG.test(slug)) {
       return res.status(404).json({ error: 'Saved area not found' });
@@ -184,6 +191,7 @@ exports.deleteLasso = async (req, res) => {
 exports.saveQuery = async (req, res) => {
   try {
     const me = owner(req);
+    if (!me) return res.status(403).json(NO_OWNER);
     const body = req.body || {};
     const problem = bodyProblem(body, ['name', 'params']);
     if (problem) {
@@ -237,6 +245,7 @@ exports.saveQuery = async (req, res) => {
 exports.deleteQuery = async (req, res) => {
   try {
     const me = owner(req);
+    if (!me) return res.status(403).json(NO_OWNER);
     const slug = String(req.params.slug).toLowerCase();
     if (!SLUG.test(slug)) {
       return res.status(404).json({ error: 'Saved query not found' });
@@ -264,6 +273,7 @@ exports.deleteQuery = async (req, res) => {
 exports.putPrefs = async (req, res) => {
   try {
     const me = owner(req);
+    if (!me) return res.status(403).json(NO_OWNER);
     const body = req.body || {};
     const problem = bodyProblem(body, ['landing', 'perPage']);
     if (problem) {
