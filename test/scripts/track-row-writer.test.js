@@ -151,7 +151,7 @@ test('the works dual write', async (t) => {
 
     await nightly(projects, { nested: nested(), works: new Map([['207', rowWorks]]) });
 
-    assert.deepStrictEqual(works.saved.map(doc => doc.id), ['track-2001']);
+    assert.deepStrictEqual(works.saved.map(doc => doc.id), ['track-2001', 'track-staff']);
     assert.deepStrictEqual(projects.writes[0].works, rowWorks);
   });
 

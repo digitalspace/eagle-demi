@@ -10,6 +10,7 @@ const { logger } = require('../utils/logger');
 const { clientCredentialsToken } = require('../services/keycloak-client-token');
 const { mapLimit } = require('../utils/worker-pool');
 const { pickAssessmentWork } = require('../merge/assessment-work');
+const { staffPullOn } = require('../domain/track-work-staff');
 const {
   nameOf, workTypeIdOf, isMirrored, projectKeyOf, isoOrNull, trackWorkToPublic, orderedPhases, shownEvents,
   phaseEventsOf
@@ -332,8 +333,8 @@ const worksBudgetMs = 10 * 60 * 1000;
 const WORKS_CONCURRENCY = 8;
 
 /**
- * Assessment phases and, with `opts.works`, every mirrored work, keyed by Track project id: `works` in the
- * row's public shape, `nested` as Track's `phases[].events[]`. A failed read leaves only that project out.
+ * Assessment phases and, with `opts.works`, every mirrored work by Track project id: `works` public, `nested` as Track's
+ * `phases[].events[]` plus, on dev and test, `staff_roles` (null if unread). A failed read leaves only that project out.
  * @param {function} [get] test seam, and the sync's own `deps.fetchJson`
  * @param {object} [opts] {works} pull works too, {now} clock seam, {budgetMs}
  */
@@ -367,7 +368,7 @@ async function fetchTrackWorks(token, get = fetchJson, opts = {}) {
 
   const works = new Map();
   const nested = new Map();
-  const stats = { projects: 0, works: 0, requests: 0, elapsedMs: 0, failures: 0, budgetHit: false };
+  const stats = { projects: 0, works: 0, requests: 0, elapsedMs: 0, failures: 0, staffFailures: 0, budgetHit: false };
   if (!withWorks) return { phases, works, nested, stats };
 
   const counted = (url) => { requests++; return get(url, headers); };
@@ -392,6 +393,11 @@ async function fetchTrackWorks(token, get = fetchJson, opts = {}) {
     }));
   };
 
+  const staffRolesOf = (workId) => counted(`${base}/works/${workId}/staff-roles?is_active=true`).catch((err) => {
+    stats.staffFailures++;
+    logger.error(`[seed] work ${workId} staff`, { error: err.message, stack: err.stack });
+    return null;
+  });
   // The same nested shape Track's push sends, so one mapper serves both.
   const workOf = async (work) => {
     const phases = [];
@@ -399,7 +405,7 @@ async function fetchTrackWorks(token, get = fetchJson, opts = {}) {
       const wp = row.work_phase || {};
       phases.push({ ...wp, events: await eventsOf(wp.id) });
     }
-    return { ...work, phases };
+    return staffPullOn(config.environmentName) ? { ...work, phases, staff_roles: await staffRolesOf(work.id) } : { ...work, phases };
   };
 
   const byProject = new Map();
@@ -434,7 +440,7 @@ async function fetchTrackWorks(token, get = fetchJson, opts = {}) {
       `requests=${stats.requests}`);
   }
   logger.info(`[seed] works pull: projects=${stats.projects} works=${stats.works} ` +
-    `requests=${stats.requests} elapsedMs=${stats.elapsedMs} failures=${stats.failures}`);
+    `requests=${stats.requests} elapsedMs=${stats.elapsedMs} failures=${stats.failures} staffFailures=${stats.staffFailures}`);
   return { phases, works, nested, stats };
 }
 

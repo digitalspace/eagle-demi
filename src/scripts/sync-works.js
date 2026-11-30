@@ -10,6 +10,7 @@ const works = require('../repositories/works');
 const { writeGuarded } = require('../helpers/etag-write');
 const { workDocOf } = require('../seed/track-mappers');
 const { TRACK_OWNED } = require('../merge/track-record');
+const { TRACK_STAFF_ID, TRACK_STAFF_KIND, staffPullOn, trackWorkStaff } = require('../domain/track-work-staff');
 const { logger } = require('../utils/logger');
 
 /** Any stamp after {pushedAt}: a push read Track after this pull did. */
@@ -54,9 +55,32 @@ const vanish = (pushedAt) => (current) => {
   return newerThan(current, pushedAt) ? { status: 'stale' } : { tombstone: true };
 };
 
+/** Each listed work's team and staff; a work whose staff read failed keeps its stored entry. */
+function staffDocOf(projectId, listedWorks, stored) {
+  const kept = (stored && stored.works) || {};
+  const entries = {};
+  for (const [id, work] of listedWorks) {
+    entries[id] = !Array.isArray(work.staff_roles) && kept[id] ? kept[id] : trackWorkStaff(work, work.staff_roles);
+  }
+  return { id: TRACK_STAFF_ID, projectId, kind: TRACK_STAFF_KIND, ...TRACK_OWNED, works: entries };
+}
+
+const replaceStaff = (doc) => (current) =>
+  (current && JSON.stringify(current.works) === JSON.stringify(doc.works) ? { status: 'unchanged' } : { doc });
+
+/** The project's staff document replaced whole, outside the work counts bar a failure. */
+async function syncStaffDoc(projectId, listedWorks, live, counts) {
+  const stored = await works.get(projectId, TRACK_STAFF_ID);
+  if (!stored && listedWorks.size === 0) return;
+  const { status } = await writeOne(projectId, TRACK_STAFF_ID, stored, replaceStaff(staffDocOf(projectId, listedWorks, stored)), live);
+  if (status !== 'conflict') return;
+  counts.failed++;
+  logger.error(`[track-works] staff ${projectId} not written`, { status });
+}
+
 /**
- * Saves each nested Track work ({trackWorks}) as its document and tombstones stored ones missing from it.
- * No container call while WORKS_WRITE is off or the works were not read; {pushedAt} is the pull's start.
+ * Saves each nested Track work ({trackWorks}), tombstones stored ones missing from it, and on dev and test the staff
+ * document. No container call while WORKS_WRITE is off or the works were not read; {pushedAt} is the pull's start.
  */
 async function syncWorkDocs(projectId, trackWorks, { pushedAt = null, live = false, now = null } = {}) {
   const counts = { written: 0, unchanged: 0, stale: 0, adopted: 0, failed: 0 };
@@ -69,11 +93,11 @@ async function syncWorkDocs(projectId, trackWorks, { pushedAt = null, live = fal
   try {
     const owned = await works.listByProject(projectId, { includeDeleted: true, owner: TRACK_OWNED.owner });
     const stored = new Map(owned.map(doc => [doc.id, doc]));
-    const listed = new Set();
+    const listed = new Map();
     for (const work of trackWorks) {
       const doc = workDocOf(work, { projectId, updatedAt: now });
       if (!doc) continue;
-      listed.add(doc.id);
+      listed.set(doc.id, work);
       // Read an id the owned list lacks: when another owner holds it, a blind create would lose and log a race.
       const current = stored.get(doc.id) || await works.get(projectId, doc.id);
       tally(doc.id, await writeOne(projectId, doc.id, current, upsert(doc, pushedAt), live));
@@ -81,6 +105,7 @@ async function syncWorkDocs(projectId, trackWorks, { pushedAt = null, live = fal
     for (const [id, doc] of stored) {
       if (!listed.has(id) && doc.deleted !== true) tally(id, await writeOne(projectId, id, doc, vanish(pushedAt), live));
     }
+    if (staffPullOn(config.environmentName)) await syncStaffDoc(projectId, listed, live, counts);
   } catch (err) {
     counts.failed++;
     logger.error(`[track-works] project ${projectId} works not written`, { error: err.message, stack: err.stack });

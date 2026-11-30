@@ -8,6 +8,7 @@ const { PROJECT_ROLE_PREFIX } = require('../helpers/access-sql');
 const { clientToken, fetchJson, fetchTrackProjects, fetchTrackWorks } = require('../seed/sources');
 const { syncProjects } = require('./sync-track-run');
 const { trackParity } = require('./check-works-parity');
+const { emailKey, usernameFor } = require('../domain/track-work-staff');
 const { logger } = require('../utils/logger');
 
 /** Keycloak's admin API caps a listing page; anything longer has to be walked with `first=`. */
@@ -21,16 +22,6 @@ function parseArgs(argv) {
     else throw new Error(`[track-teams] unknown argument: ${a}`);
   }
   return args;
-}
-
-const emailKey = (staff) => (staff.email ? String(staff.email).trim().toLowerCase() : '');
-
-/** The Keycloak username for a Track staff row, or null when nothing identifies them. */
-function usernameFor(staff, usernameByEmail = new Map()) {
-  // Track stores the id either bare or already suffixed (`<guid>@idir`).
-  if (staff.idir_user_id) return `${String(staff.idir_user_id).trim().toLowerCase().replace(/@idir$/, '')}@idir`;
-  const email = emailKey(staff);
-  return email ? usernameByEmail.get(email) || null : null;
 }
 
 /** Track reports a close both ways; either one closes the project. */
