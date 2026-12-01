@@ -228,7 +228,7 @@ def main():
         configure_azure_monitor(logger_name=log.name)
     log.info("cpu: cpu_count %s, affinity %d, cpu.max %s, OCR_NUM_THREADS %s, budget %g s",
              os.cpu_count(), len(os.sched_getaffinity(0)), cpu_max(),
-             os.environ.get("OCR_NUM_THREADS") or "unset", BUDGET_SECONDS)
+             core.OCR_NUM_THREADS, BUDGET_SECONDS)
     missing = [n for n in ("DEMI_API", "DEMI_ADMIN_KEY", "EXTRACTION_QUEUE_ACCOUNT") if not os.environ.get(n)]
     if missing:
         log.error("not set: %s", ", ".join(missing))

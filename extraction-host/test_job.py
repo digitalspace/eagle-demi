@@ -2,11 +2,11 @@
 import json
 import os
 import queue
+import subprocess
 import sys
 import threading
 import types
 from concurrent.futures.process import BrokenProcessPool
-from unittest import mock
 
 import pytest
 
@@ -212,6 +212,20 @@ def test_runner_fault_is_not_turned_into_an_over_budget_error(api, monkeypatch, 
     assert budget.exits == []
 
 
+def test_over_budget_post_that_fails_leaves_the_message_and_exits_1(api, monkeypatch, budget):
+    api.row["fileExt"] = "png"
+    monkeypatch.setattr(core, "convert_ocr",
+                        lambda *a, **k: (budget.release.wait(5), ("Scanned text.", False, False))[1])
+
+    def unreachable(*a, **k):
+        raise RuntimeError("unreachable after retries")
+    monkeypatch.setattr(core, "post_chunks", unreachable)
+    q = Queue()
+    run(q)
+    assert q.deleted == [], "with nothing recorded on the row, the message must come back"
+    assert budget.exits == [1]
+
+
 def test_recorded_error_settles_failed(api, monkeypatch):
     monkeypatch.setattr(core, "post_chunks",
                         lambda *a, **k: Resp(200, {"id": DOC, "chunks": 0, "recordedError": True}))
@@ -351,9 +365,18 @@ class RapidOcrOptions(Options):
         super().__init__(mode=mode, **kw)
 
 
-@pytest.mark.parametrize("env, threads", [({}, 8), ({"OCR_NUM_THREADS": ""}, 8), ({"OCR_NUM_THREADS": "4"}, 4)])
+@pytest.mark.parametrize("value, result", [(None, (0, "8")), ("", (0, "8")), ("4", (0, "4")), ("eight", (1, ""))])
+def test_ocr_num_threads_is_read_at_import(value, result):
+    """A bad value must stop the process at start, not turn into an error on a document."""
+    env = {k: v for k, v in os.environ.items() if k != "OCR_NUM_THREADS"}
+    env.update({} if value is None else {"OCR_NUM_THREADS": value})
+    r = subprocess.run([sys.executable, "-c", "import extract_core; print(extract_core.OCR_NUM_THREADS)"],
+                       cwd=os.path.dirname(os.path.abspath(__file__)), env=env, capture_output=True, text=True)
+    assert (r.returncode, r.stdout.strip()) == result
+
+
 @pytest.mark.parametrize("force_ocr", [False, True])
-def test_converter_names_the_ocr_engine_and_forces_only_pdf(monkeypatch, force_ocr, env, threads):
+def test_converter_names_the_ocr_engine_and_forces_only_pdf(monkeypatch, force_ocr):
     fakes = {
         "docling.document_converter": dict(
             DocumentConverter=Options, ImageFormatOption=Options, PdfFormatOption=Options),
@@ -367,9 +390,8 @@ def test_converter_names_the_ocr_engine_and_forces_only_pdf(monkeypatch, force_o
     for name, attrs in fakes.items():
         monkeypatch.setitem(sys.modules, name, types.SimpleNamespace(**attrs))
     monkeypatch.setattr(core, "pdf_backend", lambda: PyPdfiumDocumentBackend)
-    monkeypatch.delenv("OCR_NUM_THREADS", raising=False)
-    with mock.patch.dict(os.environ, env):
-        formats = core.build_converter(force_ocr=force_ocr).format_options
+    monkeypatch.setattr(core, "OCR_NUM_THREADS", 4)
+    formats = core.build_converter(force_ocr=force_ocr).format_options
     for fmt in ("pdf", "image"):
         ocr = formats[fmt].pipeline_options.ocr_options
         assert isinstance(ocr, RapidOcrOptions) and ocr.backend == "torch", fmt
@@ -377,4 +399,4 @@ def test_converter_names_the_ocr_engine_and_forces_only_pdf(monkeypatch, force_o
         OcrMode.FULL_PAGE if force_ocr else OcrMode.DEFAULT)
     assert formats["image"].pipeline_options.ocr_options.mode == OcrMode.DEFAULT, \
         "images and tiles are never forced"
-    assert formats["pdf"].pipeline_options.accelerator_options.num_threads == threads
+    assert formats["pdf"].pipeline_options.accelerator_options.num_threads == 4

@@ -34,6 +34,8 @@ DEVICE = os.environ.get("OCR_DEVICE", "cuda").lower()
 MAX_FILE_MB = int(os.environ.get("MAX_FILE_MB", "300"))
 # Pages per docling call. This, not file size, is what bounds OCR memory.
 OCR_BATCH_PAGES = int(os.environ.get("OCR_BATCH_PAGES", "25"))
+# Parsed at import, so a bad value fails the run before any document, not as a document error.
+OCR_NUM_THREADS = int(os.environ.get("OCR_NUM_THREADS") or 8)
 # A substantial file that converts to almost nothing is a scan: forced OCR retry, or re-route to OCR.
 LOW_YIELD_CHARS = int(os.environ.get("LOW_YIELD_CHARS", "500"))
 LOW_YIELD_MIN_BYTES = int(os.environ.get("LOW_YIELD_MIN_BYTES", "200000"))
@@ -321,8 +323,7 @@ def build_converter(force_ocr=False):
     opts.do_ocr = True
     opts.do_table_structure = False     # we index text for search; table geometry is not worth the time
     device = AcceleratorDevice.CPU if DEVICE == "cpu" else AcceleratorDevice.CUDA
-    threads = int(os.environ.get("OCR_NUM_THREADS") or 8)
-    opts.accelerator_options = AcceleratorOptions(num_threads=threads, device=device)
+    opts.accelerator_options = AcceleratorOptions(num_threads=OCR_NUM_THREADS, device=device)
     # Images and tiles keep docling's default image options apart from the engine, forced or not.
     image = ThreadedPdfPipelineOptions(ocr_options=RapidOcrOptions(backend="torch"))
     return DocumentConverter(format_options={
