@@ -64,6 +64,10 @@ def settle(doc_id, r, outcome):
         # Terminal for this document (deleted, too large, malformed); a retry cannot change it.
         log.error("chunks post refused %s: HTTP %s %s", doc_id, r.status_code, r.text[:200])
         return "refused"
+    if r.json().get("recordedError") is True:
+        # The API kept the stored chunks and recorded an error instead of the posted markdown.
+        log.warning("chunks post recorded as an error %s: %s", doc_id, r.text[:200])
+        return "failed"
     return outcome
 
 

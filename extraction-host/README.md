@@ -18,9 +18,9 @@ The header is `X-Api-Key`. The API chunks the markdown and copies `read[]` from 
 | `worker.py` | The host's extraction run: snapshots the work list, converts on threads, writes `out/<id>.md` |
 | `ingest.py` | The host's second phase: posts the finished markdown from `out/` to the API |
 | `job.py` | One job execution: one message off the `extract` queue, one document, posted directly |
-| `Dockerfile`, `requirements-job.txt` | The CPU job image. Models are fetched at build time. |
+| `Dockerfile`, `requirements-job.txt` | The CPU job image. Models are fetched at build time. `docling` and `rapidocr` are pinned to the host's versions and move together. |
 | `test_poolfix.py`, `test_job.py`, `test_ingest.py` | Regression checks for the process pool, the job's message outcomes and ingest's retry limit |
-| `parity_check.py`, `fixtures/` | Converts a digital PDF, a scan and a `.docx` through the host's threads and through the job and compares the markdown byte for byte |
+| `parity_check.py`, `fixtures/` | Converts a digital PDF, a scan, the scan's first page as a PNG and a `.docx` through the host's threads and through the job. It compares the markdown byte for byte and fails on placeholder-only output. |
 | `systemd/` | The three host units as deployed: `gpu-extractor`, `gpu-ingest`, `doc-ocr-service` |
 
 Secrets, run state and extracted output are **not** here, and `.gitignore` enforces that rather than relying on care at commit time. In particular `gpu-extractor.env` holds a live `DEMI_ADMIN_KEY`.
@@ -37,7 +37,8 @@ DEMI queues `{documentId, projectId, reason, enqueuedAt}` on the `extract` queue
 | Source file answers 404 | Deletes it; the next catch-up run of `src/scripts/extraction-backlog.js` at least 7 days later queues the row again | Nothing |
 | Unsupported format, failed download or failed conversion | Deletes it | `{error}`, which is permanent |
 | Converted | Deletes it | `{markdown, extraction}`, NDJSON at 4 MB or more |
-| Runner fault (broken pool, out of memory) | Leaves it to reappear after 7800 s | Nothing |
+| Runner fault (broken pool, out of memory, an OCR engine that fails to import) | Leaves it to reappear after 7800 s | Nothing |
+| API answers 200 with `recordedError: true` | Deletes it and logs a warning; the outcome is `failed` | Already posted |
 | Third dequeue, or a body without `documentId` | Moves it to `extract-poison` and logs `[extraction] poison` | Nothing |
 
 Settings:
@@ -56,6 +57,12 @@ Settings:
 
 The other tuning variables (`MAX_FILE_MB`, `OCR_BATCH_PAGES`, the router and tiling thresholds) live in `extract_core.py` and mean the same on both.
 
+## OCR engine
+
+`build_converter` names RapidOCR with the torch backend for PDFs and images. When no engine imports, docling's automatic picker logs "No OCR engine found" and converts without OCR. A named engine that fails to import raises `ImportError` instead, and the job treats that as a runner fault.
+
+The image build converts `fixtures/scan.pdf` and `fixtures/scan.png` and fails when either gives fewer real characters than the floor in the `Dockerfile`. Dependabot ignores `docling` and `rapidocr`; a person moves both, and the build checks the pair.
+
 ## Page markers
 
 Each document is posted as one markdown string. Consecutive pages are separated by a form feed (`\f`), never one at the start or the end. A page that converted to nothing still gets its marker, so the page count stays right.
@@ -70,9 +77,9 @@ Page batches are converted separately, and their page lists concatenate in order
 
 ```bash
 python3 worker.py --selfcheck                          # prints "selfcheck ok"; no network, GPU or docling
-DEMI_ADMIN_KEY=x WORK_DIR=<scratch dir> python3 test_poolfix.py
+DEMI_ADMIN_KEY=x WORK_DIR=<scratch dir> python3 test_poolfix.py   # needs docling
 pytest extraction-host/                                # test_job.py and test_ingest.py, API and queue faked
-OCR_DEVICE=cpu python3 parity_check.py                 # needs docling; prints "parity ok"
+OCR_DEVICE=cpu python3 parity_check.py                 # needs docling and pytest; prints "parity ok"
 ```
 
 `--selfcheck` covers `decide()`, the text-versus-OCR routing rule, and the work-list filter. It does not run `test_poolfix.py`.

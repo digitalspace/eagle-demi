@@ -27,7 +27,8 @@ def via_worker(files, tmp, pool):
     for f in files:
         path = tmp / f.name
         shutil.copy(f, path)
-        doc = {"id": f.stem, "ext": f.suffix[1:], "projectId": None}
+        # Keyed by file name: scan.pdf and scan.png share a stem.
+        doc = {"id": f.name, "ext": f.suffix[1:], "projectId": None}
         (worker.to_ocr if core.ocr_only(doc["ext"]) else worker.to_probe).put((doc, path))
     pdf, ocr = threading.Thread(target=worker.pdf_worker), threading.Thread(target=worker.ocr_worker)
     pdf.start(), ocr.start()
@@ -35,16 +36,16 @@ def via_worker(files, tmp, pool):
     pdf.join()
     worker.to_ocr.put(None)
     ocr.join()
-    return {f.stem: (worker.OUT / f"{f.stem}.md").read_text() for f in files}
+    return {f.name: (worker.OUT / f"{f.name}.md").read_text() for f in files}
 
 
 def via_job(files, pool):
     posts, converter = {}, functools.cache(core.build_converter)
     for f in files:
-        core.api_get = lambda path, f=f: Resp(200, {"id": f.stem, "fileExt": f.suffix[1:]})
+        core.api_get = lambda path, f=f: Resp(200, {"id": f.name, "fileExt": f.suffix[1:]})
         core.download = lambda doc, dest, f=f: Path(shutil.copy(f, Path(dest) / f.name))
-        core.post_chunks = lambda doc_id, body, stream=None: (posts.update({doc_id: body}), Resp(200))[1]
-        q = Queue(content=json.dumps({"documentId": f.stem}))
+        core.post_chunks = lambda doc_id, body, stream=None: (posts.update({doc_id: body}), Resp(200, {}))[1]
+        q = Queue(content=json.dumps({"documentId": f.name}))
         assert job.run_once(q, Queue(), pool, converter) == "ok", f.name
     return {k: v["markdown"] for k, v in posts.items()}
 
@@ -58,9 +59,11 @@ def main():
     pool.shutdown()
     same = True
     for f in files:
-        ok = host[f.stem].encode() == azure[f.stem].encode()
-        same &= ok and bool(host[f.stem].strip())
-        print(f"{'identical' if ok else 'DIFFERENT'}  {f.name}  {len(host[f.stem])} chars")
+        md = host[f.name]
+        ok = md.encode() == azure[f.name].encode()
+        # Placeholder-only output is what a missing OCR engine gives, so it fails here too.
+        same &= ok and core.real_chars(md) >= core.TEXTLESS_CHARS
+        print(f"{'identical' if ok else 'DIFFERENT'}  {f.name}  {len(md)} chars, {core.real_chars(md)} real")
     print("parity ok" if same else "parity FAILED")
     return 0 if same else 1
 
