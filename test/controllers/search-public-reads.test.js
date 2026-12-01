@@ -186,13 +186,13 @@ test('GET /search?dataset=CommentPeriod', async (t) => {
   });
 
   await t.test('a period under a notification this caller cannot see is withheld', async () => {
-    // The lookup is ACL-enforcing on the notification too, and a period row that survived the
-    // period ACL must not reach a caller who may not read its parent.
+    // A period row that survived its own ACL must not reach a caller who may not read its parent.
     stubCosmos(t, { notifications: [], commentPeriods: [periodRow({ projectId: 'PN1' })] });
 
     const { body } = await get('/api/search?dataset=CommentPeriod&and%5Bproject%5D=PN1');
 
     assert.deepStrictEqual(body[0].searchResults, []);
+    assert.strictEqual(body[0].count, 0, 'the total counts no row the page withholds');
   });
 
   await t.test('and[_id] fetches one period', async () => {

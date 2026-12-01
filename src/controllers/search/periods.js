@@ -31,14 +31,33 @@ async function openPeriods({ access, pageSize }) {
 /** eagle-api took quoted keywords; `keywordsOf` drops the quotes. */
 const periodKeywords = (raw) => commentPeriodsRepo.keywordsOf(firstValue(raw));
 
-/** Substring match on the label, or on the parent project's name resolved under the caller's access. */
+/**
+ * Substring match on the label, or on the parent project's name resolved under the caller's access.
+ * `parentIds` keeps a non-privileged caller to periods of parents it can read, on the page and the count.
+ */
 async function periodListFilters(access, keywords, status) {
-  return {
-    status,
-    keywords,
-    keywordProjectIds: await commentPeriodsRepo.keywordProjectIds(access, keywords),
-    now: new Date()
-  };
+  const [keywordProjectIds, parentIds] = await Promise.all([
+    commentPeriodsRepo.keywordProjectIds(access, keywords),
+    readableParentIds(access)
+  ]);
+  return { status, keywords, keywordProjectIds, parentIds, now: new Date() };
+}
+
+/** `listByIds` builds one IN list per call; keep it bounded. */
+const PARENT_BATCH = 200;
+
+/**
+ * Of `ids` (default: every parent a period names), the parents this caller can read, by the rule
+ * `periodRows` applies. Undefined for a privileged caller, who sees periods of any parent.
+ */
+async function readableParentIds(access, ids) {
+  if (isPrivileged(access.roles || [])) return undefined;
+  const all = ids || await commentPeriodsRepo.listParentIds(access);
+  const batches = [];
+  for (let i = 0; i < all.length; i += PARENT_BATCH) {
+    batches.push(readableParents(access, all.slice(i, i + PARENT_BATCH).map(projectId => ({ projectId }))));
+  }
+  return (await Promise.all(batches)).flatMap(({ eagleIdByDemiId }) => [...eagleIdByDemiId.keys()]);
 }
 
 /** Every period this caller may see, across all projects, paged and counted on one predicate. */
@@ -65,22 +84,27 @@ function periodSortDropped(sortBy) {
   return names.filter(name => name !== used);
 }
 
-/**
- * Period rows with `project` as the EAGLE parent id, which eagle-public puts into a project URL, read
- * under the caller's access. A notification-parented period links to the notification's own id.
- */
-async function periodRows(access, rows) {
+/** The parents of `rows` this caller can read, a project or else a notification, each keyed to the id its URL takes. */
+async function readableParents(access, rows) {
   const { demiIds, parentById, eagleIdByDemiId } = await parentProjects(access, rows);
-
   const unmatched = demiIds.filter(id => !eagleIdByDemiId.has(id));
   const notificationParents = byStoredId('notifications',
     unmatched.length ? await notificationsRepo.listByIds(access, unmatched) : [], access);
   for (const [id, parent] of notificationParents) {
     eagleIdByDemiId.set(id, parent.id ?? null);
   }
+  return { parentById, eagleIdByDemiId };
+}
+
+/**
+ * Period rows with `project` as the EAGLE parent id, which eagle-public puts into a project URL, read
+ * under the caller's access. A notification-parented period links to the notification's own id.
+ */
+async function periodRows(access, rows) {
+  const { parentById, eagleIdByDemiId } = await readableParents(access, rows);
 
   // The period's own ACL admits it only through the publish cascade; if that cascade failed, a
-  // period of a hidden parent still reads public. The parent read above is the second check.
+  // period of a hidden parent still reads public. The list criterion and this read both check it.
   const withheld = isPrivileged(access.roles || [])
     ? []
     : rows.filter(row => !eagleIdByDemiId.has(String(row.projectId)));
@@ -108,5 +132,6 @@ module.exports = {
   periodListFilters,
   periodList,
   periodSortDropped,
-  periodRows
+  periodRows,
+  readableParentIds
 };
