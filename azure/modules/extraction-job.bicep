@@ -75,8 +75,6 @@ var cpuJob = {
   memory: '8Gi'
   queue: queueName
   ocrQueue: deployExtractionGpu ? ocrQueueName : ''
-  // Empty keeps the job's default of 8 until a run on Azure shows a faster count with the same output.
-  ocrNumThreads: ''
 }
 var gpuJob = {
   name: 'demi-extract-gpu-${environmentName}'
@@ -86,7 +84,6 @@ var gpuJob = {
   memory: '56Gi'
   queue: ocrQueueName
   ocrQueue: ''
-  ocrNumThreads: ''
 }
 var jobs = deployExtractionGpu ? [cpuJob, gpuJob] : [cpuJob]
 
@@ -277,10 +274,6 @@ resource extractJob 'Microsoft.App/jobs@2025-07-01' = [for j in jobs: {
             {
               name: 'EXTRACTION_BUDGET_SECONDS'
               value: string(budgetSeconds)
-            }
-            {
-              name: 'OCR_NUM_THREADS'
-              value: j.ocrNumThreads
             }
             {
               name: 'APPLICATIONINSIGHTS_CONNECTION_STRING'
