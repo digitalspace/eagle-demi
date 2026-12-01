@@ -171,6 +171,27 @@ test('intake CORS admits the DEMI frontend and the eagle-admin host', () => {
   assert.match(PROD_PARAMS, /^param intakeUploadOrigins = \[\]$/m);
 });
 
+// Local eagle-admin dev servers upload to test; a local origin on prod would open it to any localhost page.
+test('intake CORS admits local dev origins on test only', async (t) => {
+  await t.test('the module adds extraOrigins as given, without an https:// prefix', () => {
+    assert.match(MODULE, /^var corsOrigins = concat\(map\(allowedOrigins, h => 'https:\/\/\$\{h\}'\), extraOrigins\)$/m);
+    assert.match(resourceBlock(MODULE, 'blobService'), /corsRules: empty\(corsOrigins\) \? \[\] : \[\n\s+\{\n\s+allowedOrigins: corsOrigins$/m);
+  });
+
+  await t.test('main.bicep drops intakeDevOrigins on prod', () => {
+    assert.match(moduleCall(MAIN, 'documentIntake'), /^\s+extraOrigins: environmentName == 'prod' \? \[\] : intakeDevOrigins$/m);
+  });
+
+  await t.test('test allows the local eagle-admin dev server', () => {
+    assert.match(TEST_PARAMS, /^param intakeDevOrigins = \[\n\s+'http:\/\/localhost:4200'\n\]$/m);
+  });
+
+  await t.test('prod sets no local origin', () => {
+    assert.match(PROD_PARAMS, /^param intakeDevOrigins = \[\]$/m);
+    assert.doesNotMatch(PROD_PARAMS, /localhost|127\.0\.0\.1/);
+  });
+});
+
 // eagle-edge derives the same host from the naming rule for the eagle-admin CSP.
 test('main.bicep outputs the intake blob host from the account name', () => {
   assert.match(MAIN,
