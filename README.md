@@ -260,8 +260,9 @@ nothing.
 
 The run also reports documents marked extracted, not deleted, with no extraction error and no Cosmos
 chunk. With a chunk count above 0 or any index row, the document counts in `extractedNoChunks` and
-gets one `extracted-no-chunks` audit line, so you can re-extract it. With neither, it had no text and
-counts in `textless` only, as a listed document with chunk count 0 does once its rows are removed.
+gets one `extracted-no-chunks` audit line, so you can re-extract it. With neither, a sysadmin
+`?force=true` ingest recorded it as having no text, and it counts in `textless` only, as a listed
+document with chunk count 0 does once its rows are removed.
 
 | Flag | Effect |
 |---|---|
@@ -1030,6 +1031,13 @@ To clear the counter after a fix is deployed, re-post the document as a sysadmin
 `?force=true`; a successful ingest resets it. Or patch `chunkIngestFailures: 0` and
 `chunkIngestFailedAt: null` on the document row. The counter also expires on its own once the last
 failure is older than the window.
+
+A markdown post that yields no chunks (a broken OCR engine returns only image placeholders) writes
+and deletes nothing. The document keeps its chunks and page fields, is marked extracted with an
+error starting `chunk ingest refused: extraction produced no chunks`, and answers 200 with
+`recordedError: true`; it does not count toward the 409 guard. A sysadmin re-posts with
+`?force=true` for a document that truly has no text. `db:purge-extraction` requeues such a
+document without deleting its chunks or index rows, and counts it in `kept`.
 
 A re-post skips chunks whose stored `itemHash` already matches and writes nothing for them; the
 chunk keeps its older parent stamp. A re-stamp walk clears `itemHash`, so the next re-post

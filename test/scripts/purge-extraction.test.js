@@ -5,7 +5,10 @@ process.env.NODE_ENV = 'test';
 const test = require('node:test');
 const assert = require('node:assert');
 
-const { parseArgs, purge, CLEARED_EXTRACTION } = require('../../src/scripts/purge-extraction');
+const {
+  parseArgs, purge, CLEARED_EXTRACTION, REQUEUE_KEEP_CHUNKS
+} = require('../../src/scripts/purge-extraction');
+const { EMPTY_RESULT_REFUSED } = require('../../src/domain/document-ingest');
 const { TIER } = require('../../src/helpers/access-sql');
 const { PATCH_MAX_OPERATIONS } = require('../../src/db/cosmos-nosql');
 
@@ -141,10 +144,12 @@ test('the provenance and ingest-failure fields a re-seed carries are cleared too
   assert.strictEqual(CLEARED_EXTRACTION.chunkIngestFailedAt, null);
 });
 
-test('the cleared set fits in one Cosmos patch', () => {
-  // It is sent as one patch, and cosmos.patch throws past this many operations.
-  assert.ok(Object.keys(CLEARED_EXTRACTION).length <= PATCH_MAX_OPERATIONS,
-    `${Object.keys(CLEARED_EXTRACTION).length} fields; split the patch before adding one`);
+test('each purge patch fits in one Cosmos patch', () => {
+  // Each is sent as one patch, and cosmos.patch throws past this many operations.
+  for (const set of [CLEARED_EXTRACTION, REQUEUE_KEEP_CHUNKS]) {
+    assert.ok(Object.keys(set).length <= PATCH_MAX_OPERATIONS,
+      `${Object.keys(set).length} fields; split the patch before adding one`);
+  }
 });
 
 test('a live run nulls the page provenance of the chunks it just deleted', async () => {
@@ -354,4 +359,51 @@ test('without --errors-only every extracted document is still purged', async () 
   assert.deepStrictEqual(docs.state.patched.map(p => p.id), ['ok1', 'failed', 'ok2']);
   assert.strictEqual(summary.scanned, 3);
   assert.strictEqual(summary.documents, 3);
+});
+
+// The ingest refused an empty result over 5 good chunks; a purge that deleted them would finish
+// what the ingest guard stopped.
+const REFUSED = [
+  { id: 'kept', projectId: '207', contentPageCount: 5,
+    contentExtractionError: `${EMPTY_RESULT_REFUSED} (engine rapidocr)` },
+  { id: 'failed', projectId: '311', contentExtractionError: 'docling-serve HTTP 500' }
+];
+const REFUSED_CHUNKS = { kept: 5, failed: 2 };
+
+test('--errors-only requeues a refused empty result without deleting its chunks', async () => {
+  const docs = fakeDocuments(REFUSED);
+  const chunks = fakeChunks(REFUSED_CHUNKS);
+  const index = fakeIndex();
+
+  const summary = await purge(['--live', '--errors-only'], { documents: docs, chunks, index });
+
+  assert.deepStrictEqual(chunks.state.removed, ['failed']);
+  assert.deepStrictEqual(index.state.deleted, ['failed']);
+  assert.deepStrictEqual(docs.state.patched.map(p => [p.id, p.fields]),
+    [['kept', REQUEUE_KEEP_CHUNKS], ['failed', CLEARED_EXTRACTION]]);
+  const [requeued] = docs.state.patched;
+  for (const key of ['contentPageCount', 'extraction', 'pageCount']) {
+    assert.ok(!(key in requeued.fields), `${key} no longer describes the kept chunks`);
+  }
+  assert.strictEqual(summary.kept, 1);
+  assert.strictEqual(summary.chunksRemoved, 2);
+});
+
+test('a dry run counts a refused empty result as kept, not as chunks to remove', async () => {
+  const summary = await purge([], {
+    documents: fakeDocuments(REFUSED), chunks: fakeChunks(REFUSED_CHUNKS), index: fakeIndex()
+  });
+
+  assert.strictEqual(summary.kept, 1);
+  assert.strictEqual(summary.chunksRemoved, 2);
+});
+
+test('a plain live purge also keeps a refused empty result\'s chunks', async () => {
+  const chunks = fakeChunks(REFUSED_CHUNKS);
+  const index = fakeIndex();
+
+  await purge(['--live'], { documents: fakeDocuments(REFUSED), chunks, index });
+
+  assert.deepStrictEqual(chunks.state.removed, ['failed']);
+  assert.deepStrictEqual(index.state.deleted, ['failed']);
 });

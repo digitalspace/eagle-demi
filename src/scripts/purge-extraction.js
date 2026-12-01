@@ -7,6 +7,7 @@ const documents = require('../repositories/documents');
 const chunks = require('../repositories/chunks');
 const aiSearch = require('../search/ai-search');
 const { systemAccess } = require('../helpers/access-sql');
+const { EMPTY_RESULT_REFUSED } = require('../domain/document-ingest');
 
 const DEFAULT_PAGE_SIZE = 200;
 
@@ -47,9 +48,50 @@ const CLEARED_EXTRACTION = {
   pageCount: null
 };
 
+/**
+ * Requeue for a row whose empty result the ingest refused: its chunks and the page fields that
+ * describe them stay, and a later good ingest replaces them.
+ */
+const REQUEUE_KEEP_CHUNKS = {
+  contentExtracted: false,
+  contentExtractedAt: null,
+  contentExtractionError: null,
+  chunkIngestFailures: 0,
+  chunkIngestFailedAt: null
+};
+
 /** Index rows a strict delete removed before it gave up; any other error removed none. */
 function indexRowsDeletedBefore(err) {
   return err.code === 'INDEX_DELETE_INCOMPLETE' ? err.deleted : 0;
+}
+
+function emptyResultRefused(doc) {
+  return typeof doc.contentExtractionError === 'string' &&
+    doc.contentExtractionError.startsWith(EMPTY_RESULT_REFUSED);
+}
+
+/** Counted in `kept`; a dry run counts what it would requeue. */
+async function requeueKeepingChunks(documentsRepo, doc, live, summary) {
+  if (!live) {
+    summary.kept++;
+    return;
+  }
+  try {
+    await documentsRepo.patchExtraction(doc.id, doc.projectId, REQUEUE_KEEP_CHUNKS);
+    summary.kept++;
+  } catch (err) {
+    summary.failures.push({ id: doc.id, stage: 'flags', message: err.message });
+  }
+}
+
+/** Count what WOULD go, so a dry run reports a real number rather than a document count. */
+async function countForDryRun(chunksRepo, access, doc, summary) {
+  try {
+    const ids = await chunksRepo.idsForDocument(access, doc.id);
+    summary.chunksRemoved += ids.length;
+  } catch (err) {
+    summary.failures.push({ id: doc.id, stage: 'count', message: err.message });
+  }
 }
 
 /** Yield matching documents a page at a time, by continuation token: Cosmos has no cheap offset. */
@@ -85,6 +127,7 @@ async function purge(argv = [], opts = {}) {
     documents: 0,
     chunksRemoved: 0,
     indexEntriesRemoved: 0,
+    kept: 0,
     failures: []
   };
 
@@ -105,14 +148,14 @@ async function purge(argv = [], opts = {}) {
 
       summary.documents++;
 
+      // Except a refused empty result: its chunks are the good extraction the ingest kept.
+      if (emptyResultRefused(doc)) {
+        await requeueKeepingChunks(documentsRepo, doc, args.live, summary);
+        continue;
+      }
+
       if (!args.live) {
-        // Count what WOULD go, so a dry run reports a real number rather than a document count.
-        try {
-          const ids = await chunksRepo.idsForDocument(access, doc.id);
-          summary.chunksRemoved += ids.length;
-        } catch (err) {
-          summary.failures.push({ id: doc.id, stage: 'count', message: err.message });
-        }
+        await countForDryRun(chunksRepo, access, doc, summary);
         continue;
       }
 
@@ -144,14 +187,15 @@ async function purge(argv = [], opts = {}) {
 
     console.log(
       `[purge] ${summary.documents} of ${summary.scanned} scanned, ` +
-      `${summary.chunksRemoved} chunks so far`
+      `${summary.chunksRemoved} chunks so far, ${summary.kept} kept`
     );
   }
 
   const suffix = args.live ? '' : ' (dry run, nothing written)';
   console.log(
     `[purge] ${summary.documents} documents of ${summary.scanned} scanned, ` +
-    `${summary.chunksRemoved} chunks, ${summary.indexEntriesRemoved} index entries${suffix}`
+    `${summary.chunksRemoved} chunks, ${summary.indexEntriesRemoved} index entries, ` +
+    `${summary.kept} requeued with chunks kept${suffix}`
   );
   if (summary.failures.length) {
     console.error(`[purge] ${summary.failures.length} failure(s):`);
@@ -163,7 +207,7 @@ async function purge(argv = [], opts = {}) {
   return summary;
 }
 
-module.exports = { parseArgs, purge, CLEARED_EXTRACTION };
+module.exports = { parseArgs, purge, CLEARED_EXTRACTION, REQUEUE_KEEP_CHUNKS };
 
 if (require.main === module) {
   // Even a dry run reads Cosmos.
