@@ -2,7 +2,9 @@
 import json
 import os
 import queue
+import subprocess
 import sys
+import threading
 import types
 from concurrent.futures.process import BrokenProcessPool
 
@@ -38,7 +40,7 @@ class Queue:
         self.deleted, self.sent = [], []
 
     def receive_message(self, visibility_timeout):
-        assert visibility_timeout > 7200, "a message must not reappear while its replica can still run"
+        assert visibility_timeout > job.BUDGET_SECONDS, "a message must not reappear while its replica can still run"
         return self.msg
 
     def delete_message(self, msg):
@@ -153,6 +155,75 @@ def test_runner_fault_leaves_the_message(api, monkeypatch, fault):
     with pytest.raises(type(fault)):
         run(q)
     assert q.deleted == [] and api.posts == []
+
+
+@pytest.fixture
+def budget(monkeypatch):
+    """A 0.2 s budget. `exits` records the exit hook; `release` lets a blocked converter return."""
+    state = types.SimpleNamespace(exits=[], release=threading.Event(), made=[])
+
+    class Recorded(job.Budget):
+        def __init__(self, *a):
+            super().__init__(*a)
+            state.made.append(self)
+
+    def exit_process(code):
+        state.exits.append(code)
+        state.release.set()
+    monkeypatch.setattr(job, "BUDGET_SECONDS", 0.2)
+    monkeypatch.setattr(job, "exit_process", exit_process)
+    monkeypatch.setattr(job, "Budget", Recorded)
+    return state
+
+
+def test_over_budget_posts_one_error_and_exits(api, monkeypatch, budget):
+    api.row["fileExt"] = "png"
+    monkeypatch.setattr(core, "convert_ocr",
+                        lambda *a, **k: (budget.release.wait(5), ("Scanned text.", False, False))[1])
+    q = Queue()
+    run(q)
+    assert len(api.posts) == 1, "the markdown that arrives after the budget must not be posted"
+    assert api.posts[0]["error"].startswith("extraction stopped: over the time budget")
+    assert q.deleted == [q.msg]
+    assert budget.exits == [0]
+
+
+def test_conversion_inside_the_budget_is_never_overwritten(api, monkeypatch, budget):
+    monkeypatch.setattr(core, "pdf_backend", lambda: PyPdfiumDocumentBackend)
+    api.row["fileExt"] = "png"
+    monkeypatch.setattr(core, "convert_ocr", lambda *a, **k: ("Scanned text.", False, False))
+    assert run(Queue()) == "ok"
+    budget.made[0].timer.join(1)
+    assert [list(p) for p in api.posts] == [["markdown", "extraction"]]
+    assert budget.exits == []
+
+
+def test_runner_fault_is_not_turned_into_an_over_budget_error(api, monkeypatch, budget):
+    api.row["fileExt"] = "png"
+
+    def crash(*a, **k):
+        raise ImportError("rapidocr does not expose PP_OCRV6_LANGS")
+    monkeypatch.setattr(core, "convert_ocr", crash)
+    q = Queue()
+    with pytest.raises(ImportError):
+        run(q)
+    budget.made[0].timer.join(1)
+    assert q.deleted == [] and api.posts == []
+    assert budget.exits == []
+
+
+def test_over_budget_post_that_fails_leaves_the_message_and_exits_1(api, monkeypatch, budget):
+    api.row["fileExt"] = "png"
+    monkeypatch.setattr(core, "convert_ocr",
+                        lambda *a, **k: (budget.release.wait(5), ("Scanned text.", False, False))[1])
+
+    def unreachable(*a, **k):
+        raise RuntimeError("unreachable after retries")
+    monkeypatch.setattr(core, "post_chunks", unreachable)
+    q = Queue()
+    run(q)
+    assert q.deleted == [], "with nothing recorded on the row, the message must come back"
+    assert budget.exits == [1]
 
 
 def test_recorded_error_settles_failed(api, monkeypatch):
@@ -294,6 +365,16 @@ class RapidOcrOptions(Options):
         super().__init__(mode=mode, **kw)
 
 
+@pytest.mark.parametrize("value, result", [(None, (0, "8")), ("", (0, "8")), ("4", (0, "4")), ("eight", (1, ""))])
+def test_ocr_num_threads_is_read_at_import(value, result):
+    """A bad value must stop the process at start, not turn into an error on a document."""
+    env = {k: v for k, v in os.environ.items() if k != "OCR_NUM_THREADS"}
+    env.update({} if value is None else {"OCR_NUM_THREADS": value})
+    r = subprocess.run([sys.executable, "-c", "import extract_core; print(extract_core.OCR_NUM_THREADS)"],
+                       cwd=os.path.dirname(os.path.abspath(__file__)), env=env, capture_output=True, text=True)
+    assert (r.returncode, r.stdout.strip()) == result
+
+
 @pytest.mark.parametrize("force_ocr", [False, True])
 def test_converter_names_the_ocr_engine_and_forces_only_pdf(monkeypatch, force_ocr):
     fakes = {
@@ -309,6 +390,7 @@ def test_converter_names_the_ocr_engine_and_forces_only_pdf(monkeypatch, force_o
     for name, attrs in fakes.items():
         monkeypatch.setitem(sys.modules, name, types.SimpleNamespace(**attrs))
     monkeypatch.setattr(core, "pdf_backend", lambda: PyPdfiumDocumentBackend)
+    monkeypatch.setattr(core, "OCR_NUM_THREADS", 4)
     formats = core.build_converter(force_ocr=force_ocr).format_options
     for fmt in ("pdf", "image"):
         ocr = formats[fmt].pipeline_options.ocr_options
@@ -317,3 +399,4 @@ def test_converter_names_the_ocr_engine_and_forces_only_pdf(monkeypatch, force_o
         OcrMode.FULL_PAGE if force_ocr else OcrMode.DEFAULT)
     assert formats["image"].pipeline_options.ocr_options.mode == OcrMode.DEFAULT, \
         "images and tiles are never forced"
+    assert formats["pdf"].pipeline_options.accelerator_options.num_threads == 4
