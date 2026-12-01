@@ -196,6 +196,15 @@ describe('Overview Assigned to and Team', () => {
     expect(screen.queryAllByRole('link', { name: /^Open / })).toEqual([]);
   });
 
+  it('puts the hidden sheet works note under the Filter group, still describing Assigned to and Team', () => {
+    renderOverview(STAFFED, '/workplans?who=Staff%20One&team=Team%20A');
+    const said = '1 sheet work has no one assigned in Track and is hidden by these filters.';
+
+    expect(within(screen.getByRole('group', { name: 'Filter' })).queryByText(said)).toBeNull();
+    expect(screen.getByRole('combobox', { name: 'Assigned to' })).toHaveAccessibleDescription(said);
+    expect(screen.getByRole('combobox', { name: 'Team' })).toHaveAccessibleDescription(said);
+  });
+
   it('keeps the hidden sheet works note in one live region, so a filter change is announced', async () => {
     const user = renderOverview(STAFFED, '/workplans?team=Team%20A');
     const note = screen.getByText('1 sheet work has no one assigned in Track and is hidden by these filters.');
