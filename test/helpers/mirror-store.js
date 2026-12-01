@@ -1,8 +1,7 @@
 'use strict';
 
-// In-memory Cosmos containers (`PARTITION` names them). Of predicates only the seal term runs, dropping a row with
-// no `read[]` as Cosmos does; any other parameter throws, so an unknown query shape fails instead of matching all.
-// `works` queries run their whole WHERE clause instead (`whereOf`).
+// In-memory Cosmos containers. Only the seal predicate runs (a row with no `read[]` drops, as in Cosmos); an unknown
+// parameter throws rather than matching all. `works` queries run their whole WHERE clause (`whereOf`).
 
 const cosmos = require('../../src/db/cosmos-nosql');
 
