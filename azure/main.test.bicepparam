@@ -31,7 +31,7 @@ param intakeUploadOrigins = [
 param deployExtractionJob = bool(readEnvironmentVariable('DEPLOY_EXTRACTION_JOB', 'true'))
 param extractionQueue = 'extract'
 param extractSubnetId = '/subscriptions/7897ceb1-9a86-4639-87d7-7f9ff67142b3/resourceGroups/c4b0a8-test-networking/providers/Microsoft.Network/virtualNetworks/c4b0a8-test-vwan-spoke/subnets/snet-demi-extract-test'
-param extractionJobImage = 'ghcr.io/digitalspace/eagle-demi/extraction-job@sha256:6b50621776e3f1c78acc04929372438485e4e581ca446854a5ea327646e4ce2b'
+param extractionJobImage = 'ghcr.io/digitalspace/eagle-demi/extraction-job@sha256:8426f6fb1b749eba368e72985145fc110cdfa89f159de10bf4c232005ab4d800'
 // 25 USD in the CAD billing currency. A new budget cannot start in a past month: a first deploy
 // after December 2026 sets this to its own month.
 param extractionBudgetAmount = 35
