@@ -16,6 +16,7 @@ module.exports = {
   'PATCH /projects/:id/visibility': { action: 'project.reclassify' },
   'POST /documents/pdf-title/sweep': { action: 'pdfTitle.sweep' },
   'POST /intake/uploads': { action: 'document.create' },
+  'POST /intake/uploads/:id/abandon': { action: 'intake.abandon' },
   'PUT /documents/:id': { action: 'document.update' },
   'PUT /documents/:id/level': { action: ['record.widen', 'record.narrow', 'record.takedown'] },
   // Deprecated alias: rewrites the body and calls setLevel.

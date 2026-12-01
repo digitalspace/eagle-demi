@@ -18,6 +18,7 @@ const MAX_ROWS = 500;
 // host.json functionTimeout is 30 minutes; the timeout pass and month line need the rest.
 const RESULT_BUDGET_MS = 20 * 60 * 1000;
 const UPLOAD_GRACE_MS = (UPLOAD_LINK_SECONDS + 5 * 60) * 1000;
+const NO_UPLOAD = 'no-upload';
 const RESULT_TAG = 'Malware Scanning scan result';
 const TIME_TAG = 'Malware Scanning scan time UTC';
 
@@ -58,14 +59,14 @@ async function removeUnreleasedCopy(row, nrs) {
   }
 }
 
+const rejectedFields = reason => ({ scanStatus: 'rejected', scanRejectReason: reason, read: [], isPublished: false });
+
 /** One settled row; a failure is counted and logged so the rest of the batch still runs. */
 async function sweepRow(row, { store, blobs, nrs }, summary) {
   try {
     const stat = await moveToQuarantine(blobs.quarantine(), row.id);
-    const reason = stat ? 'timeout' : 'no-upload';
-    const settled = await store.settle(row, {
-      scanStatus: 'rejected', scanRejectReason: reason, read: [], isPublished: false
-    });
+    const reason = stat ? 'timeout' : NO_UPLOAD;
+    const settled = await store.settle(row, rejectedFields(reason));
     if (!settled) return;
     summary[reason === 'timeout' ? 'timedOut' : 'noUpload'] += 1;
     if (stat) logger.warn('intake quarantined', { documentId: row.id, result: null, reason, moved: true });
@@ -76,6 +77,15 @@ async function sweepRow(row, { store, blobs, nrs }, summary) {
       documentId: row.id, error: err.message, stack: err.stack
     });
   }
+}
+
+/**
+ * Settle a pending row whose upload the client gave up on, as the sweep would once the link expires.
+ * A blob that did arrive is left to the scan. Answers `uploaded`, `abandoned` or `raced`.
+ */
+async function abandon(row, { store, blobs }) {
+  if (await blobs.quarantine().statObject(row.id)) return 'uploaded';
+  return (await store.settle(row, rejectedFields(NO_UPLOAD))) ? 'abandoned' : 'raced';
 }
 
 /** The tag named `name`, matched case-insensitively, as `{ key, value }`, or null. */
@@ -201,4 +211,4 @@ async function sweep(deps, now = Date.now(), clock = Date.now) {
   return { results, ...summary };
 }
 
-module.exports = { sweep };
+module.exports = { sweep, abandon };

@@ -2,7 +2,7 @@
 
 /**
  * `POST /intake/uploads`: `pending` row with empty `read[]` plus a write-only link; Defender scans,
- * src/intake/handler.js releases or rejects. The two GETs answer scan status, one upload or a project's.
+ * src/intake/handler.js releases or rejects. The GETs answer scan status; abandon settles a lost upload.
  */
 
 const crypto = require('crypto');
@@ -11,6 +11,7 @@ const documents = require('../../repositories/documents');
 const lists = require('../../repositories/lists');
 const blobs = require('../../intake/blobs');
 const store = require('../../intake/store');
+const { abandon } = require('../../intake/sweep');
 const {
   UPLOAD_LINK_SECONDS, MAX_SCAN_BYTES, UPDATE_IMAGE_MAX_BYTES, extensionOf
 } = require('../../intake/decision');
@@ -220,22 +221,27 @@ exports.createUpload = async (req, res) => {
   }
 };
 
+/** The intake row `id` when the caller may see it, else null. */
+async function visibleUpload(id, access) {
+  // Read past the ACL: a pending or rejected row has an empty read[], so it is gated on its parent.
+  const row = await store.findById(id);
+  // No scanStatus = an ordinary document: these routes must not become a second document read.
+  if (!row || typeof row.scanStatus !== 'string') return null;
+  // A released row has its own read[]: the same check as GET /documents/:id, sealed rows included.
+  const visible = Array.isArray(row.read) && row.read.length > 0
+    ? canRead(row, access)
+    : Boolean(await parentOf(access, row.projectId));
+  return visible ? row : null;
+}
+
+const uploadNotFound = (res, id) => res.status(404).json({ error: `Upload with id ${id} not found.` });
+
 exports.getUpload = async (req, res) => {
   try {
     if (!config.intake.storageAccount) return res.status(503).json(DISABLED);
     const id = req.params.id;
-    const notFound = () => res.status(404).json({ error: `Upload with id ${id} not found.` });
-
-    // Read past the ACL: a pending or rejected row has an empty read[], so it is gated on its parent.
-    const row = await store.findById(id);
-    // No scanStatus = an ordinary document: this route must not become a second document read.
-    if (!row || typeof row.scanStatus !== 'string') return notFound();
-    const access = resolveAccess(req);
-    // A released row has its own read[]: the same check as GET /documents/:id, sealed rows included.
-    const visible = Array.isArray(row.read) && row.read.length > 0
-      ? canRead(row, access)
-      : Boolean(await parentOf(access, row.projectId));
-    if (!visible) return notFound();
+    const row = await visibleUpload(id, resolveAccess(req));
+    if (!row) return uploadNotFound(res, id);
 
     return res.status(200).json({
       documentId: row.id,
@@ -246,6 +252,37 @@ exports.getUpload = async (req, res) => {
     });
   } catch (err) {
     return serverError(res, err, 'intake upload status failed');
+  }
+};
+
+exports.abandonUpload = async (req, res) => {
+  try {
+    if (!config.intake.storageAccount) return res.status(503).json(DISABLED);
+    const id = req.params.id;
+    const access = resolveAccess(req);
+    const row = await visibleUpload(id, access);
+    // The list route's rule: a caller who would not see the upload listed may not settle it.
+    if (!row || !readableOnceReleased(row.projectId, row.requestedRead, access)) return uploadNotFound(res, id);
+    if (row.scanStatus !== 'pending') return res.status(409).json({ scanStatus: row.scanStatus });
+
+    const outcome = await abandon(row, { store, blobs });
+    if (outcome === 'uploaded') return res.status(409).json({ scanStatus: 'pending' });
+    if (outcome === 'raced') {
+      const now = await store.findById(id);
+      return res.status(409).json({ scanStatus: now ? now.scanStatus : null });
+    }
+
+    auditEvent(req, {
+      action: 'intake.abandon',
+      targetType: 'document',
+      targetId: id,
+      projectId: row.projectId,
+      detail: { displayName: row.displayName }
+    });
+    logger.info('[intake] upload abandoned', { documentId: id, projectId: row.projectId });
+    return res.status(200).json({ documentId: id, scanStatus: 'rejected', scanRejectReason: 'no-upload' });
+  } catch (err) {
+    return serverError(res, err, 'intake upload abandon failed');
   }
 };
 

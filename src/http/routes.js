@@ -148,6 +148,7 @@ const routes = [
   { method: 'get', path: '/documents/:id/download', guards: [passiveAuthMiddleware.strict, credentialsMiddleware], load: () => documentController().downloadDocument },
   // Answers a write-only link to the scanned intake account; the row stays hidden until clean.
   { method: 'post', path: '/intake/uploads', guards: [authMiddleware, requireWrite], load: () => require('../controllers/native/intake').createUpload },
+  { method: 'post', path: '/intake/uploads/:id/abandon', guards: [authMiddleware, requireWrite], load: () => require('../controllers/native/intake').abandonUpload },
   // Lists rows past the ACL, so it takes a write role; each row is then checked against requestedRead.
   { method: 'get', path: '/intake/uploads', guards: [authMiddleware, requireWrite], load: () => require('../controllers/native/intake').listUploads },
   { method: 'get', path: '/intake/uploads/:id', guards: [authMiddleware, credentialsMiddleware], load: () => require('../controllers/native/intake').getUpload },

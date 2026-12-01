@@ -3837,6 +3837,55 @@ paths:
         '503':
           description: Document intake is not enabled in this environment.
 
+  /api/intake/uploads/{id}/abandon:
+    post:
+      summary: Report an upload that did not finish
+      description: >-
+        Marks a pending upload `rejected` with reason `no-upload` at once, as the sweep does when the
+        upload link expires unused. Only when no file arrived: an uploaded file is left to the scan.
+        No file is moved or deleted. No request body.
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The `documentId` the upload answered.
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The upload is now rejected.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  documentId: { type: string }
+                  scanStatus: { type: string, enum: [rejected] }
+                  scanRejectReason: { type: string, enum: [no-upload] }
+        '401':
+          description: Unauthorized.
+        '403':
+          description: The credential has no write role.
+        '404':
+          description: >-
+            No intake upload with this id, its parent is not visible to this caller, or the caller
+            could not read the document once released.
+        '409':
+          description: >-
+            The upload is no longer pending, or its file has arrived and the scan decides.
+            Answers the current `scanStatus`.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  scanStatus: { type: string, enum: [pending, clean, rejected] }
+        '503':
+          description: Document intake is not enabled in this environment.
+
   /api/documents/{id}:
     get:
       summary: Get document by ID
