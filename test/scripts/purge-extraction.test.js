@@ -8,7 +8,9 @@ const assert = require('node:assert');
 const {
   parseArgs, purge, CLEARED_EXTRACTION, REQUEUE_KEEP_CHUNKS
 } = require('../../src/scripts/purge-extraction');
-const { EMPTY_RESULT_REFUSED } = require('../../src/domain/document-ingest');
+const fs = require('node:fs');
+const path = require('node:path');
+const { EMPTY_RESULT_REFUSED, OVER_TIME_BUDGET } = require('../../src/domain/document-ingest');
 const { TIER } = require('../../src/helpers/access-sql');
 const { PATCH_MAX_OPERATIONS } = require('../../src/db/cosmos-nosql');
 
@@ -406,4 +408,28 @@ test('a plain live purge also keeps a refused empty result\'s chunks', async () 
 
   assert.deepStrictEqual(chunks.state.removed, ['failed']);
   assert.deepStrictEqual(index.state.deleted, ['failed']);
+});
+
+test('--errors-only requeues an over-budget row without deleting its chunks', async () => {
+  const docs = fakeDocuments([
+    { id: 'slow', projectId: '207', contentPageCount: 5,
+      contentExtractionError: `${OVER_TIME_BUDGET} (budget 13200 s, 85 pages)` },
+    { id: 'failed', projectId: '311', contentExtractionError: 'docling-serve HTTP 500' }
+  ]);
+  const chunks = fakeChunks({ slow: 5, failed: 2 });
+  const index = fakeIndex();
+
+  const summary = await purge(['--live', '--errors-only'], { documents: docs, chunks, index });
+
+  assert.deepStrictEqual(chunks.state.removed, ['failed']);
+  assert.deepStrictEqual(index.state.deleted, ['failed']);
+  assert.deepStrictEqual(docs.state.patched.map(p => [p.id, p.fields]),
+    [['slow', REQUEUE_KEEP_CHUNKS], ['failed', CLEARED_EXTRACTION]]);
+  assert.strictEqual(summary.kept, 1);
+});
+
+// The job writes the over-budget error; a purge that misses its prefix deletes the kept chunks.
+test('the extraction job posts the over-budget error text purge matches', () => {
+  const job = fs.readFileSync(path.join(__dirname, '../../extraction-host/job.py'), 'utf8');
+  assert.ok(job.includes(OVER_TIME_BUDGET), `extraction-host/job.py lacks "${OVER_TIME_BUDGET}"`);
 });

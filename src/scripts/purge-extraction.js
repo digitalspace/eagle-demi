@@ -7,7 +7,7 @@ const documents = require('../repositories/documents');
 const chunks = require('../repositories/chunks');
 const aiSearch = require('../search/ai-search');
 const { systemAccess } = require('../helpers/access-sql');
-const { EMPTY_RESULT_REFUSED } = require('../domain/document-ingest');
+const { EMPTY_RESULT_REFUSED, OVER_TIME_BUDGET } = require('../domain/document-ingest');
 
 const DEFAULT_PAGE_SIZE = 200;
 
@@ -49,7 +49,7 @@ const CLEARED_EXTRACTION = {
 };
 
 /**
- * Requeue for a row whose empty result the ingest refused: its chunks and the page fields that
+ * Requeue for a refused empty result or an over-budget stop: its chunks and the page fields that
  * describe them stay, and a later good ingest replaces them.
  */
 const REQUEUE_KEEP_CHUNKS = {
@@ -65,9 +65,10 @@ function indexRowsDeletedBefore(err) {
   return err.code === 'INDEX_DELETE_INCOMPLETE' ? err.deleted : 0;
 }
 
-function emptyResultRefused(doc) {
-  return typeof doc.contentExtractionError === 'string' &&
-    doc.contentExtractionError.startsWith(EMPTY_RESULT_REFUSED);
+function keepsChunks(doc) {
+  const error = doc.contentExtractionError;
+  return typeof error === 'string' &&
+    (error.startsWith(EMPTY_RESULT_REFUSED) || error.startsWith(OVER_TIME_BUDGET));
 }
 
 /** Counted in `kept`; a dry run counts what it would requeue. */
@@ -148,8 +149,9 @@ async function purge(argv = [], opts = {}) {
 
       summary.documents++;
 
-      // Except a refused empty result: its chunks are the good extraction the ingest kept.
-      if (emptyResultRefused(doc)) {
+      // Except a refused empty result or an over-budget stop: its chunks are the good extraction the
+      // ingest kept.
+      if (keepsChunks(doc)) {
         await requeueKeepingChunks(documentsRepo, doc, args.live, summary);
         continue;
       }
