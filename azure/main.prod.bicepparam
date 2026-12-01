@@ -18,6 +18,7 @@ param deployDocumentIntake = false
 param intakeCapGBPerMonth = 25
 param intakePrivateEndpointSubnetId = ''
 param intakeUploadOrigins = []
+param intakeDevOrigins = []
 
 // ── Extraction job ────────────────────────────────────────────────────────────────────────────
 // Off until the test rollout passes: no queue, no job, no extraction budget.

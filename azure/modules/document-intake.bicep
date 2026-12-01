@@ -23,6 +23,9 @@ param capGBPerMonth int
 @description('Browser origins allowed to PUT to the blob endpoint, host names without scheme')
 param allowedOrigins array = []
 
+@description('Further browser origins allowed to PUT, full origins with scheme, e.g. http://localhost:4200')
+param extraOrigins array = []
+
 @description('Resource id of the subnet for the private endpoint. Empty disables it.')
 param peSubnetId string = ''
 
@@ -50,6 +53,7 @@ var deadletterContainer = intakeContainers.deadletter
 // Defender's own casing; the API condition matches the key case-sensitively.
 var scanResultTag = 'Malware Scanning scan result'
 var privateEndpointName = 'demi-intake-pe-${environmentName}'
+var corsOrigins = concat(map(allowedOrigins, h => 'https://${h}'), extraOrigins)
 
 var blobDataContributorRoleId = 'ba92f5b4-2d11-453d-a403-e96b0029c9fe'
 var blobDataOwnerRoleId = 'b7e6dc6d-f1e8-4753-8033-0f276bb0955b'
@@ -93,9 +97,9 @@ resource blobService 'Microsoft.Storage/storageAccounts/blobServices@2023-05-01'
       days: retentionDays
     }
     cors: {
-      corsRules: empty(allowedOrigins) ? [] : [
+      corsRules: empty(corsOrigins) ? [] : [
         {
-          allowedOrigins: map(allowedOrigins, h => 'https://${h}')
+          allowedOrigins: corsOrigins
           allowedMethods: [ 'PUT', 'OPTIONS' ]
           allowedHeaders: [ 'content-type', 'x-ms-blob-type', 'x-ms-version', 'x-ms-client-request-id', 'x-ms-blob-content-type' ]
           exposedHeaders: [ 'x-ms-request-id', 'etag' ]

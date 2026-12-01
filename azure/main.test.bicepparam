@@ -23,6 +23,10 @@ param intakePrivateEndpointSubnetId = '/subscriptions/7897ceb1-9a86-4639-87d7-7f
 param intakeUploadOrigins = [
   'test.projects.eao.gov.bc.ca'
 ]
+// Local eagle-admin development (`ng serve`) uploads from here.
+param intakeDevOrigins = [
+  'http://localhost:4200'
+]
 
 // ── Extraction job ────────────────────────────────────────────────────────────────────────────
 // snet-demi-extract-test (10.46.52.192/27) needs an NSG, delegation to Microsoft.App/environments

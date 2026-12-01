@@ -204,6 +204,9 @@ param intakePrivateEndpointSubnetId string = ''
 @description('Hostnames (no scheme), besides frontendHostNames, whose browsers PUT uploads straight to the intake account, e.g. the eagle-admin host.')
 param intakeUploadOrigins array = []
 
+@description('Full origins with scheme, e.g. http://localhost:4200, that may also PUT to the intake account. Ignored on prod.')
+param intakeDevOrigins array = []
+
 // ── Extraction job ──
 @description('Storage queue on the API host account the extraction messages go to, e.g. `extract`. Empty sends none and deploys no job.')
 param extractionQueue string = ''
@@ -704,6 +707,7 @@ module documentIntake './modules/document-intake.bicep' = if (deployFoundation &
     apiPrincipalId: identityPrincipalId
     capGBPerMonth: intakeCapGBPerMonth
     allowedOrigins: union(frontendHostNames, intakeUploadOrigins)
+    extraOrigins: environmentName == 'prod' ? [] : intakeDevOrigins
     peSubnetId: empty(intakePrivateEndpointSubnetId) ? privateEndpointSubnetId : intakePrivateEndpointSubnetId
     logsWorkspaceId: observability!.outputs.workspaceId
     actionGroupId: actionGroupId
