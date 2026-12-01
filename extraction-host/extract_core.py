@@ -92,6 +92,13 @@ RETRYABLE_TEXT = (
 def is_runner_fault(exc):
     if isinstance(exc, RETRYABLE_EXC):
         return True
+    # A broken OCR engine raises ImportError, which docling may wrap; the image is at fault, not the file.
+    e, seen = exc, set()
+    while e is not None and id(e) not in seen:
+        if isinstance(e, ImportError):
+            return True
+        seen.add(id(e))
+        e = e.__cause__ or e.__context__
     text = str(exc).lower()
     return any(t in text for t in RETRYABLE_TEXT)
 
@@ -300,21 +307,26 @@ def text_beats_ocr(text_md, ocr_md):
 
 
 def build_converter(force_ocr=False):
-    from docling.document_converter import DocumentConverter, PdfFormatOption
+    from docling.document_converter import DocumentConverter, ImageFormatOption, PdfFormatOption
     from docling.datamodel.base_models import InputFormat
     from docling.datamodel.pipeline_options import (
-        PdfPipelineOptions, AcceleratorOptions, AcceleratorDevice,
+        PdfPipelineOptions, ThreadedPdfPipelineOptions, AcceleratorOptions, AcceleratorDevice,
+        RapidOcrOptions, OcrMode,
     )
 
-    opts = PdfPipelineOptions()
+    # docling's automatic picker converts with no OCR when no engine imports; a named engine raises.
+    # torch is what that picker chooses on the host, so the output does not change.
+    mode = OcrMode.FULL_PAGE if force_ocr else OcrMode.DEFAULT
+    opts = PdfPipelineOptions(ocr_options=RapidOcrOptions(backend="torch", mode=mode))
     opts.do_ocr = True
     opts.do_table_structure = False     # we index text for search; table geometry is not worth the time
-    if force_ocr:
-        opts.ocr_options.force_full_page_ocr = True
     device = AcceleratorDevice.CPU if DEVICE == "cpu" else AcceleratorDevice.CUDA
     opts.accelerator_options = AcceleratorOptions(num_threads=8, device=device)
+    # Images and tiles keep docling's default image options apart from the engine, forced or not.
+    image = ThreadedPdfPipelineOptions(ocr_options=RapidOcrOptions(backend="torch"))
     return DocumentConverter(format_options={
         InputFormat.PDF: PdfFormatOption(pipeline_options=opts, backend=pdf_backend()),
+        InputFormat.IMAGE: ImageFormatOption(pipeline_options=image),
     })
 
 

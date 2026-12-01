@@ -2,6 +2,7 @@
 import json
 import os
 import queue
+import sys
 import types
 from concurrent.futures.process import BrokenProcessPool
 
@@ -131,16 +132,35 @@ def test_conversion_error_posts_error(api, monkeypatch):
     assert q.deleted == [q.msg]
 
 
-def test_runner_fault_leaves_the_message(api, monkeypatch):
+def engine_import_failed_inside_docling():
+    e = RuntimeError("Pipeline StandardPdfPipeline failed")
+    e.__cause__ = ImportError("rapidocr does not expose PP_OCRV6_LANGS")
+    return e
+
+
+@pytest.mark.parametrize("fault", [
+    BrokenProcessPool("A child process terminated abruptly"),
+    ImportError("rapidocr does not expose PP_OCRV6_LANGS"),
+    engine_import_failed_inside_docling(),
+])
+def test_runner_fault_leaves_the_message(api, monkeypatch, fault):
     api.row["fileExt"] = "png"
 
     def crash(*a, **k):
-        raise BrokenProcessPool("A child process terminated abruptly")
+        raise fault
     monkeypatch.setattr(core, "convert_ocr", crash)
     q = Queue()
-    with pytest.raises(BrokenProcessPool):
+    with pytest.raises(type(fault)):
         run(q)
     assert q.deleted == [] and api.posts == []
+
+
+def test_recorded_error_settles_failed(api, monkeypatch):
+    monkeypatch.setattr(core, "post_chunks",
+                        lambda *a, **k: Resp(200, {"id": DOC, "chunks": 0, "recordedError": True}))
+    q = Queue()
+    assert run(q) == "failed"
+    assert q.deleted == [q.msg]
 
 
 def test_third_dequeue_moves_the_message_to_poison(api):
@@ -258,3 +278,42 @@ def test_pdfium_crash_converts_on_a_new_pool(api, monkeypatch):
     monkeypatch.setattr(core, "convert_ocr", convert_ocr)
     assert run(Queue(), Crashed()) == "ok"
     assert used == [fresh], "OCR must not run on the pool the crash broke"
+
+
+class Options(types.SimpleNamespace):
+    """Stands in for every docling option class: keeps what it was built with."""
+
+
+OcrMode = types.SimpleNamespace(DEFAULT="default", FULL_PAGE="full_page")
+
+
+class RapidOcrOptions(Options):
+    """Like docling's: only `mode` decides full-page OCR; the deprecated force flag is ignored here."""
+
+    def __init__(self, mode=OcrMode.DEFAULT, **kw):
+        super().__init__(mode=mode, **kw)
+
+
+@pytest.mark.parametrize("force_ocr", [False, True])
+def test_converter_names_the_ocr_engine_and_forces_only_pdf(monkeypatch, force_ocr):
+    fakes = {
+        "docling.document_converter": dict(
+            DocumentConverter=Options, ImageFormatOption=Options, PdfFormatOption=Options),
+        "docling.datamodel.base_models": dict(
+            InputFormat=types.SimpleNamespace(PDF="pdf", IMAGE="image")),
+        "docling.datamodel.pipeline_options": dict(
+            PdfPipelineOptions=Options, ThreadedPdfPipelineOptions=Options, AcceleratorOptions=Options,
+            AcceleratorDevice=types.SimpleNamespace(CPU="cpu", CUDA="cuda"),
+            RapidOcrOptions=RapidOcrOptions, OcrMode=OcrMode),
+    }
+    for name, attrs in fakes.items():
+        monkeypatch.setitem(sys.modules, name, types.SimpleNamespace(**attrs))
+    monkeypatch.setattr(core, "pdf_backend", lambda: PyPdfiumDocumentBackend)
+    formats = core.build_converter(force_ocr=force_ocr).format_options
+    for fmt in ("pdf", "image"):
+        ocr = formats[fmt].pipeline_options.ocr_options
+        assert isinstance(ocr, RapidOcrOptions) and ocr.backend == "torch", fmt
+    assert formats["pdf"].pipeline_options.ocr_options.mode == (
+        OcrMode.FULL_PAGE if force_ocr else OcrMode.DEFAULT)
+    assert formats["image"].pipeline_options.ocr_options.mode == OcrMode.DEFAULT, \
+        "images and tiles are never forced"

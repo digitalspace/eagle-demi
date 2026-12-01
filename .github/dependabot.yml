@@ -43,6 +43,17 @@ updates:
           - minor
           - patch
 
+  # The extraction job image. docling and rapidocr must move together, by hand, and the image
+  # build's OCR check proves the pair; the limit of 0 turns off version updates for the rest.
+  - package-ecosystem: pip
+    directory: /extraction-host
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 0
+    ignore:
+      - dependency-name: docling
+      - dependency-name: rapidocr
+
   # Keeps action versions current so jobs stay off deprecated Node runtimes.
   - package-ecosystem: github-actions
     directory: /
