@@ -59,18 +59,35 @@ test('a raced document whose chunk parent fields moved is re-stamped once, from 
   assert.strictEqual(summary.stages.documents.pendingRaised, 1);
 });
 
+// doc1 on two pages of one flush.
+const doc1Twice = {
+  ...stubSources,
+  streamEagleDocuments: async (onPage) => {
+    await onPage([eagleDoc('doc1', matchedGuid)], 1, 2);
+    await onPage([eagleDoc('doc1', matchedGuid)], 2, 2);
+    return { count: 2, total: 2 };
+  }
+};
+
 test('a document sent twice in one flush is written, not read as an outside edit', async (t) => {
-  const sources = {
-    ...stubSources,
-    streamEagleDocuments: async (onPage) => {
-      await onPage([eagleDoc('doc1', matchedGuid)], 1, 2);
-      await onPage([eagleDoc('doc1', matchedGuid)], 2, 2);
-      return { count: 2, total: 2 };
-    }
-  };
-  const { summary, doc1 } = await seedRacingEdits(t, [], { sources });
+  const { summary, doc1 } = await seedRacingEdits(t, [], { sources: doc1Twice });
 
   assert.strictEqual(doc1.sourceSystem, 'eagle');
   assert.deepStrictEqual([summary.stages.documents.written, summary.stages.documents.writeFailed], [2, 0]);
   assert.strictEqual(summary.stages.documents.duplicateIds, 1, 'still reported as a duplicate');
+});
+
+test('a document sent twice in one flush and raced once counts both copies written, from the retry', async (t) => {
+  const { summary, doc1 } = await seedRacingEdits(t, ['Staff'], { sources: doc1Twice });
+
+  assert.deepStrictEqual(doc1.pdfTitle, { title: 'Staff' });
+  assert.strictEqual(doc1.sourceSystem, 'eagle', 'the seeded row landed on the retry');
+  assert.deepStrictEqual([summary.stages.documents.written, summary.stages.documents.writeFailed], [2, 0]);
+});
+
+test('a document sent twice in one flush and raced on the retry too counts both copies failed', async (t) => {
+  const { summary, doc1 } = await seedRacingEdits(t, ['Staff', 'Staff again'], { sources: doc1Twice });
+
+  assert.deepStrictEqual(doc1.pdfTitle, { title: 'Staff again' });
+  assert.deepStrictEqual([summary.stages.documents.written, summary.stages.documents.writeFailed], [0, 2]);
 });
