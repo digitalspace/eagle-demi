@@ -86,9 +86,10 @@ test('the project Lead comes from the latest-started ongoing work, then an upcom
     shownAs('Person Next'), shownAs('Person Done')]);
 });
 
-test('a work decided 91 days ago gives no Lead but still gives the EPD; 90 days ago gives the Lead', () => {
+test('a work decided 91 days ago, or with no valid decision date, gives no Lead but still gives the EPD; 90 days ago gives the Lead', () => {
   const decidedOn = (decisionDate) => work('w-1', { startDate: '2025-01-01', decisionDate }, [lead('Person Lead'), epd('Person Epd')]);
-  assert.deepStrictEqual(peopleOf([decidedOn('2026-03-31')]), { projectEpd: shownAs('Person Epd'), projectLead: null });
+  const noLead = { projectEpd: shownAs('Person Epd'), projectLead: null };
+  assert.deepStrictEqual(['2026-03-31', null, 'not-a-date'].map(date => peopleOf([decidedOn(date)])), [noLead, noLead, noLead]);
   assert.deepStrictEqual(peopleOf([decidedOn('2026-04-01')]).projectLead, shownAs('Person Lead'));
 });
 

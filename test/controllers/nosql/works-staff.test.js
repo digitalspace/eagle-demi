@@ -406,7 +406,7 @@ test('workplans groups a project by the EA decision the caller may read, and nev
   const paused = { ...TRACK_WORK, workState: 'IN_PROGRESS', isActive: false };
   const results = [];
   for (const [user, row, track] of [[STAFF, refused, TRACK_WORK], [STAFF, dialed, TRACK_WORK], [STAFF, dialed, running],
-    [SYSADMIN, dialed, TRACK_WORK], [STAFF, issuedDialed, paused]]) {
+    [SYSADMIN, dialed, TRACK_WORK], [STAFF, issuedDialed, paused], [STAFF, PROJECT_ROW, paused]]) {
     const { res } = await callSummary(t, user, { handler: getWorkplans, marker: NO_HIDING_MARKER, track, row });
     const text = JSON.stringify(res.body);
     results.push([res.body.works.length, [...new Set(res.body.works.map(work => work.activityGroup))],
@@ -414,7 +414,7 @@ test('workplans groups a project by the EA decision the caller may read, and nev
     t.mock.restoreAll();
   }
   assert.deepStrictEqual(results, [[2, ['completed'], false], [2, ['steady-state'], false], [2, ['active'], false],
-    [2, ['completed'], false], [2, ['steady-state'], false]]);
+    [2, ['completed'], false], [2, ['steady-state'], false], [2, ['active'], false]]);
 });
 
 test('workplans keeps the works and name of a project whose id and name are dialed below the caller', async (t) => {

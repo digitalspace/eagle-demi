@@ -78,7 +78,9 @@ function projectPeopleOf(works, staffOf, today) {
   const ongoing = latestStart.filter(work => isRunningWork(work) || isPaused(work));
   const upcoming = list.filter(work => startOf(work) > today).sort(byDay(startOf, 1));
   const finished = list.filter((work) => {
-    const age = decidedOf(work) && daysBetween(decidedOf(work), today);
+    const decided = decidedOf(work);
+    if (!decided) return false;
+    const age = daysBetween(decided, today);
     return age >= 0 && age <= JUST_FINISHED_DAYS;
   }).sort(byDay(decidedOf, -1));
   return {
