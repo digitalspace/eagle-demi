@@ -118,7 +118,7 @@
   color: var(--typography-color-primary);
 }
 
-/* Controls: medium (40 px) field, selects and buttons; small toggles in a grey tray. */
+/* Controls: medium (40 px) field, selects, buttons and toggles. */
 .wp-ov .wp-field {
   height: 40px;
   padding: 0 var(--layout-padding-small) 0 var(--layout-padding-medium);
@@ -187,39 +187,16 @@
   padding: 0;
 }
 
-.wp-ov .wp-tgroup {
-  min-height: 40px;
-  padding: var(--layout-padding-xsmall);
-  border-radius: var(--layout-border-radius-medium);
-  background: var(--surface-color-secondary-button-disabled);
-}
-
+/* Toggles keep the base outlined look (chart-controls.css), at the band's 40 px. */
 .wp-ov .wp-tbtn {
-  min-height: 32px;
-  border-color: transparent;
-  border-radius: var(--layout-border-radius-medium);
-  background-color: transparent;
-  color: var(--typography-color-secondary);
+  min-height: 40px;
   white-space: nowrap;
 }
 
-.wp-ov .wp-tbtn:hover {
-  background-color: var(--surface-color-secondary-pressed);
-  border-color: var(--surface-color-border-medium);
-  color: var(--typography-color-primary);
-}
-
-/* Pressed is a raised white segment: fill, edge shadow and darker text together, not colour alone. */
-.wp-ov .wp-tbtn:is([aria-checked='true'], [aria-pressed='true']),
-.wp-ov .wp-tbtn:is([aria-checked='true'], [aria-pressed='true']):hover {
-  background-color: var(--surface-color-secondary-button-default);
-  border-color: var(--surface-color-secondary-button-default);
-  box-shadow: var(--surface-shadow-small);
-  color: var(--typography-color-primary);
-}
-
-.wp-ov .wp-tbtn:is([aria-checked='true'], [aria-pressed='true']):hover {
-  border-color: var(--surface-color-border-medium);
+/* Counts keep the width the band reserves (--wp-qn-w), so a filter that shrinks them moves nothing. */
+.wp-ov-band--filt .wp-qn {
+  display: inline-block;
+  min-width: var(--wp-qn-w);
 }
 
 .wp-ov :is(.wp-tbtn, .wp-btn, .wp-dsel):focus-visible,
@@ -228,7 +205,7 @@
   outline-offset: var(--layout-margin-hair);
 }
 
-/* High contrast themes drop the shadow and fills; the pressed segment takes the system highlight instead. */
+/* High contrast themes drop the fill and the inset line; the pressed toggle takes the system highlight instead. */
 @media (forced-colors: active) {
   .wp-ov .wp-tbtn:is([aria-checked='true'], [aria-pressed='true']) {
     forced-color-adjust: none;
@@ -1024,11 +1001,10 @@
   }
 }
 
-/* Assigned to and Team: the note on hidden sheet works takes its own line under the filters. */
+/* Assigned to and Team: the note on hidden sheet works sits under the filter band, outside it, so the band never grows. */
 .wp-ov-fnote {
-  flex: 1 0 100%;
-  order: 99;
-  margin: 0;
+  margin: calc(-1 * var(--layout-padding-small)) 0 0;
+  padding: 0 var(--layout-padding-medium) var(--layout-padding-medium);
   font: var(--typography-regular-small-body);
   color: var(--typography-color-secondary);
 }

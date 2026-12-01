@@ -14,7 +14,7 @@ import {
   routeEnv,
   routeTiles
 } from '../parity/capture.mjs';
-import { checkActs, checkJump, checkResize } from './e2e-workplans.mjs';
+import { checkActs, checkFilterBand, checkJump, checkResize } from './e2e-workplans.mjs';
 
 // One entry per screen in src/routes.tsx. /projects/901 is the fixture project.
 export const SCREENS = [
@@ -242,11 +242,12 @@ async function main() {
   report('/workplans?view=lookahead week bar jumps to its week', await checkJump(context, args.base, args.timeout));
   report('/workplans one Overview section per Act', await checkActs(context, args.base, args.timeout));
   report('/workplans resize with the 2018 Act minimized', await checkResize(context, args.base, args.timeout));
+  report('/workplans Team filter keeps the filter band still', await checkFilterBand(context, args.base, args.timeout));
 
   await browser.close();
   if (misses.size) console.log(`no fixture (answered {}): ${[...misses].sort().join(', ')}`);
   console.log(
-    `smoke: screens=${SCREENS.length} redirects=${REDIRECTS.length} fits=${FITS.length * FIT_WIDTHS.length} jump=1 acts=1 resize=1 ok=${ok} fail=${fail}`
+    `smoke: screens=${SCREENS.length} redirects=${REDIRECTS.length} fits=${FITS.length * FIT_WIDTHS.length} jump=1 acts=1 resize=1 filterband=1 ok=${ok} fail=${fail}`
   );
   process.exit(fail > 0 ? 1 : 0);
 }

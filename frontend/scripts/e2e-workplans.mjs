@@ -153,3 +153,56 @@ export async function checkResize(context, base, timeout) {
   }
   return reasons;
 }
+
+/**
+ * Reasons setting Team on the Overview moves a filter field or resizes the filter band, or draws the hidden sheet works
+ * note anywhere but under the band. Twelve copies of each work give counts of two or three digits that the filter shrinks.
+ */
+export async function checkFilterBand(context, base, timeout) {
+  const reasons = [];
+  const page = await context.newPage();
+  try {
+    await page.clock.setFixedTime(FIXTURE_TODAY);
+    const { works } = JSON.parse(readFileSync(path.join(FIXTURE_DIR, 'workplans.json'), 'utf-8'));
+    const copies = works.flatMap((work) =>
+      Array.from({ length: 12 }, (_, i) => ({
+        ...work,
+        projectId: `${work.projectId}${String(i).padStart(2, '0')}`,
+        workId: `${work.workId}-${i}`,
+        ...(work.source === 'track' && { team: i % 4 ? 'Team B' : 'Team A', staff: [{ name: `Staff ${i % 4}`, role: 'Work lead' }] })
+      }))
+    );
+    await page.route((url) => new URL(url).pathname === '/api/workplans', (route) => route.fulfill({ json: { works: copies } }));
+    await page.goto(new URL('/workplans', base).toString(), { waitUntil: 'domcontentloaded' });
+    const band = page.getByRole('group', { name: 'Filter' });
+    await band.waitFor({ timeout });
+    const measure = () =>
+      band.evaluate((el) => {
+        const box = (e) => {
+          const r = e.getBoundingClientRect();
+          return `${Math.round(r.left)},${Math.round(r.top)} ${Math.round(r.width)}x${Math.round(r.height)}`;
+        };
+        return { band: box(el), fields: [...el.querySelectorAll(':scope > .wp-ov-fld')].map(box), counts: [...el.querySelectorAll('.wp-qn')].map((q) => q.textContent).join(' ') };
+      });
+    const before = await measure();
+
+    await page.getByRole('combobox', { name: 'Team' }).selectOption('Team A', { timeout });
+    await page.waitForFunction((was) => [...document.querySelectorAll('.wp-ov-band--filt .wp-qn')].map((q) => q.textContent).join(' ') !== was, before.counts, { timeout });
+    const after = await measure();
+    const digits = (s) => s.replace(/\D/g, '').length;
+    if (digits(after.counts) >= digits(before.counts)) reasons.push(`counts ${before.counts} became ${after.counts}, no shorter, so the check proves nothing`);
+    if (after.band !== before.band) reasons.push(`Filter band moved from ${before.band} to ${after.band}`);
+    after.fields.forEach((box, i) => box !== before.fields[i] && reasons.push(`filter field ${i + 1} moved from ${before.fields[i]} to ${box}`));
+
+    const note = page.getByText(/hidden by these filters\.$/);
+    // The note's negative top margin tucks it into the band's padding, so compare against the lowest field.
+    const noteTop = await note.evaluate((n) => n.getBoundingClientRect().top);
+    const fieldsBottom = await band.evaluate((b) => Math.max(...[...b.querySelectorAll(':scope > .wp-ov-fld')].map((f) => f.getBoundingClientRect().bottom)));
+    if (noteTop < fieldsBottom) reasons.push(`hidden sheet works note starts at y ${Math.round(noteTop)}, above the last filter field's bottom at ${Math.round(fieldsBottom)}`);
+  } catch (e) {
+    reasons.push(String(e.message ?? e));
+  } finally {
+    await page.close();
+  }
+  return reasons;
+}
