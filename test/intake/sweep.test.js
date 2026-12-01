@@ -10,7 +10,7 @@ process.env.NODE_ENV = 'test';
 const test = require('node:test');
 const assert = require('node:assert');
 
-const { sweep } = require('../../src/intake/sweep');
+const { sweep, abandon } = require('../../src/intake/sweep');
 const notifications = require('../../src/repositories/notifications');
 const projects = require('../../src/repositories/projects');
 const { readForLevel } = require('../../src/helpers/access-sql');
@@ -121,6 +121,19 @@ test('a copy that cannot be removed is logged and the row is still rejected', as
   assert.strictEqual(store.rows.get('old-1').scanRejectReason, 'timeout');
   assert.strictEqual(logs.error.at(-1).meta.key, 'proj-1/old1.pdf');
   assert.strictEqual(logs.info.find(l => l.message === 'intake sweep').meta.failed, 0);
+});
+
+test('a file that lands after its upload was abandoned is moved to quarantine, the row kept rejected', async (t) => {
+  const { store, account, deps } = setup(t, [row('late', ago(2 * MINUTE))], {});
+  assert.strictEqual(await abandon(store.rows.get('late'), deps), 'abandoned');
+  account.containers.incoming.set('late', BLOB);
+
+  await sweep(deps, NOW);
+
+  assert.strictEqual(account.containers.incoming.has('late'), false);
+  assert.deepStrictEqual(account.containers.quarantine.get('late'), BLOB);
+  assert.strictEqual(store.rows.get('late').scanStatus, 'rejected');
+  assert.strictEqual(store.rows.get('late').scanRejectReason, 'no-upload');
 });
 
 test('a settled row is not swept', async (t) => {
