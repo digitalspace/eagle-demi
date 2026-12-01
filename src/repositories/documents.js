@@ -671,14 +671,13 @@ async function upsert(document, { etag, create = false } = {}) {
 }
 
 /**
- * Bulk write for the seeder. All documents must belong to the SAME project, since that is the
- * partition key — the seeder groups by project before calling this.
+ * Seeder bulk write; every doc in `projectId`'s partition. `etags` (id -> `_etag` read off the row) makes
+ * those upserts conditional: a row written since comes back in `skippedIds`, not overwritten.
  */
-async function bulkUpsertForProject(projectId, docs) {
+async function bulkUpsertForProject(projectId, docs, etags = new Map()) {
   const operations = docs.map(resourceBody => ({
-    operationType: 'Upsert',
-    partitionKey: String(projectId),
-    resourceBody
+    operationType: 'Upsert', partitionKey: String(projectId), resourceBody,
+    ...(etags.has(String(resourceBody.id)) && { ifMatch: etags.get(String(resourceBody.id)) })
   }));
   return cosmos.bulkVerified(CONTAINER, operations);
 }
