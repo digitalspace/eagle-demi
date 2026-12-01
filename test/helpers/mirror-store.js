@@ -107,7 +107,7 @@ function mirrorStore(t, rows) {
   });
   // The etag is tested against a row at the item's own key only: a partition move upserts into a
   // key that holds nothing yet, carrying the old row's etag, and the move path relies on it landing.
-  t.mock.method(cosmos, 'upsert', async (container, item, { etag } = {}) => {
+  const upsertOne = (container, item, etag) => {
     writes.push({ op: 'upsert', container, item, etag });
     const hit = find(container, item);
     if (etag && hit && hit.row._etag !== etag) throw failure(412, 'precondition failed');
@@ -115,7 +115,8 @@ function mirrorStore(t, rows) {
     if (hit) hit.row = row;
     else stored.push({ container, row });
     return { ...row };
-  });
+  };
+  t.mock.method(cosmos, 'upsert', async (container, item, { etag } = {}) => upsertOne(container, item, etag));
 
   t.mock.method(cosmos, 'replace', async (container, id, pk, item, etag) => {
     writes.push({ op: 'replace', container, item, etag });
@@ -146,13 +147,27 @@ function mirrorStore(t, rows) {
     if (condition) throw new Error('mirror-store: patch conditions are not evaluated');
     return patchOne(container, id, pk, operations, etag);
   });
+  // An Upsert losing its `ifMatch` lands in `skippedIds`, as the real bulkVerified files a 412.
   t.mock.method(cosmos, 'bulkVerified', async (container, operations) => {
+    const skippedIds = [];
     for (const op of operations) {
+      if (op.operationType === 'Upsert') {
+        try {
+          upsertOne(container, op.resourceBody, op.ifMatch);
+        } catch (err) {
+          if (err.code !== 412) throw err;
+          skippedIds.push(op.resourceBody.id);
+        }
+        continue;
+      }
       if (op.operationType !== 'Patch') throw new Error(`mirror-store: unknown bulk op ${op.operationType}`);
       writes.push({ op: 'patch', container, id: op.id, pk: op.partitionKey, operations: op.resourceBody.operations });
       patchOne(container, op.id, op.partitionKey, op.resourceBody.operations);
     }
-    return { succeeded: operations.length, failed: 0, statusCounts: {}, requestCharge: 0 };
+    const statusCounts = skippedIds.length ? { 412: skippedIds.length } : {};
+    return {
+      succeeded: operations.length - skippedIds.length, failed: 0, statusCounts, requestCharge: 0, failedIds: [], skippedIds
+    };
   });
 
   return { writes, rows: inContainer };

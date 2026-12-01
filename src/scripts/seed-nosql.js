@@ -8,6 +8,7 @@ const path = require('path');
 
 const sources = require('../seed/sources');
 const transform = require('../seed/transform');
+const documentWrite = require('../seed/document-write');
 const {
   buildRegistry, buildProjectIndex, carryEagleOnlyFields, carryDemiOnlyFields, notificationShadowedProjects,
   eagleOnlyProjectId, isEagleOnlyProjectId, heldRead, markDeleted, carryDelete, deletedBy, hasValue,
@@ -659,7 +660,9 @@ async function runSeed(args, deps, summary) {
       if (!existingByProject.has(projectId)) {
         const rows = [];
         for (const partition of [...(formerPartitionsOf.get(String(projectId)) || []), projectId]) {
-          rows.push(...await repos.documents.extractionRowsForProject(access, partition));
+          const read = await repos.documents.extractionRowsForProject(access, partition);
+          // Only the project's own rows sit where the upsert lands, so only their `_etag` can guard it.
+          rows.push(...(partition === projectId ? read : read.map(({ _etag, ...row }) => row)));
         }
         // Later partitions win, so the project's own row beats a former one.
         existingByProject.set(projectId, new Map(rows.map(r => [String(r.id), r])));
@@ -682,58 +685,45 @@ async function runSeed(args, deps, summary) {
       // read per partition, and an upsert without it marks the corpus unextracted.
       const existingRows = await existingFor(projectId);
       await holdParentRead(projectId);
-      const docs = [];
-      // Chunks keep their own copy of these refs (`chunks.CHUNK_PARENT_FIELDS`); patched only after the
-      // write lands, so a row that failed to save never triggers a re-stamp.
-      const reStamp = [];
-      // Newest token this flush minted: a chunk stamped with it is current for every flag in the batch,
-      // so a later repair cannot undo this flush.
-      let stampedAt = null;
-      for (const raw of rawDocs) {
-        const existing = existingRows && existingRows.get(String(raw._id));
-        if (existing) stats.preserved++;
-        const transformed = transform.transformDocument(raw, projectId, listLookup,
-          { now, existing, projectRead: projectRead.get(projectId) });
-        // Only against a row DEMI already had: a document being written for the first time has no
-        // chunks yet, and the ingest that creates them stamps the fields itself.
-        let row = transformed;
-        if (existing && repos.chunks.parentFieldsChanged(existing, transformed)) {
-          // Flag rides the same upsert as the change (`domain/documents.js stampParentFieldsPending`), so a killed
-          // run stays visible to the reconcile. No etag: offline, nothing else writes this corpus.
-          row = { ...transformed, ...repos.documents.pendingRaiseOps(existing.parentFieldsPendingAt) };
-          if (!stampedAt || row.parentFieldsPendingAt > stampedAt) {
-            stampedAt = row.parentFieldsPendingAt;
-          }
-          reStamp.push(row);
-        }
+      const transformOne = (raw, existing) => transform.transformDocument(raw, projectId, listLookup,
+        { now, existing, projectRead: projectRead.get(projectId) });
+      const batch = documentWrite.buildBatch(rawDocs, existingRows, transformOne, repos);
+      stats.preserved += batch.preserved;
+      for (const row of batch.docs) {
         if (!row.s3Key) stats.noKey++;
         // id is unique per PARTITION in Cosmos, so a repeat within one project silently
         // overwrites. Counted so a shortfall is attributable rather than mysterious.
         const key = `${projectId}|${row.id}`;
         if (fetchedKeys.has(key)) duplicateIds++; else fetchedKeys.add(key);
-        docs.push(row);
       }
       // Counted outside the write, so a dry run reports how many rows this seed would put on the
       // reconcile line without writing one of them.
-      stats.pendingRaised += reStamp.length;
+      stats.pendingRaised += batch.reStamp.length;
 
       // Verify each batch rather than the whole corpus: the gates are per-item, and holding
       // 60,661 documents just to check them is what streaming exists to avoid.
-      gateFailures.push(...verifyItems(docs, 'documents', 'projectId', projectRead));
+      gateFailures.push(...verifyItems(batch.docs, 'documents', 'projectId', projectRead));
       if (args.live) {
         // Count what landed, not what was sent: Cosmos bulk reports per-operation status and never throws.
-        const r = await repos.documents.bulkUpsertForProject(projectId, docs);
+        const r = await documentWrite.writeBatch(batch, { projectId, rawDocs, existingRows, transformOne, repos, access });
+        gateFailures.push(...verifyItems(r.retried, 'documents', 'projectId', projectRead));
+        // A retried row was rebuilt on a fresh read, which may raise its flag or clear it.
+        stats.pendingRaised += r.reStamp.length - batch.reStamp.length;
         stats.written += r.succeeded;
         stats.writeFailed += r.failed;
-        for (const id of r.failedIds || []) writeFailedIds.add(String(id));
+        for (const id of r.failedIds) writeFailedIds.add(String(id));
         for (const [code, n] of Object.entries(r.statusCounts)) {
           writeStatus[code] = (writeStatus[code] || 0) + n;
         }
+        const reStamp = r.reStamp;
+        // Newest token this flush minted: a chunk stamped with it is current for every flag in the batch,
+        // so a later repair cannot undo this flush.
+        const stampedAt = reStamp.reduce((newest, row) => (row.parentFieldsPendingAt > newest ? row.parentFieldsPendingAt : newest), '');
 
         // Best-effort like the API path: a failure stays on the row as `parentFieldsPending` for
         // `backfill-chunk-parent-fields.js --pending`; `failedIds` keeps unlanded rows' chunks untouched.
         if (reStamp.length) {
-          const restamp = await repos.chunks.reStampAfterWrite(access, reStamp, r.failedIds || [], {
+          const restamp = await repos.chunks.reStampAfterWrite(access, reStamp, r.failedIds, {
             // Newer-only: a chunk a later walk already stamped keeps what it has and comes back as
             // `skippedNewer`, so a slow flush cannot put stale values back.
             stampedAt,
