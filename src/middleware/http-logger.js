@@ -51,7 +51,8 @@ function logRequest(req, res, durationMs) {
   if (req.user && req.user.keyId) meta.keyId = req.user.keyId;
   if (req.user && req.user.azp) meta.client = req.user.azp;
   if (req.edgeGate) meta.edgeGate = req.edgeGate;
-  // A caller the guards verified is already named here; enforce mode answered 403 and needs no warn.
+  // A caller the guards verified is already named here; enforce mode already refused (403, or 503 when
+  // the key registry was down) and needs no warn.
   if (req.edgeGate && config.edgeGate === 'log' && !req.user) {
     logger.warn(EDGE_GATE_MESSAGE, { evt: 'edge-gate', path: meta.path, reason: req.edgeGate });
   }
