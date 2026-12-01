@@ -9823,6 +9823,9 @@ components:
         When `SSO_AUDIENCE` is set, a token whose `aud` does not match it fails verification with
         401. Test and prod set it to `demi-api`. Empty means the claim is not checked.
 
+        A signing-key set that cannot be fetched answers 503, so the caller retries; a token whose
+        `kid` is not in the set is 401.
+
   parameters:
     TrackProjectPid:
       name: pid
