@@ -16,11 +16,15 @@ COPY fixtures/scan.pdf /tmp/warm.pdf
 COPY fixtures/scan.png /tmp/warm.png
 # One scan and one image conversion pull every model the pipelines load, so the job needs no
 # model download at run time. The floor, half of what each fixture gives, fails a build with no OCR.
-RUN python -c "import extract_core as c; v = c.build_converter(); \
+RUN python -c "import extract_core as c; from docling.datamodel.base_models import InputFormat; \
+from docling.datamodel.pipeline_options import OcrMode; v = c.build_converter(); \
 n = [c.real_chars(v.convert(f).document.export_to_markdown()) for f in ('/tmp/warm.pdf', '/tmp/warm.png')]; \
 print('warm-up real chars, scan.pdf and scan.png:', n); \
 assert min(n) >= 53, 'no working OCR engine: too few real chars from the scan fixtures'; \
-c.build_converter(force_ocr=True).convert('/tmp/warm.pdf')" \
+f = c.build_converter(force_ocr=True); \
+assert f.format_to_options[InputFormat.PDF].pipeline_options.ocr_options.mode == OcrMode.FULL_PAGE, \
+'forced OCR does not reach full-page mode'; \
+f.convert('/tmp/warm.pdf')" \
  && rm /tmp/warm.pdf /tmp/warm.png \
  && chmod -R a+rX /opt/models "$(python -c 'import rapidocr, os; print(os.path.dirname(rapidocr.__file__))')"
 ENV HF_HUB_OFFLINE=1

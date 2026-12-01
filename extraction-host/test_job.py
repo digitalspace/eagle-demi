@@ -285,11 +285,15 @@ class Options(types.SimpleNamespace):
 
 
 class RapidOcrOptions(Options):
-    pass
+    """Like docling's: the force flag picks the mode at construction, and setting it later does not."""
+
+    def __init__(self, force_full_page_ocr=False, **kw):
+        super().__init__(force_full_page_ocr=force_full_page_ocr,
+                         mode="full_page" if force_full_page_ocr else "default", **kw)
 
 
 @pytest.mark.parametrize("force_ocr", [False, True])
-def test_converter_names_the_ocr_engine_for_pdf_and_image(monkeypatch, force_ocr):
+def test_converter_names_the_ocr_engine_and_forces_only_pdf(monkeypatch, force_ocr):
     fakes = {
         "docling.document_converter": dict(
             DocumentConverter=Options, ImageFormatOption=Options, PdfFormatOption=Options),
@@ -307,5 +311,5 @@ def test_converter_names_the_ocr_engine_for_pdf_and_image(monkeypatch, force_ocr
     for fmt in ("pdf", "image"):
         ocr = formats[fmt].pipeline_options.ocr_options
         assert isinstance(ocr, RapidOcrOptions) and ocr.backend == "torch", fmt
-    assert not getattr(formats["image"].pipeline_options.ocr_options, "force_full_page_ocr", False), \
-        "images and tiles are never forced"
+    assert formats["pdf"].pipeline_options.ocr_options.mode == ("full_page" if force_ocr else "default")
+    assert formats["image"].pipeline_options.ocr_options.mode == "default", "images and tiles are never forced"

@@ -316,11 +316,11 @@ def build_converter(force_ocr=False):
 
     # docling's automatic picker converts with no OCR when no engine imports; a named engine raises.
     # torch is what that picker chooses on the host, so the output does not change.
-    opts = PdfPipelineOptions(ocr_options=RapidOcrOptions(backend="torch"))
+    opts = PdfPipelineOptions(
+        # Force reaches docling's OCR mode only through the constructor; setting it later does nothing.
+        ocr_options=RapidOcrOptions(backend="torch", force_full_page_ocr=force_ocr))
     opts.do_ocr = True
     opts.do_table_structure = False     # we index text for search; table geometry is not worth the time
-    if force_ocr:
-        opts.ocr_options.force_full_page_ocr = True
     device = AcceleratorDevice.CPU if DEVICE == "cpu" else AcceleratorDevice.CUDA
     opts.accelerator_options = AcceleratorOptions(num_threads=8, device=device)
     # Images and tiles keep docling's default image options apart from the engine, forced or not.
