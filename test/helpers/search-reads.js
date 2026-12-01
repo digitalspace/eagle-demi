@@ -79,16 +79,22 @@ function stubCosmos(t, rows, counts = {}, { strict = false } = {}) {
     // A partition key is honoured, so a read aimed at an unresolved project id answers nothing.
     // The updates parent gate is APPLIED too, so a page and its count both lose a hidden row.
     const hidden = bound(spec)['@hiddenParents'] || [];
+    // The CommentPeriod parent criterion is APPLIED the same way, so a page and its count both keep to it.
+    const parents = bound(spec)['@parentIds'];
     // A by-Eagle-id lookup is honoured, so an Update's parent read finds its own project.
     const eagleId = bound(spec)['@eagleId'];
     const served = (rows[container] || []).filter(row =>
       (options.partitionKey === undefined ||
         String(row[PARTITION_FIELD[container]]) === String(options.partitionKey)) &&
       !(row.projectId && hidden.includes(String(row.projectId))) &&
+      (parents === undefined || parents.includes(String(row.projectId))) &&
       (eagleId === undefined || String(row.eagleId) === String(eagleId)) &&
       (!strict || (admitsByRole(spec, row) && matchesCriteria(spec, row))));
 
     if (/COUNT\(1\)/.test(spec.query)) return { items: [counts[container] ?? served.length] };
+    if (/^SELECT DISTINCT VALUE c\.projectId /.test(spec.query)) {
+      return { items: [...new Set(served.map(row => String(row.projectId)))] };
+    }
     if (/^SELECT VALUE c\.id /.test(spec.query)) {
       // The name predicate is APPLIED, so a lookup that matched every project would show.
       const name = bound(spec)['@name'];

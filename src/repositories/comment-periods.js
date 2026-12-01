@@ -227,14 +227,15 @@ function keywordCriterion(access, keywords, projectIds) {
 // A deleted period keeps its upstream `public` ACL (see `aclRowsForProject`), so `NOT_DELETED` is
 // what leaves it out of every read below, not the ACL.
 
-/** The one WHERE every cross-partition read and count here builds on. */
-function listCriteria(access, { status, keywords, keywordProjectIds, now } = {}) {
+/** The one WHERE every cross-partition read and count here builds on; `parentIds` keeps to those parents' periods. */
+function listCriteria(access, { status, keywords, keywordProjectIds, parentIds, now } = {}) {
   const criteria = [NOT_DELETED];
   if (status) {
     if (!STATUS_CLAUSES[status]) throw new Error(`[commentPeriods] no list clause for status '${status}'`);
     criteria.push(statusCriterion(status, now));
   }
   if (keywords) criteria.push(keywordCriterion(access, keywords, keywordProjectIds));
+  if (parentIds) criteria.push({ clause: 'ARRAY_CONTAINS(@parentIds, c.projectId)', params: [{ name: '@parentIds', value: parentIds }] });
   return criteria;
 }
 
@@ -257,8 +258,6 @@ async function listOpen(access, { limit, now } = {}) {
     orderBy: 'c.dateCompleted ASC'
   });
 
-  // Only a positive integer counts as a caller-named limit — zero, negative or non-numeric all
-  // fall back to the documented default BY RULE, not by `||` accidentally catching zero too.
   const pageSize = Number.isInteger(limit) && limit > 0 ? limit : DEFAULT_OPEN_ROWS;
   // No `partitionKey`, and NEVER an absent pageSize: `pageOptions` drops `maxItemCount` for an
   // undefined one, which puts `cosmos.query` on the fetchAll path and drains the container.
@@ -318,18 +317,20 @@ function anyStatusCriterion(statuses, now, clauses = STATUS_CLAUSES) {
   return { clause: `(${parts.map(part => part.clause).join(' OR ')})`, params: [...params.values()] };
 }
 
-/**
- * DEMI ids of the projects with a period in any of `statuses` (`PCP_STATUSES`) that this caller
- * may read: the project list's `pcp` filter. NO ORDER BY: cross-partition DISTINCT rejects it.
- */
-async function projectIdsWithStatus(access, statuses, now = new Date()) {
+/** Parent ids, readable or not, of the live periods this caller may read. NO ORDER BY: cross-partition DISTINCT rejects it. */
+async function listParentIds(access, criteria = []) {
   const spec = selectWhere({
     access,
     partitionField: PARTITION_FIELD,
-    criteria: [NOT_DELETED, anyStatusCriterion(statuses, now, PCP_CLAUSES)],
+    criteria: [NOT_DELETED, ...criteria],
     select: 'DISTINCT VALUE c.projectId'
   });
   return fetchAll(CONTAINER, spec);
+}
+
+/** DEMI ids of the projects with a period in any of `statuses` (`PCP_STATUSES`): the project list's `pcp` filter. */
+async function projectIdsWithStatus(access, statuses, now = new Date()) {
+  return listParentIds(access, [anyStatusCriterion(statuses, now, PCP_CLAUSES)]);
 }
 
 const nativeBase = cosmosKind({
@@ -454,8 +455,6 @@ async function readForWriteEngageByDroppedEagleId(eagleId) {
   return items[0] || null;
 }
 
-// ---- ENGAGE reconcile ----
-
 /** Every ENGAGE-owned row, deleted ones too, across partitions and unfiltered — for reconcile-engage.js only. */
 async function listEveryEngage() {
   const { clause, params } = eq('sourceSystem', 'engage', '@sourceSystem');
@@ -497,6 +496,7 @@ module.exports = {
   keywordProjectIds,
   nativeRepository,
   projectIdsWithStatus,
+  listParentIds,
   aclRowsForProject,
   setAclForProject,
   upsert,
