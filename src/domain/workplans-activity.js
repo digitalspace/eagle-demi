@@ -4,6 +4,7 @@
 // the caller then sets `decisionHidden`, so such a row is not taken for one with no decision.
 
 const { dayOf, daysBetween } = require('./work-model');
+const { RESPONSIBLE_EPD, WORK_LEAD } = require('./track-work-staff');
 const { isRunningWork } = require('./works-time-limit');
 
 /** Stored `eacDecision` names, lowercased, that end a project's time with EAO. */
@@ -17,9 +18,6 @@ const PRE_DECISION = new Set(['', 'in progress']);
 
 /** A work whose decision date lies this many days or fewer before today counts as just finished. */
 const JUST_FINISHED_DAYS = 90;
-
-const WORK_LEAD = 'Work Lead';
-const RESPONSIBLE_EPD = 'Responsible EPD';
 
 /** A work that makes its project active: any type, running by the time-limit rule. */
 const countsAsActive = (work) => isRunningWork(work);
