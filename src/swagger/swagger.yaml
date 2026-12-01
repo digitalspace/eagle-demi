@@ -4715,13 +4715,15 @@ paths:
                   type: string
                   description: >-
                     Sent INSTEAD of `markdown` when the extraction failed. The document is marked
-                    extracted with zero chunks and the message is kept, so `--retry-failed` can find
-                    it.
+                    extracted and the message is kept, so `--retry-failed` can find it. A document
+                    that still holds chunks keeps them, its page fields and its `extraction` record.
+                    Only a document with no chunks is set to `contentPageCount: 0`.
                 extraction:
                   type: object
                   description: >-
                     Optional provenance describing how the text was produced — which path the host
-                    routed the document down. Recorded for failures too.
+                    routed the document down. Recorded for failures too, unless the document still
+                    holds chunks.
           application/x-ndjson:
             schema:
               type: string

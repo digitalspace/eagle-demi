@@ -1,8 +1,8 @@
 'use strict';
 
 /**
- * POST /documents/:id/chunks with markdown that chunks to nothing: a broken OCR engine returns only
- * image placeholders, and replacing the stored chunks with none erased good text.
+ * POST /documents/:id/chunks with no text (placeholder-only OCR markdown, or a reported `error`):
+ * replacing the stored chunks with none erased good text.
  */
 
 process.env.NODE_ENV = 'test';
@@ -112,5 +112,21 @@ test('an ingest that chunks to nothing', async (t) => {
       assert.strictEqual(state[removal].mock.callCount(), 1, 'a non-sysadmin force removed the chunks');
       assert.strictEqual(writer.body.recordedError, true);
     });
+  }
+});
+
+test('a reported error on a row with chunks keeps them and their page fields', async (t) => {
+  t.afterEach(() => t.mock.restoreAll());
+  const state = stub(t, WITH_CHUNKS);
+
+  const res = await ingest({
+    params: { id: 'd1' }, query: {}, user: WRITER, body: { error: 'docling timed out', extraction: PROVENANCE }
+  });
+
+  assert.strictEqual(res.body.recordedError, true);
+  assert.strictEqual(state.patched.contentExtractionError, 'docling timed out');
+  assert.strictEqual(state.replace.mock.callCount(), 0, 'the stored chunks were replaced with none');
+  for (const key of ['contentPageCount', 'pageCount', 'pageNumbered', 'extraction']) {
+    assert.ok(!(key in state.patched), `${key} was patched over the kept chunks`);
   }
 });

@@ -44,8 +44,10 @@ const REPEATED_REJECTED = 'chunk ingest rejected: repeated failures';
 const INDEX_DELETE_INCOMPLETE = 'chunk ingest incomplete: search index delete failed, retry';
 // Fixed text: the stored error is served back, and the bad line is host content.
 const STREAM_REFUSED_AFTER_WRITE = 'chunk ingest incomplete: stream refused after a batch was written';
-// purge-extraction matches this prefix to requeue the row without deleting the chunks it kept.
+// purge-extraction matches these prefixes to requeue the row without deleting the chunks it kept.
 const EMPTY_RESULT_REFUSED = 'chunk ingest refused: extraction produced no chunks';
+// The extraction job posts this as its `error`; a test reads it out of extraction-host/job.py.
+const OVER_TIME_BUDGET = 'extraction stopped: over the time budget';
 
 // A successful ingest also clears a failed purge's stamp: the chunks it described were replaced.
 const INGEST_FAILURES_CLEARED = { chunkIngestFailures: 0, chunkIngestFailedAt: null, chunkPurgeFailedAt: null };
@@ -158,11 +160,16 @@ function chunkReadOf(document) {
   return Array.isArray(document.read) && document.read.length > 0 ? document.read : readForLevel(2);
 }
 
+/** Chunks the row still holds, as its last good ingest counted them. */
+function storedChunkCount(document) {
+  return Number(document.contentPageCount) || 0;
+}
+
 /**
  * Marks the row extracted with an error and writes no chunk. Not counted by the guard. The page
  * fields stay when the row still has chunks, because they describe those chunks.
  */
-async function recordNoChunks(ingest, document, message, provenance, keptChunks = 0) {
+async function recordNoChunks(ingest, document, message, provenance, keptChunks) {
   await documents.patchExtraction(document.id, document.projectId, {
     contentExtracted: true,
     contentExtractedAt: new Date().toISOString(),
@@ -173,10 +180,13 @@ async function recordNoChunks(ingest, document, message, provenance, keptChunks 
   ingest.recorded = true;
 }
 
-/** A host-reported `error`, recorded with its provenance so --retry-failed can see which path failed. */
+/**
+ * A host-reported `error`. On a row with no chunks its provenance is recorded too, so --retry-failed
+ * can see which path failed.
+ */
 async function recordReportedError(req, ingest, document, error, provenance) {
-  await recordNoChunks(ingest, document, String(error), provenance);
-  // Audited: it answers 200 and leaves the document extracted with no text. `outcome` is the
+  await recordNoChunks(ingest, document, String(error), provenance, storedChunkCount(document));
+  // Audited: it answers 200 and marks the document extracted with no new text. `outcome` is the
   // reported extraction's, not the request's.
   auditEvent(req, {
     action: 'document.ingest',
@@ -190,7 +200,7 @@ async function recordReportedError(req, ingest, document, error, provenance) {
 
 /** A markdown post that chunked to nothing, without `?force=true`: no chunk is written or deleted. */
 async function recordEmptyResult(req, ingest, document, provenance) {
-  const keptChunks = Number(document.contentPageCount) || 0;
+  const keptChunks = storedChunkCount(document);
   const engine = (provenance && provenance.engine) || 'unknown';
   await recordNoChunks(ingest, document, `${EMPTY_RESULT_REFUSED} (engine ${engine})`, provenance, keptChunks);
   logger.warn('[chunk-ingest] empty result refused', { documentId: document.id, keptChunks });
@@ -262,6 +272,7 @@ module.exports = {
   REPEATED_REJECTED,
   STREAM_REFUSED_AFTER_WRITE,
   EMPTY_RESULT_REFUSED,
+  OVER_TIME_BUDGET,
   capExceededMessage,
   recentIngestFailures,
   tryRecordIngestFailure,
