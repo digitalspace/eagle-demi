@@ -4,6 +4,10 @@ process.env.NODE_ENV = 'test';
 
 const test = require('node:test');
 const assert = require('node:assert');
+const crypto = require('node:crypto');
+const https = require('node:https');
+const { EventEmitter } = require('node:events');
+const { Readable } = require('node:stream');
 const { SUITE_KEY } = require('../helpers/suite-key');
 const jwt = require('jsonwebtoken');
 const passiveAuthMiddleware = require('../../src/middleware/passiveAuth');
@@ -246,6 +250,71 @@ test('Passive Auth Middleware Tests', async (t) => {
       assert.strictEqual(req.user, undefined, JSON.stringify(keyId));
     }
     assert.strictEqual(apiKeys.getById.mock.callCount(), 0);
+  });
+
+  // Real jwt.verify and getKey; only the JWKS fetch is faked. An unknown kid is a bad token (401,
+  // anonymous on passiveAuth); a key set that cannot be fetched is an outage the client retries.
+  const { privateKey: signingKey, publicKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const tokenWithKid = (kid) =>
+    jwt.sign({ preferred_username: 'kid-user' }, signingKey, { algorithm: 'RS256', keyid: kid, issuer: config.ssoIssuer });
+  const jwksAnswers = (t, reply) => t.mock.method(https, 'request', (options, onResponse) => {
+    const request = new EventEmitter();
+    request.destroy = () => {};
+    request.end = () => {
+      setImmediate(() => reply(request, onResponse));
+      return request;
+    };
+    return request;
+  });
+  const jwksDown = (request) => request.emit('error', Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }));
+  const jwksWithoutKid = (request, onResponse) => {
+    const response = Readable.from([JSON.stringify({ keys: [{ ...publicKey.export({ format: 'jwk' }), kid: 'real-kid' }] })]);
+    response.statusCode = 200;
+    onResponse(response);
+  };
+  /** Resolves once the middleware either calls next() or answers. */
+  const settle = (middleware, token) => new Promise((resolve) => {
+    const req = { header: (name) => (name === 'Authorization' ? `Bearer ${token}` : null) };
+    const res = makeRes('req-jwks');
+    res._done = () => resolve({ res, req, nextCalled: false });
+    middleware(req, res, () => resolve({ res, req, nextCalled: true }));
+  });
+
+  for (const [name, middleware] of [['passiveAuth', passiveAuthMiddleware], ['strict', passiveAuthMiddleware.strict]]) {
+    await t.test(`${name}: a JWKS fetch failure answers 503, not 401 or the anonymous view`, async (t) => {
+      config.keycloakEnabled = true;
+      jwksAnswers(t, jwksDown);
+      t.mock.method(logger, 'warn', () => {});
+      t.mock.method(logger, 'error', () => {});
+
+      const { res, nextCalled } = await settle(middleware, tokenWithKid(`outage-kid-${name}`));
+
+      assert.strictEqual(nextCalled, false);
+      assert.strictEqual(res.statusCode, 503);
+      assert.match(JSON.parse(res.body).error, /Retry/);
+    });
+  }
+
+  await t.test('strict: a well-formed token with an unknown kid answers 401', async (t) => {
+    config.keycloakEnabled = true;
+    jwksAnswers(t, jwksWithoutKid);
+    t.mock.method(logger, 'warn', () => {});
+
+    const { res, nextCalled } = await settle(passiveAuthMiddleware.strict, tokenWithKid('made-up-kid-strict'));
+
+    assert.strictEqual(nextCalled, false);
+    assert.strictEqual(res.statusCode, 401);
+  });
+
+  await t.test('passiveAuth: a well-formed token with an unknown kid reads the anonymous view', async (t) => {
+    config.keycloakEnabled = true;
+    jwksAnswers(t, jwksWithoutKid);
+    t.mock.method(logger, 'warn', () => {});
+
+    const { req, nextCalled } = await settle(passiveAuthMiddleware, tokenWithKid('made-up-kid-passive'));
+
+    assert.strictEqual(nextCalled, true);
+    assert.strictEqual(req.user, undefined);
   });
 
   await t.test('strict: no credential still continues as anonymous', () => {

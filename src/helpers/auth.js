@@ -4,6 +4,7 @@ const crypto = require('crypto');
 const { logger } = require('../utils/logger');
 const jwt = require('jsonwebtoken');
 const jwksClient = require('jwks-rsa');
+const { SigningKeyNotFoundError } = jwksClient;
 const config = require('../config');
 const apiKeys = require('../repositories/api-keys');
 const { parseKey, verify, isLive, isStorableId } = require('./api-key');
@@ -150,6 +151,8 @@ const clientInstance = jwksClient({
 function getKey(header, callback) {
   clientInstance.getSigningKey(header.kid, (err, key) => {
     if (err) {
+      // An unknown kid is a bad token; anything else (fetch, network, empty key set) is an outage.
+      err.keySetUnavailable = !(err instanceof SigningKeyNotFoundError);
       callback(err);
     } else {
       callback(null, key.publicKey || key.rsaPublicKey);
@@ -166,24 +169,21 @@ function isBreakGlassKey(apiKey) {
   return Boolean(apiKey) && validKeys.length > 0 && matchesConfiguredKey(apiKey, validKeys);
 }
 
-/** Would `authenticate` accept this X-Api-Key? A failed registry lookup counts as no. */
+/** Would `authenticate` accept this X-Api-Key? Rejects when the registry cannot be read. */
 async function isValidApiKey(apiKey) {
   if (isBreakGlassKey(apiKey)) return true;
   const parsed = apiKey ? parseKey(apiKey) : null;
   if (!parsed) return false;
-  try {
-    return Boolean(await resolveRegistryKey(parsed));
-  } catch (err) {
-    logger.error(`[demi-api] API key lookup failed: ${err.message}`);
-    return false;
-  }
+  return Boolean(await resolveRegistryKey(parsed));
 }
+
+const AUTH_UNAVAILABLE = 'Authentication is unavailable. Retry the request.';
 
 /** Catch for a failed registry read: an outage, not a bad credential, so the caller may retry. */
 function lookupFailed(what, onFailure) {
   return (err) => {
     logger.error(`[demi-api] ${what} lookup failed`, { error: err.message, stack: err.stack });
-    return onFailure(503, 'Authentication is unavailable. Retry the request.');
+    return onFailure(503, AUTH_UNAVAILABLE);
   };
 }
 
@@ -283,7 +283,15 @@ function authenticate(req, onSuccess, onFailure) {
       ...(config.ssoAudience ? { audience: config.ssoAudience } : {})
     };
 
-    jwt.verify(token, getKey, options, (err, decoded) => {
+    // jsonwebtoken rewraps a getKey error and drops its fields, so the outage tag is kept here.
+    let keySetError = null;
+    const keyFor = (header, callback) => getKey(header, (err, key) => {
+      if (err && err.keySetUnavailable) keySetError = err;
+      callback(err, key);
+    });
+
+    jwt.verify(token, keyFor, options, (err, decoded) => {
+      if (keySetError) return lookupFailed('JWKS signing key', onFailure)(keySetError);
       if (err) {
         // The reason stays in the log: the body is read by unauthenticated callers.
         logger.warn(`[demi-api] JWT verification error: ${err.message}`);
@@ -308,9 +316,11 @@ function authenticate(req, onSuccess, onFailure) {
 }
 
 module.exports = {
+  AUTH_UNAVAILABLE,
   authenticate,
   fromGateway,
   isValidApiKey,
+  lookupFailed,
   matchesConfiguredKey,
   isAllowedClient,
   isRegistryIdentity,
