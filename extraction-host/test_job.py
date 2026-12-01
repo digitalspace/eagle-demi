@@ -284,12 +284,14 @@ class Options(types.SimpleNamespace):
     """Stands in for every docling option class: keeps what it was built with."""
 
 
-class RapidOcrOptions(Options):
-    """Like docling's: the force flag picks the mode at construction, and setting it later does not."""
+OcrMode = types.SimpleNamespace(DEFAULT="default", FULL_PAGE="full_page")
 
-    def __init__(self, force_full_page_ocr=False, **kw):
-        super().__init__(force_full_page_ocr=force_full_page_ocr,
-                         mode="full_page" if force_full_page_ocr else "default", **kw)
+
+class RapidOcrOptions(Options):
+    """Like docling's: only `mode` decides full-page OCR; the deprecated force flag is ignored here."""
+
+    def __init__(self, mode=OcrMode.DEFAULT, **kw):
+        super().__init__(mode=mode, **kw)
 
 
 @pytest.mark.parametrize("force_ocr", [False, True])
@@ -302,7 +304,7 @@ def test_converter_names_the_ocr_engine_and_forces_only_pdf(monkeypatch, force_o
         "docling.datamodel.pipeline_options": dict(
             PdfPipelineOptions=Options, ThreadedPdfPipelineOptions=Options, AcceleratorOptions=Options,
             AcceleratorDevice=types.SimpleNamespace(CPU="cpu", CUDA="cuda"),
-            RapidOcrOptions=RapidOcrOptions),
+            RapidOcrOptions=RapidOcrOptions, OcrMode=OcrMode),
     }
     for name, attrs in fakes.items():
         monkeypatch.setitem(sys.modules, name, types.SimpleNamespace(**attrs))
@@ -311,5 +313,7 @@ def test_converter_names_the_ocr_engine_and_forces_only_pdf(monkeypatch, force_o
     for fmt in ("pdf", "image"):
         ocr = formats[fmt].pipeline_options.ocr_options
         assert isinstance(ocr, RapidOcrOptions) and ocr.backend == "torch", fmt
-    assert formats["pdf"].pipeline_options.ocr_options.mode == ("full_page" if force_ocr else "default")
-    assert formats["image"].pipeline_options.ocr_options.mode == "default", "images and tiles are never forced"
+    assert formats["pdf"].pipeline_options.ocr_options.mode == (
+        OcrMode.FULL_PAGE if force_ocr else OcrMode.DEFAULT)
+    assert formats["image"].pipeline_options.ocr_options.mode == OcrMode.DEFAULT, \
+        "images and tiles are never forced"

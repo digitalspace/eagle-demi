@@ -311,14 +311,13 @@ def build_converter(force_ocr=False):
     from docling.datamodel.base_models import InputFormat
     from docling.datamodel.pipeline_options import (
         PdfPipelineOptions, ThreadedPdfPipelineOptions, AcceleratorOptions, AcceleratorDevice,
-        RapidOcrOptions,
+        RapidOcrOptions, OcrMode,
     )
 
     # docling's automatic picker converts with no OCR when no engine imports; a named engine raises.
     # torch is what that picker chooses on the host, so the output does not change.
-    opts = PdfPipelineOptions(
-        # Force reaches docling's OCR mode only through the constructor; setting it later does nothing.
-        ocr_options=RapidOcrOptions(backend="torch", force_full_page_ocr=force_ocr))
+    mode = OcrMode.FULL_PAGE if force_ocr else OcrMode.DEFAULT
+    opts = PdfPipelineOptions(ocr_options=RapidOcrOptions(backend="torch", mode=mode))
     opts.do_ocr = True
     opts.do_table_structure = False     # we index text for search; table geometry is not worth the time
     device = AcceleratorDevice.CPU if DEVICE == "cpu" else AcceleratorDevice.CUDA
