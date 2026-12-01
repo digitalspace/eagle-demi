@@ -67,6 +67,10 @@ function fakeStore(rows) {
     async listStalePending(cutoff) {
       return [...byId.values()].filter(r => r.scanStatus === 'pending' && r.createdAt < cutoff);
     },
+    async listNoUploadSince(since) {
+      return [...byId.values()].filter(r =>
+        r.scanStatus === 'rejected' && r.scanRejectReason === 'no-upload' && r.createdAt >= since);
+    },
     async scannedBytesBetween(from, to) {
       return [...byId.values()]
         .filter(r => r.scannedAt >= from && r.scannedAt < to && typeof r.scanSizeBytes === 'number')

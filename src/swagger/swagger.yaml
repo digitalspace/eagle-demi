@@ -3843,7 +3843,8 @@ paths:
       description: >-
         Marks a pending upload `rejected` with reason `no-upload` at once, as the sweep does when the
         upload link expires unused. Only when no file arrived: an uploaded file is left to the scan.
-        No file is moved or deleted. No request body.
+        This route moves and deletes no file; one that arrives later through the still-valid link is
+        moved to quarantine by the next sweep. No request body.
       security:
         - ApiKeyAuth: []
         - BearerAuth: []

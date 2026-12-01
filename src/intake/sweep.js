@@ -18,6 +18,8 @@ const MAX_ROWS = 500;
 // host.json functionTimeout is 30 minutes; the timeout pass and month line need the rest.
 const RESULT_BUDGET_MS = 20 * 60 * 1000;
 const UPLOAD_GRACE_MS = (UPLOAD_LINK_SECONDS + 5 * 60) * 1000;
+// An abandoned row's link stays valid; the extra hour covers ticks that ran late or failed.
+const LATE_UPLOAD_WINDOW_MS = UPLOAD_GRACE_MS + HOUR_MS;
 const NO_UPLOAD = 'no-upload';
 const RESULT_TAG = 'Malware Scanning scan result';
 const TIME_TAG = 'Malware Scanning scan time UTC';
@@ -86,6 +88,26 @@ async function sweepRow(row, { store, blobs, nrs }, summary) {
 async function abandon(row, { store, blobs }) {
   if (await blobs.quarantine().statObject(row.id)) return 'uploaded';
   return (await store.settle(row, rejectedFields(NO_UPLOAD))) ? 'abandoned' : 'raced';
+}
+
+/** Quarantine a file that landed after its row was rejected as no-upload. The row stays rejected. */
+async function quarantineLateUploads({ store, blobs }, now) {
+  const since = new Date(now - LATE_UPLOAD_WINDOW_MS).toISOString();
+  const summary = { checked: 0, quarantined: 0, failed: 0 };
+  for (const row of await store.listNoUploadSince(since)) {
+    summary.checked += 1;
+    try {
+      if (!(await moveToQuarantine(blobs.quarantine(), row.id))) continue;
+      summary.quarantined += 1;
+      logger.warn('intake quarantined', { documentId: row.id, result: null, reason: NO_UPLOAD, moved: true });
+    } catch (err) {
+      summary.failed += 1;
+      logger.error('[intake] could not quarantine a late upload', {
+        documentId: row.id, error: err.message, stack: err.stack
+      });
+    }
+  }
+  return summary;
 }
 
 /** The tag named `name`, matched case-insensitively, as `{ key, value }`, or null. */
@@ -208,7 +230,8 @@ async function sweep(deps, now = Date.now(), clock = Date.now) {
   for (const row of rows) await sweepRow(row, resolved, summary);
   logger.info('intake sweep', { cutoff, ...summary });
   await logMonthToDate(resolved.store, now);
-  return { results, ...summary };
+  const late = await quarantineLateUploads(resolved, now);
+  return { results, ...summary, late };
 }
 
 module.exports = { sweep, abandon };

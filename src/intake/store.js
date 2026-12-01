@@ -68,6 +68,18 @@ async function listStalePending(cutoff) {
   return items;
 }
 
+/** Rows rejected as `no-upload` that were created at or after `since` (ISO string). */
+async function listNoUploadSince(since) {
+  const { items } = await cosmos.query(documents.CONTAINER, {
+    query: 'SELECT c.id, c.projectId FROM c ' +
+      'WHERE c.scanStatus = @rejected AND c.createdAt >= @since AND c.scanRejectReason = @reason',
+    parameters: [
+      { name: '@rejected', value: 'rejected' }, { name: '@since', value: since }, { name: '@reason', value: 'no-upload' }
+    ]
+  });
+  return items;
+}
+
 /**
  * One page of pending rows, oldest first, with the fields a release or reject reads. Pass the
  * returned `continuationToken` back for the next page; it is undefined after the last one.
@@ -120,4 +132,4 @@ async function scannedBytesBetween(from, to) {
   return Number(total) || 0;
 }
 
-module.exports = { findById, settle, patchesFor, markPublishRefused, listPending, listForProject, countPendingAfter, listStalePending, scannedBytesBetween };
+module.exports = { findById, settle, patchesFor, markPublishRefused, listPending, listForProject, countPendingAfter, listStalePending, listNoUploadSince, scannedBytesBetween };
