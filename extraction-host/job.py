@@ -10,15 +10,22 @@ import logging
 import os
 import sys
 import tempfile
+import threading
+import time
 from pathlib import Path
 
 import extract_core as core
 
 log = logging.getLogger("extraction-job")
 
-# Longer than replicaTimeout (7200 s), so a running conversion never sees its message reappear.
+# Longer than replicaTimeout, so a running conversion never sees its message reappear.
 VISIBILITY_SECONDS = int(os.environ.get("EXTRACTION_VISIBILITY_SECONDS", "7800"))
+# Below replicaTimeout, so a slow document ends with one recorded error instead of a kill and poison.
+BUDGET_SECONDS = float(os.environ.get("EXTRACTION_BUDGET_SECONDS") or 6000)
+OVER_BUDGET = "extraction stopped: over the time budget"
 POISON_AT = 3
+# docling's stage threads are not daemon threads, so a normal exit would wait for them.
+exit_process = os._exit
 
 
 def convert(path, ext, pool, converter, doc_id):
@@ -54,7 +61,57 @@ def convert(path, ext, pool, converter, doc_id):
     return md, "ocr", forced, tiled
 
 
-def post_error(doc_id, reason):
+class Budget:
+    """Watchdog for one document. The main path and the watchdog each claim before posting;
+    the first claim holds until the process ends, so exactly one of them posts."""
+
+    def __init__(self, doc_id, queue, msg, started):
+        self.doc_id, self.queue, self.msg, self.started = doc_id, queue, msg, started
+        self.pages = None
+        self._claim = threading.Lock()
+        left = max(0.0, BUDGET_SECONDS - (time.monotonic() - started))
+        self.timer = threading.Timer(left, self._expire)
+        self.timer.daemon = True
+
+    def claim(self):
+        """True when the main path may post. False once the watchdog has settled the message."""
+        if self._claim.acquire(blocking=False):
+            return True
+        self.timer.join()      # the watchdog ends the process inside this wait; only a test hook returns
+        return False
+
+    def _expire(self):
+        if not self._claim.acquire(blocking=False):
+            return
+        elapsed, code = time.monotonic() - self.started, 0
+        try:
+            reason = f"{OVER_BUDGET} of {BUDGET_SECONDS:g} s"
+            if self.pages:
+                reason += f", pageCount {self.pages}"
+            r = core.post_chunks(self.doc_id, core.error_body(reason))
+            # The API answers every reported error with recordedError, which settle() calls failed.
+            outcome = "refused" if settle(self.doc_id, r, "over-budget") == "refused" else "over-budget"
+            self.queue.delete_message(self.msg)
+            log.error("[extraction] over budget %s after %.0f s", self.doc_id, elapsed)
+            log.info("settled %s: %s", self.doc_id, outcome)
+        except Exception as e:                                    # noqa: BLE001
+            # The message stays and comes back, as after a runner fault.
+            log.error("over-budget settle failed %s: %s", self.doc_id, e, exc_info=True)
+            code = 1
+        finally:
+            flush_telemetry()
+            exit_process(code)
+
+
+def flush_telemetry():
+    if os.environ.get("APPLICATIONINSIGHTS_CONNECTION_STRING"):
+        from opentelemetry._logs import get_logger_provider
+        get_logger_provider().force_flush()
+
+
+def post_error(doc_id, reason, budget):
+    if not budget.claim():
+        return "over-budget"
     log.warning("extraction error %s: %s", doc_id, reason[:300])
     return settle(doc_id, core.post_chunks(doc_id, core.error_body(reason)), "failed")
 
@@ -71,7 +128,7 @@ def settle(doc_id, r, outcome):
     return outcome
 
 
-def handle(doc_id, pool, converter):
+def handle(doc_id, pool, converter, budget):
     """Extract one document. Returns the outcome; a runner fault raises and leaves the message."""
     r = core.api_get(f"/documents/{doc_id}")
     if r.status_code == 404:
@@ -83,9 +140,10 @@ def handle(doc_id, pool, converter):
     if row.get("contentExtracted") is True or row.get("documentSource") == "UPDATE" or not rows:
         log.info("skip %s: extracted, deleted or an Update image", doc_id)
         return "skipped"
+    budget.pages = row.get("pageCount")
     doc = rows[0]
     if doc["ext"] in core.UNSUPPORTED_EXTS:
-        return post_error(doc_id, f"unsupported format: {doc['ext']}")
+        return post_error(doc_id, f"unsupported format: {doc['ext']}", budget)
 
     with tempfile.TemporaryDirectory(prefix="extract-") as td:
         try:
@@ -95,20 +153,26 @@ def handle(doc_id, pool, converter):
             log.warning("source missing %s: %s", doc_id, e)
             return "missing"
         except Exception as e:                                    # noqa: BLE001
-            return post_error(doc_id, f"download failed: {e}")
+            return post_error(doc_id, f"download failed: {e}", budget)
+        began = time.monotonic()
         try:
             md, route, forced, tiled = convert(path, doc["ext"], pool, converter, doc_id)
         except Exception as e:                                    # noqa: BLE001
             if core.is_runner_fault(e):
                 raise
-            return post_error(doc_id, f"docling failed: {e}")
-    log.info("%s %s: %d chars%s%s", route, doc_id, len(md),
+            return post_error(doc_id, f"docling failed: {e}", budget)
+    log.info("%s %s: %d chars in %.1f s%s%s", route, doc_id, len(md), time.monotonic() - began,
              ", forced OCR" if forced else "", ", tiled" if tiled else "")
+    if not budget.claim():
+        return "over-budget"
     return settle(doc_id, core.post_markdown(doc_id, md, core.provenance(route, forced, tiled)), "ok")
 
 
-def run_once(queue, poison, pool, converter):
-    """Take one message and settle it. Returns the outcome, "empty" when the queue had none."""
+def run_once(queue, poison, pool, converter, started=None):
+    """Take one message and settle it. Returns the outcome, "empty" when the queue had none.
+
+    The time budget counts from `started`, the start of the execution, default now."""
+    started = time.monotonic() if started is None else started
     msg = queue.receive_message(visibility_timeout=VISIBILITY_SECONDS)
     if msg is None:
         log.info("queue empty")
@@ -123,7 +187,14 @@ def run_once(queue, poison, pool, converter):
         log.error("[extraction] poison %s after %d dequeues", doc_id or msg.content[:200],
                   msg.dequeue_count)
         return "poison"
-    outcome = handle(doc_id, pool, converter)
+    budget = Budget(doc_id, queue, msg, started)
+    budget.timer.start()
+    try:
+        outcome = handle(doc_id, pool, converter, budget)
+    finally:
+        budget.timer.cancel()
+    if outcome == "over-budget":
+        return outcome          # the watchdog posted, deleted the message and logged the settle
     queue.delete_message(msg)
     log.info("settled %s: %s", doc_id, outcome)
     return outcome
@@ -141,12 +212,23 @@ def queues_from_env():
             QueueClient(url, poison, credential=credential))
 
 
+def cpu_max():
+    try:
+        return Path("/sys/fs/cgroup/cpu.max").read_text().strip()
+    except OSError:
+        return "unreadable"
+
+
 def main():
+    started = time.monotonic()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     if os.environ.get("APPLICATIONINSIGHTS_CONNECTION_STRING"):
         # The poison alert reads AppTraces, so job logs must reach App Insights, not only stdout.
         from azure.monitor.opentelemetry import configure_azure_monitor
         configure_azure_monitor(logger_name=log.name)
+    log.info("cpu: cpu_count %s, affinity %d, cpu.max %s, OCR_NUM_THREADS %s, budget %g s",
+             os.cpu_count(), len(os.sched_getaffinity(0)), cpu_max(),
+             os.environ.get("OCR_NUM_THREADS") or "unset", BUDGET_SECONDS)
     missing = [n for n in ("DEMI_API", "DEMI_ADMIN_KEY", "EXTRACTION_QUEUE_ACCOUNT") if not os.environ.get(n)]
     if missing:
         log.error("not set: %s", ", ".join(missing))
@@ -155,7 +237,7 @@ def main():
     queue, poison = queues_from_env()
     pool = core.new_pool(1)
     try:
-        run_once(queue, poison, pool, functools.cache(core.build_converter))
+        run_once(queue, poison, pool, functools.cache(core.build_converter), started)
     except Exception as e:                                        # noqa: BLE001
         # The message stays; it reappears after the visibility timeout and poisons at POISON_AT.
         log.error("runner fault: %s", e, exc_info=True)

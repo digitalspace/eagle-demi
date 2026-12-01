@@ -37,7 +37,8 @@ DEMI queues `{documentId, projectId, reason, enqueuedAt}` on the `extract` queue
 | Source file answers 404 | Deletes it; the next catch-up run of `src/scripts/extraction-backlog.js` at least 7 days later queues the row again | Nothing |
 | Unsupported format, failed download or failed conversion | Deletes it | `{error}`, which is permanent |
 | Converted | Deletes it | `{markdown, extraction}`, NDJSON at 4 MB or more |
-| Runner fault (broken pool, out of memory, an OCR engine that fails to import) | Leaves it to reappear after 7800 s | Nothing |
+| Runner fault (broken pool, out of memory, an OCR engine that fails to import) | Leaves it to reappear after the visibility timeout | Nothing |
+| Still running when `EXTRACTION_BUDGET_SECONDS` runs out | Deletes it, logs `[extraction] over budget` and `settled <id>: over-budget`, and exits 0 | `{error}` starting `extraction stopped: over the time budget` |
 | API answers 200 with `recordedError: true` | Deletes it and logs a warning; the outcome is `failed` | Already posted |
 | Third dequeue, or a body without `documentId` | Moves it to `extract-poison` and logs `[extraction] poison` | Nothing |
 
@@ -51,6 +52,8 @@ Settings:
 | `EXTRACTION_QUEUE` | Queue name, default `extract` |
 | `EXTRACTION_POISON_QUEUE` | Poison queue name, default `<EXTRACTION_QUEUE>-poison` |
 | `EXTRACTION_VISIBILITY_SECONDS` | Visibility timeout of a received message, default 7800; keep it above the replica timeout |
+| `EXTRACTION_BUDGET_SECONDS` | Seconds from the start of an execution before the job stops the document, default 6000; keep it below the replica timeout with room for one chunk post |
+| `OCR_NUM_THREADS` | `num_threads` of docling's PDF pipeline, default 8 when unset or empty |
 | `AZURE_CLIENT_ID` | Client id of the job's managed identity, used for the queues |
 | `APPLICATIONINSIGHTS_CONNECTION_STRING` | Sends the job's logs to App Insights, where the poison alert reads `AppTraces` |
 | `OCR_DEVICE` | `cpu` in the image, `cuda` on the host (default). It is named in the provenance engine string. |

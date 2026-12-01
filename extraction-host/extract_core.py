@@ -321,7 +321,8 @@ def build_converter(force_ocr=False):
     opts.do_ocr = True
     opts.do_table_structure = False     # we index text for search; table geometry is not worth the time
     device = AcceleratorDevice.CPU if DEVICE == "cpu" else AcceleratorDevice.CUDA
-    opts.accelerator_options = AcceleratorOptions(num_threads=8, device=device)
+    threads = int(os.environ.get("OCR_NUM_THREADS") or 8)
+    opts.accelerator_options = AcceleratorOptions(num_threads=threads, device=device)
     # Images and tiles keep docling's default image options apart from the engine, forced or not.
     image = ThreadedPdfPipelineOptions(ocr_options=RapidOcrOptions(backend="torch"))
     return DocumentConverter(format_options={
