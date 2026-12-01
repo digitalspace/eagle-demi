@@ -43,11 +43,33 @@ function addCounts(into, counts) {
 }
 
 /**
+ * Upserts the last copy of each id, as Cosmos kept the last of a repeat: an earlier copy would land first
+ * and make the guarded later one a 412. Each dropped copy is reported with its kept copy's outcome.
+ */
+async function upsertLatest(repos, projectId, docs, etags) {
+  const latest = new Map(docs.map(row => [String(row.id), row]));
+  const r = await repos.documents.bulkUpsertForProject(projectId, [...latest.values()], etags);
+  const dropped = docs.filter(row => latest.get(String(row.id)) !== row).map(row => String(row.id));
+  if (!dropped.length) return r;
+  const failed = new Set((r.failedIds || []).map(String));
+  const skipped = new Set((r.skippedIds || []).map(String));
+  const failedCopies = dropped.filter(id => failed.has(id));
+  const skippedCopies = dropped.filter(id => skipped.has(id));
+  return {
+    ...r,
+    succeeded: r.succeeded + dropped.length - failedCopies.length - skippedCopies.length,
+    failed: r.failed + failedCopies.length,
+    failedIds: [...(r.failedIds || []), ...failedCopies],
+    skippedIds: [...(r.skippedIds || []), ...skippedCopies]
+  };
+}
+
+/**
  * Upserts `batch`. A row written since the read (412, `skippedIds`) is re-read, rebuilt and sent once
  * more; a row lost again stays unwritten and comes back failed. `reStamp` and `retried` cover both passes.
  */
 async function writeBatch(batch, { projectId, rawDocs, existingRows, transformOne, repos, access }) {
-  const first = await repos.documents.bulkUpsertForProject(projectId, batch.docs, batch.etags);
+  const first = await upsertLatest(repos, projectId, batch.docs, batch.etags);
   const raced = new Set((first.skippedIds || []).map(String));
   if (!raced.size) return { ...first, failedIds: first.failedIds || [], reStamp: batch.reStamp, retried: [] };
 
@@ -58,11 +80,12 @@ async function writeBatch(batch, { projectId, rawDocs, existingRows, transformOn
     if (raced.has(String(row.id))) existingRows.set(String(row.id), row);
   }
   const retry = buildBatch(rawDocs.filter(raw => raced.has(String(raw._id))), existingRows, transformOne, repos);
-  const again = await repos.documents.bulkUpsertForProject(projectId, retry.docs, retry.etags);
+  const again = await upsertLatest(repos, projectId, retry.docs, retry.etags);
   const lost = (again.skippedIds || []).map(String);
-  if (lost.length) {
-    logger.error(`[seed] ${lost.length} documents changed again before the retry; left unwritten, counted failed`,
-      { projectId, ids: lost.slice(0, MAX_LOGGED_IDS) });
+  const lostIds = [...new Set(lost)];
+  if (lostIds.length) {
+    logger.error(`[seed] ${lostIds.length} documents changed again before the retry; left unwritten, counted failed`,
+      { projectId, ids: lostIds.slice(0, MAX_LOGGED_IDS) });
   }
   return {
     succeeded: first.succeeded + again.succeeded,

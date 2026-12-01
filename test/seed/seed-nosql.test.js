@@ -474,7 +474,7 @@ test('seed() end to end with stubbed sources', async (t) => {
   });
 
   const X = '5cf00c03a266b7e1877504aa';
-  const nativeRow ={ id: '1234', trackProjectId: 1234, sourceSystem: 'track', sources: {}, eagleId: X,
+  const nativeRow = { id: '1234', trackProjectId: 1234, sourceSystem: 'track', sources: {}, eagleId: X,
     name: 'Native One', read: ['public', 'staff'] };
   const seedWithNative = async (native, extraTrack = [], extraction = {}, { live = true, stored = {} } = {}) => {
     const { written, repos } = makeRepos();
