@@ -1865,8 +1865,8 @@ paths:
         allowlist does not include this path, so it also answers 404 on the public host. Needs the
         same roles as `works-staff`: a call with no token gets 401, and IDIR-only and other
         non-staff callers get 403 before any works are read. A Track work carries its team and the
-        staff on it, with name, role, username and email, as the nightly Track pull stored them.
-        Phone numbers, the project's staff contacts, notes and investments never appear. Every row
+        staff on it, with name, role, username and email, as the nightly Track pull stored them. A
+        sheet work carries the team and staff of the Track work it replaces. Phone numbers, the project's staff contacts, notes and investments never appear. Every row
         of a project carries the same `activityGroup`; it reads the project's EA decision only as
         far as the caller may see it, and the decision itself never appears.
       security:
@@ -1901,7 +1901,8 @@ paths:
                           description: >-
                             The same on every row of a project. `active` when one of its shown works is
                             running; else `completed` when the EA decision the caller may read ends the
-                            project (withdrawn, terminated, certificate refused or expired); else
+                            project (withdrawn, terminated, certificate refused or expired, project
+                            designated non-reviewable, not designated reviewable, regulatory transfer); else
                             `steady-state`.
                         workId:
                           type: string
@@ -2214,12 +2215,14 @@ paths:
                         team:
                           type: string
                           nullable: true
-                          description: The Track work's EAO team. Null on a sheet work and on a Track work with no stored staff.
+                          description: >-
+                            The Track work's EAO team; on a sheet work, the team of the Track work it
+                            replaces. Null when no such work has stored staff.
                         staff:
                           type: array
                           description: >-
-                            The people on the Track work, one entry per person and role. Empty on a sheet
-                            work and on a Track work with no stored staff.
+                            The people on the Track work, or on the Track work a sheet work replaces, one
+                            entry per person and role. Empty when no such work has stored staff.
                           items:
                             type: object
                             required: [name, role, username, email]

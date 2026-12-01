@@ -6,7 +6,8 @@ const { isRunningWork } = require('./works-time-limit');
 
 /** Stored `eacDecision` names, lowercased, that end a project's time with EAO. */
 const ENDED_DECISIONS = new Set([
-  'withdrawn', 'application withdrawn', 'terminated', 'assessment terminated', 'certificate refused', 'certificate expired'
+  'withdrawn', 'application withdrawn', 'terminated', 'assessment terminated', 'certificate refused', 'certificate expired',
+  'project designated non-reviewable', 'not designated reviewable', 'regulatory transfer'
 ]);
 
 /** A work that makes its project active: any type, running by the time-limit rule. */
