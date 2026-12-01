@@ -300,8 +300,9 @@ async function workplansOf(rows, today) {
     const marked = markedWorksFrom(stored, marker, row, catalog).works;
     const workById = new Map(marked.map(work => [work.workId, work]));
     const shown = marked.filter(work => work.shownAfterFlip);
+    const activityGroup = activityGroupOf(row, shown);
     const project = { projectId, projectName: row.name ?? null, eagleId: row.eagleId ?? null,
-      activityGroup: activityGroupOf(row, shown), ...projectPeopleOf(shown, work => teamOf(work, staff).staff, today) };
+      activityGroup, ...projectPeopleOf(shown, work => teamOf(work, staff).staff, today, activityGroup) };
     return shown.map(work => ({
       ...workplanOf(project, { ...work, ...outcomeWithTwins(work, workById) }, storedById.get(work.workId), today),
       ...teamOf(work, staff)

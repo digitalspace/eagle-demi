@@ -62,7 +62,7 @@ const TODAY = '2026-06-30';
 const shownAs = (name) => ({ name, username: null, email: `${name.toLowerCase().replace(' ', '.')}@example.invalid` });
 const person = (name, role) => ({ ...shownAs(name), role });
 const work = (workId, fields, staff = []) => ({ workId, source: 'track', workState: null, isActive: true, ...fields, staff });
-const peopleOf = (works) => projectPeopleOf(works, w => w.staff, TODAY);
+const peopleOf = (works, group = 'active') => projectPeopleOf(works, w => w.staff, TODAY, group);
 const lead = (name) => person(name, 'Work Lead');
 const epd = (name) => person(name, 'Responsible EPD');
 
@@ -84,6 +84,18 @@ test('the project Lead comes from the latest-started ongoing work, then an upcom
   assert.deepStrictEqual([leadOf([finished, later, upcoming, paused, running]), leadOf([finished, upcoming, paused]),
     leadOf([finished, later, upcoming]), leadOf([finished])], [shownAs('Person Running'), shownAs('Person Paused'),
     shownAs('Person Next'), shownAs('Person Done')]);
+});
+
+test('a paused work gives no Lead to a project that is not active, in any tier, but still gives the EPD', () => {
+  const paused = (workId, fields) => work(workId, { workState: 'inactive', source: 'sheet', ...fields }, [lead('Person Paused'), epd('Person Epd')]);
+  const ongoing = work('w-track', { startDate: '2023-01-01', workState: 'IN_PROGRESS', isActive: false }, [lead('Person Paused'), epd('Person Epd')]);
+  const upcoming = paused('w-next', { startDate: '2026-08-01' });
+  const finished = paused('w-done', { startDate: '2025-01-01', decisionDate: '2026-04-01' });
+  const noLead = { projectEpd: shownAs('Person Epd'), projectLead: null };
+  assert.deepStrictEqual([peopleOf([ongoing], 'steady-state'), peopleOf([upcoming], 'steady-state'),
+    peopleOf([finished], 'steady-state'), peopleOf([ongoing], 'completed')], [noLead, noLead, noLead, noLead]);
+  const decided = work('w-decided', { startDate: '2024-01-01', decisionDate: '2026-05-01' }, [lead('Person Decided')]);
+  assert.deepStrictEqual(peopleOf([ongoing, decided], 'steady-state').projectLead, shownAs('Person Decided'));
 });
 
 test('a work decided 91 days ago, or with no valid decision date, gives no Lead but still gives the EPD; 90 days ago gives the Lead', () => {

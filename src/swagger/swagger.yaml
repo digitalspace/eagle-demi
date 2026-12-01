@@ -2275,7 +2275,8 @@ paths:
                             first shown work that has one, taking ongoing works first (running or paused,
                             latest start first), then upcoming works (start date after today, nearest
                             first), then works decided in the last 90 days up to today (latest decision
-                            first); ties by work id. Null when no such work has one, as for most
+                            first); ties by work id. A paused work counts in none of these unless the
+                            project is `active`. Null when no such work has one, as for most
                             `steady-state` projects.
                           required: [name, username, email]
                           properties:

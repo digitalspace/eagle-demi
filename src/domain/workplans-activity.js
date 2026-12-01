@@ -62,10 +62,10 @@ const startOf = (work) => dayOf(work.startDate);
 const decidedOf = (work) => dayOf(work.decisionDate);
 
 /**
- * EPD of the latest-started work naming one; Lead of the first naming one among ongoing works (latest start first),
- * then upcoming (nearest start first), then just finished (latest decision first). `staffOf(work)` gives its staff.
+ * EPD of the latest-started work naming one; Lead of the first naming one among ongoing (latest start first), upcoming
+ * (nearest first), then just finished works (latest decision first); paused ones only if `activityGroup` is 'active'.
  */
-function projectPeopleOf(works, staffOf, today) {
+function projectPeopleOf(works, staffOf, today, activityGroup) {
   const list = works || [];
   const firstWith = (role, ordered) => {
     for (const work of ordered) {
@@ -75,9 +75,10 @@ function projectPeopleOf(works, staffOf, today) {
     return null;
   };
   const latestStart = [...list].sort(byDay(startOf, -1));
-  const ongoing = latestStart.filter(work => isRunningWork(work) || isPaused(work));
-  const upcoming = list.filter(work => startOf(work) > today).sort(byDay(startOf, 1));
-  const finished = list.filter((work) => {
+  const leadable = activityGroup === 'active' ? latestStart : latestStart.filter(work => !isPaused(work));
+  const ongoing = leadable.filter(work => isRunningWork(work) || isPaused(work));
+  const upcoming = leadable.filter(work => startOf(work) > today).sort(byDay(startOf, 1));
+  const finished = leadable.filter((work) => {
     const decided = decidedOf(work);
     if (!decided) return false;
     const age = daysBetween(decided, today);

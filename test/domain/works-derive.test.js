@@ -370,6 +370,16 @@ test('workplansOf puts the same projectEpd and projectLead on every row, from th
     [['track-8', shownEpd, lead], [sheetId(1), shownEpd, lead]]);
 });
 
+test('workplansOf takes the projectLead from a paused Track work only while the project is active', async (t) => {
+  const paused = trackWork(1, { workState: 'IN_PROGRESS', isActive: false, startDate: '2024-01-01' });
+  storeAcross(t, [paused], [staffDoc('p1', { 'track-1': { team: 'Team One', staff: [STAFF_ONE] } })]);
+
+  const leadOf = async (row) => (await workplansOf([row], '2026-11-27')).map(r => [r.activityGroup, r.projectLead?.name ?? null]);
+
+  assert.deepStrictEqual([await leadOf({ id: 'p1' }), await leadOf({ id: 'p1', eacDecision: { name: 'Certificate Issued' } })],
+    [[['active', 'Staff One']], [['steady-state', null]]]);
+});
+
 test('workplansOf gives every row of a project the same activityGroup', async (t) => {
   const running = trackWork(1, { workState: 'IN_PROGRESS', isActive: true });
   const ended = sheetWork(1, { workTypeCode: 'assessment', decisionDate: '1999-01-01' });
