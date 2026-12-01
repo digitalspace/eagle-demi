@@ -392,7 +392,7 @@ test('workplansOf gives every row of a project the same activityGroup', async (t
 
   const groups = Map.groupBy(rows, row => row.projectId);
   assert.deepStrictEqual([...groups].map(([projectId, works]) => [projectId, works.length, [...new Set(works.map(w => w.activityGroup))]]),
-    [['p-active', 2, ['active']], ['p-done', 2, ['completed']], ['p-steady', 2, ['steady-state']]]);
+    [['p-active', 2, ['active']], ['p-done', 2, ['did-not-proceed']], ['p-steady', 2, ['steady-state']]]);
 });
 
 test('workplansOf groups a project by its shown works only, so a running Track work the override hides does not make it active', async (t) => {
@@ -402,5 +402,5 @@ test('workplansOf groups a project by its shown works only, so a running Track w
 
   const rows = await workplansOf([{ id: 'p1', eacDecision: { name: 'Certificate Refused' } }], '2026-11-27');
 
-  assert.deepStrictEqual(rows.map(row => [row.workId, row.activityGroup]), [[sheetId(1), 'completed']]);
+  assert.deepStrictEqual(rows.map(row => [row.workId, row.activityGroup]), [[sheetId(1), 'did-not-proceed']]);
 });

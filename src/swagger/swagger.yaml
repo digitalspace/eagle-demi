@@ -1869,7 +1869,8 @@ paths:
         sheet work carries the team and staff of the Track work it replaces. Phone numbers, the project's staff contacts, notes and investments never appear. Every row
         of a project carries the same `activityGroup`, `projectEpd` and `projectLead`. The group
         reads the project's EA decision only as far as the caller may see it, and the decision
-        itself never appears. A project paused before its decision is `active`, as long as the
+        itself never appears. A project its decision ended is `did-not-proceed` or
+        `no-longer-regulated`. A project paused before its decision is `active`, as long as the
         caller may see that it has no decision yet.
       security:
         - ApiKeyAuth: []
@@ -1899,13 +1900,14 @@ paths:
                           description: The project's Eagle id, the `project._id` eagle-api accepts; null when it has none.
                         activityGroup:
                           type: string
-                          enum: [active, steady-state, completed]
+                          enum: [active, steady-state, did-not-proceed, no-longer-regulated]
                           description: >-
                             The same on every row of a project. `active` when one of its shown works is
-                            running; else `completed` when the EA decision the caller may read ends the
-                            project (withdrawn, application withdrawn, terminated, assessment terminated,
-                            certificate refused or expired, project designated non-reviewable, not designated
-                            reviewable, regulatory transfer); else `active` when the project has no decision
+                            running; else, by the EA decision the caller may read, `did-not-proceed` for a
+                            project that did not go ahead (withdrawn, application withdrawn, terminated,
+                            assessment terminated, certificate refused or expired) or `no-longer-regulated`
+                            for one the EAO does not regulate (regulatory transfer, project designated
+                            non-reviewable, not designated reviewable); else `active` when the project has no decision
                             yet (none, or `In Progress`) and one of its shown works is paused (a Track work
                             Track marks inactive while its state is still in progress or suspended, or a work
                             in state `inactive`); else `steady-state`. A stored decision the caller may not
