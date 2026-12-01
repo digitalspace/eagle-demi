@@ -164,4 +164,7 @@ test('listForProject reads one partition for the given statuses since the given 
     /WHERE c\.projectId = @projectId AND ARRAY_CONTAINS\(@statuses, c\.scanStatus\) AND c\.createdAt >= @since/);
   assert.match(spec.query, /ORDER BY c\.createdAt DESC$/);
   assert.match(spec.query, /c\.publishOnRelease,/);
+  for (const field of ['documentSource', 'datePosted', 'type', 'milestone', 'legislation', 'documentAuthor']) {
+    assert.match(spec.query, new RegExp(`c\\.${field}[, ]`));
+  }
 });

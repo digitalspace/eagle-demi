@@ -3792,6 +3792,12 @@ paths:
                       description: The upload asked to be published once its scan clears.
                     createdAt: { type: string, format: date-time }
                     scannedAt: { type: string, format: date-time, nullable: true }
+                    documentSource: { type: string, nullable: true, example: PROJECT }
+                    datePosted: { type: string, format: date-time, nullable: true }
+                    type: { type: string, nullable: true, description: The document type label. }
+                    milestone: { type: string, nullable: true, description: The milestone label. }
+                    legislation: { type: integer, nullable: true, example: 2002 }
+                    documentAuthor: { type: string, nullable: true }
         '400':
           description: '`projectId` is missing, or an unknown query parameter was sent.'
         '401':
