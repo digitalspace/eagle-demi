@@ -140,8 +140,8 @@ async function deleteRows(run, counters, rows) {
 }
 
 /**
- * Marked extracted, no error, no Cosmos chunk. A textless ingest leaves that by design, with chunk
- * count 0 and no index rows; any other such document is a defect to re-extract.
+ * Marked extracted, no error, no Cosmos chunk. A sysadmin `?force=true` textless ingest leaves that,
+ * with chunk count 0 and no index rows; any other such document is a defect to re-extract.
  */
 function judgeExtraction(counters, doc, projectId, indexRows) {
   if (doc.contentExtracted !== true || doc.contentExtractionError || doc.isDeleted === true ||

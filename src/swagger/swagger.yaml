@@ -4644,7 +4644,9 @@ paths:
           required: false
           description: >-
             `true` lets a sysadmin's ingest through the repeated-failure guard (see 409). Use it
-            once the cause of the earlier failures is fixed. Ignored for any other role.
+            once the cause of the earlier failures is fixed. It also lets markdown that yields no
+            chunks replace the stored ones, for a document that truly has no text (see 200).
+            Ignored for any other role.
           schema:
             type: string
             enum: ['true']
@@ -4679,8 +4681,11 @@ paths:
         '200':
           description: >-
             `{id, chunks}`, where `chunks` is how many were written, plus `extraction` when
-            provenance was sent and `streamed: true` on the NDJSON path. `recordedError: true`
-            instead when an `error` was reported.
+            provenance was sent and `streamed: true` on the NDJSON path. `{id, chunks: 0,
+            recordedError: true}` instead when an `error` was reported, or when the markdown
+            yields no chunks without a sysadmin `?force=true`. In that case no chunk is written or
+            deleted, and the stored error starts with `chunk ingest refused: extraction produced
+            no chunks`. Neither case counts toward the 409 guard.
         '400':
           description: >-
             Neither `markdown` nor `error`, or a malformed NDJSON stream — the offending line is

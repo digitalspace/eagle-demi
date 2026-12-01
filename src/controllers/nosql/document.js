@@ -48,7 +48,8 @@ const {
 const {
   sanitizeExtraction, CAP_REJECTED, REPEATED_REJECTED, capExceededMessage, recentIngestFailures,
   tryRecordIngestFailure, recordIngested, removeOverCapChunks, parentStampedAt, ingestStreamed,
-  auditIngestFailure, recordOverCap, recordWriteIncomplete, recordIndexDeleteIncomplete, recordBadRequest
+  auditIngestFailure, recordOverCap, recordWriteIncomplete, recordIndexDeleteIncomplete, recordBadRequest,
+  chunkReadOf, recordReportedError, recordEmptyResult
 } = require('../../domain/document-ingest');
 
 // Presigned links carry no auth of their own — anyone holding the URL can fetch the object
@@ -1285,14 +1286,24 @@ async function drainRequest(stream) {
   }
 }
 
+/** The 200 for an outcome recorded on the row with no chunk written; the host settles it. */
+function answerRecordedError(res, doc) {
+  return res.json({ id: doc.id, chunks: 0, recordedError: true });
+}
+
+async function refuseEmptyResult(req, res, ingest, doc, provenance) {
+  await recordEmptyResult(req, ingest, doc, provenance);
+  return answerRecordedError(res, doc);
+}
+
 /**
  * NDJSON ingest, POST /documents/:id/chunks: line 1 `{"extraction": {...}}`, then one JSON-encoded
  * markdown block per line. Holds one batch, not the document; a failed batch leaves it on the work list.
  */
-async function ingestChunksStreaming(req, res, doc, ingest) {
+async function ingestChunksStreaming(req, res, doc, ingest, force) {
   const readline = require('readline');
 
-  const read = Array.isArray(doc.read) && doc.read.length > 0 ? doc.read : readForLevel(2);
+  const read = chunkReadOf(doc);
   // Created only once the page-marker question is settled — see `held` and `feed`.
   let acc = null;
   // Blocks held until the first page marker or end of stream; no size cap, since a missed marker
@@ -1483,6 +1494,7 @@ async function ingestChunksStreaming(req, res, doc, ingest) {
   if (tailErr) return failWrite(tailErr);
   const err = await flush();
   if (err) return failWrite(err);
+  if (keepIds.length === 0 && !force) return refuseEmptyResult(req, res, ingest, doc, provenance);
 
   // A re-extraction with fewer chunks leaves orphans that AI Search never sees deleted. A chunk the
   // index keeps stays in Cosmos and fails the request, so the retry finds it.
@@ -1518,8 +1530,7 @@ async function ingestChunksStreaming(req, res, doc, ingest) {
     detail: { chunks: keepIds.length, streamed: true }
   });
 
-  return res.json({ id: doc.id, chunks: keepIds.length, extraction: provenance || null,
-    streamed: true });
+  return res.json({ id: doc.id, chunks: keepIds.length, extraction: provenance || null, streamed: true });
 }
 
 /**
@@ -1561,42 +1572,21 @@ exports.ingestChunks = async (req, res) => {
     }
 
     if (streaming) {
-      return await ingestChunksStreaming(req, res, doc, ingest);
+      return await ingestChunksStreaming(req, res, doc, ingest, force);
     }
 
     const provenance = sanitizeExtraction(extraction);
 
-    // A failed extraction is recorded, with its provenance, so --retry-failed can find it and see
-    // which path failed.
     if (error) {
-      await documents.patchExtraction(doc.id, doc.projectId, {
-        contentExtracted: true,
-        contentExtractedAt: new Date().toISOString(),
-        contentPageCount: 0,
-        contentExtractionError: String(error).slice(0, 500),
-        extractionMethod: 'docling',
-        ...(provenance ? { extraction: provenance } : {})
-      });
-      ingest.recorded = true;
-      // Audited: it answers 200 and leaves the document extracted with no text. `outcome` is the
-      // reported extraction's, not the request's.
-      auditEvent(req, {
-        action: 'document.ingest',
-        outcome: 'failure',
-        targetType: 'document',
-        targetId: doc.id,
-        projectId: doc.projectId,
-        detail: { chunks: 0, recordedError: true, streamed: false }
-      });
-
-      return res.json({ id: doc.id, chunks: 0, recordedError: true });
+      await recordReportedError(req, ingest, doc, error, provenance);
+      return answerRecordedError(res, doc);
     }
 
     if (typeof markdown !== 'string') {
       return rejectBadRequest(req, res, doc, 'markdown (string) or error (string) is required');
     }
 
-    const read = Array.isArray(doc.read) && doc.read.length > 0 ? doc.read : readForLevel(2);
+    const read = chunkReadOf(doc);
     const startedAt = new Date().toISOString();
     const parentFields = chunks.parentStampFieldsOf(doc, parentStampedAt(doc, startedAt));
 
@@ -1617,6 +1607,9 @@ exports.ingestChunks = async (req, res) => {
       read,
       extractedAt: new Date().toISOString()
     }));
+
+    // A broken OCR engine yields placeholders only; replacing with [] would delete good text.
+    if (items.length === 0 && !force) return refuseEmptyResult(req, res, ingest, doc, provenance);
 
     if (items.length > config.maxChunksPerDocument) {
       return rejectOverCap(req, res, doc, { chunks: items.length, streamed: false });
