@@ -6,7 +6,7 @@ const works = require('../repositories/works');
 const { logger } = require('../utils/logger');
 const { publicWorksOf } = require('../seed/track-mappers');
 const { timeLimitsOf } = require('./works-time-limit');
-const { activityGroupOf } = require('./workplans-activity');
+const { activityGroupOf, projectPeopleOf } = require('./workplans-activity');
 const { TRACK_STAFF_ID } = require('./track-work-staff');
 const {
   OVERRIDE_MARKER_ID, hiddenByOverride, listOf, overrideShown, sourceOf, validateMarker
@@ -289,8 +289,8 @@ function outcomeWithTwins(work, workById) {
 }
 
 /**
- * Every shown work of `rows` in the slim Workplans shape, by `projectId`, with its project's `activityGroup` from shown
- * works and `row.eacDecision` (redacted by the caller). Staff only; reads no WORKS_READ_SOURCES.
+ * Every shown work of `rows` in the slim Workplans shape, by `projectId`, with its project's `activityGroup` (from shown
+ * works and the caller-redacted `row.eacDecision`), `projectEpd` and `projectLead`. Staff only; reads no WORKS_READ_SOURCES.
  */
 async function workplansOf(rows, today) {
   if (!rows.length) return [];
@@ -301,7 +301,7 @@ async function workplansOf(rows, today) {
     const workById = new Map(marked.map(work => [work.workId, work]));
     const shown = marked.filter(work => work.shownAfterFlip);
     const project = { projectId, projectName: row.name ?? null, eagleId: row.eagleId ?? null,
-      activityGroup: activityGroupOf(row, shown) };
+      activityGroup: activityGroupOf(row, shown), ...projectPeopleOf(shown, work => teamOf(work, staff).staff, today) };
     return shown.map(work => ({
       ...workplanOf(project, { ...work, ...outcomeWithTwins(work, workById) }, storedById.get(work.workId), today),
       ...teamOf(work, staff)

@@ -357,6 +357,19 @@ test('workplansOf gives a sheet work the team and staff of the Track work it rep
   assert.deepStrictEqual(rows.map(row => [row.workId, row.team, row.staff]), [[sheetId(1), 'Team One', [STAFF_ONE]]]);
 });
 
+test('workplansOf puts the same projectEpd and projectLead on every row, from the Track staff a sheet work replaces', async (t) => {
+  const epd = { ...STAFF_ONE, name: 'Staff Two', role: 'Responsible EPD', email: 'staff.two@example.invalid' };
+  storeAcross(t, [trackWork(7, { decisionDate: '2024-06-01' }), sheetWork(1, { decisionDate: '2024-06-01' }),
+    trackWork(8, { decisionDate: '2024-06-01' })], [markerDoc(listed), staffDoc('p1', { 'track-7': { team: 'Team One', staff: [STAFF_ONE, epd] } })]);
+
+  const rows = await workplansOf([{ id: 'p1' }], '2024-08-01');
+
+  const { role: _lead, ...lead } = STAFF_ONE;
+  const { role: _epd, ...shownEpd } = epd;
+  assert.deepStrictEqual(rows.map(row => [row.workId, row.projectEpd, row.projectLead]),
+    [['track-8', shownEpd, lead], [sheetId(1), shownEpd, lead]]);
+});
+
 test('workplansOf gives every row of a project the same activityGroup', async (t) => {
   const running = trackWork(1, { workState: 'IN_PROGRESS', isActive: true });
   const ended = sheetWork(1, { workTypeCode: 'assessment', decisionDate: '1999-01-01' });

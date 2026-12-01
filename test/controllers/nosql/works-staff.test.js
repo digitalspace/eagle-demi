@@ -325,7 +325,7 @@ test('workplans gives every shown work with its project\'s Eagle id, Track rows 
     [['412', EAGLE_ID, TRACK_WORK.id, 'track'], ['412', EAGLE_ID, SHEET_WORK.id, 'sheet']]);
   const [track, sheet] = res.body.works;
   assert.deepStrictEqual([track.shownAfterFlip, track.untilTrack, track.replaces], [true, false, []]);
-  assert.deepStrictEqual(Object.keys(track), ['projectId', 'projectName', 'eagleId', 'activityGroup', 'workId', 'source', 'title',
+  assert.deepStrictEqual(Object.keys(track), ['projectId', 'projectName', 'eagleId', 'activityGroup', 'projectEpd', 'projectLead', 'workId', 'source', 'title',
     'workTypeCode', 'workType', 'actYear', 'workState', 'isActive', 'startDate', 'decisionDate', 'anticipatedDecisionDate', 'outcome',
     'outcomeFrom', 'transitionOut', 'undated', 'shownAfterFlip', 'untilTrack', 'replaces', 'decisionEventDate', 'certificateKind',
     'complexityCode', 'transitionIn', 'phases', 'milestones', 'team', 'staff']);
@@ -402,17 +402,19 @@ test('workplans groups a project by the EA decision the caller may read, and nev
   const refused = { ...PROJECT_ROW, eacDecision: { name: 'Certificate Refused' } };
   const dialed = { ...refused, vis: { eacDecision: 1 } };
   const running = { ...TRACK_WORK, workState: 'IN_PROGRESS', isActive: true };
+  const issuedDialed = { ...PROJECT_ROW, eacDecision: { name: 'Certificate Issued' }, vis: { eacDecision: 1 } };
+  const paused = { ...TRACK_WORK, workState: 'IN_PROGRESS', isActive: false };
   const results = [];
   for (const [user, row, track] of [[STAFF, refused, TRACK_WORK], [STAFF, dialed, TRACK_WORK], [STAFF, dialed, running],
-    [SYSADMIN, dialed, TRACK_WORK]]) {
+    [SYSADMIN, dialed, TRACK_WORK], [STAFF, issuedDialed, paused], [STAFF, PROJECT_ROW, paused]]) {
     const { res } = await callSummary(t, user, { handler: getWorkplans, marker: NO_HIDING_MARKER, track, row });
     const text = JSON.stringify(res.body);
     results.push([res.body.works.length, [...new Set(res.body.works.map(work => work.activityGroup))],
-      text.includes('eacDecision') || text.includes('Certificate Refused')]);
+      ['eacDecision', 'decisionHidden', 'Certificate Refused', 'Certificate Issued'].some(word => text.includes(word))]);
     t.mock.restoreAll();
   }
   assert.deepStrictEqual(results, [[2, ['completed'], false], [2, ['steady-state'], false], [2, ['active'], false],
-    [2, ['completed'], false]]);
+    [2, ['completed'], false], [2, ['steady-state'], false], [2, ['active'], false]]);
 });
 
 test('workplans keeps the works and name of a project whose id and name are dialed below the caller', async (t) => {

@@ -44,4 +44,4 @@ function trackWorkStaff(work, staffRoles = []) {
   return { team: (work.eao_team && work.eao_team.name) || null, staff };
 }
 
-module.exports = { TRACK_STAFF_ID, TRACK_STAFF_KIND, isDevOrTest, emailKey, usernameFor, trackWorkStaff };
+module.exports = { RESPONSIBLE_EPD, TRACK_STAFF_ID, TRACK_STAFF_KIND, WORK_LEAD, isDevOrTest, emailKey, usernameFor, trackWorkStaff };
