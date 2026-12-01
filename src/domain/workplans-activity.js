@@ -1,7 +1,9 @@
 'use strict';
 
-// Pure: the caller redacts the project row first, so a decision dialed away from the caller reads as missing.
+// Pure: the caller redacts the project row first, so a decision dialed away from the caller reads as missing;
+// the caller then sets `decisionHidden`, so such a row is not taken for one with no decision.
 
+const { dayOf, daysBetween } = require('./work-model');
 const { isRunningWork } = require('./works-time-limit');
 
 /** Stored `eacDecision` names, lowercased, that end a project's time with EAO. */
@@ -10,21 +12,81 @@ const ENDED_DECISIONS = new Set([
   'project designated non-reviewable', 'not designated reviewable', 'regulatory transfer'
 ]);
 
+/** Decision names, lowercased, of a project still under assessment; '' stands for none. */
+const PRE_DECISION = new Set(['', 'in progress']);
+
+/** A work whose decision date lies this many days or fewer before today counts as just finished. */
+const JUST_FINISHED_DAYS = 90;
+
+const WORK_LEAD = 'Work Lead';
+const RESPONSIBLE_EPD = 'Responsible EPD';
+
 /** A work that makes its project active: any type, running by the time-limit rule. */
 const countsAsActive = (work) => isRunningWork(work);
 
-/** True when the project's EA decision ends it; a string decision is read as the name. */
-function isNoLongerWithEao(project) {
+// Without `source` and `isActive`, the time-limit rule checks the state alone.
+const hasRunningState = (work) => isRunningWork({ workState: work.workState });
+
+/** A work on hold: a Track work marked inactive in a running state, or a sheet work in state `inactive`. */
+const isPaused = (work) =>
+  work.workState === 'inactive' || (work.source === 'track' && work.isActive === false && hasRunningState(work));
+
+/** The project's decision name, trimmed and lowercased; '' when it has none. A string decision is read as the name. */
+function decisionNameOf(project) {
   const decision = project?.eacDecision;
   const name = typeof decision === 'string' ? decision : decision?.name;
-  return typeof name === 'string' && ENDED_DECISIONS.has(name.trim().toLowerCase());
+  return typeof name === 'string' ? name.trim().toLowerCase() : '';
 }
 
-/** `active` when a work runs, else `completed` when the decision ended the project, else `steady-state`. */
+/** True when the project's EA decision ends it. */
+const isNoLongerWithEao = (project) => ENDED_DECISIONS.has(decisionNameOf(project));
+
+/**
+ * `active` when a work runs, else `completed` when the decision ended the project, else `active` when a work is
+ * paused before any decision, else `steady-state`.
+ */
 function activityGroupOf(project, works) {
-  if ((works || []).some(countsAsActive)) return 'active';
+  const list = works || [];
+  if (list.some(countsAsActive)) return 'active';
   if (isNoLongerWithEao(project)) return 'completed';
+  if (!project?.decisionHidden && PRE_DECISION.has(decisionNameOf(project)) && list.some(isPaused)) return 'active';
   return 'steady-state';
 }
 
-module.exports = { ENDED_DECISIONS, activityGroupOf, countsAsActive, isNoLongerWithEao };
+/** Orders by the day `dayKey` gives, ascending (`direction` 1) or descending (-1), no day last, ties by `workId`. */
+const byDay = (dayKey, direction) => (a, b) => {
+  const [x, y] = [dayKey(a), dayKey(b)];
+  if (x === y) return String(a.workId).localeCompare(String(b.workId));
+  if (!x || !y) return x ? -1 : 1;
+  return x < y ? -direction : direction;
+};
+const startOf = (work) => dayOf(work.startDate);
+const decidedOf = (work) => dayOf(work.decisionDate);
+
+/**
+ * EPD of the latest-started work naming one; Lead of the first naming one among ongoing works (latest start first),
+ * then upcoming (nearest start first), then just finished (latest decision first). `staffOf(work)` gives its staff.
+ */
+function projectPeopleOf(works, staffOf, today) {
+  const list = works || [];
+  const firstWith = (role, ordered) => {
+    for (const work of ordered) {
+      const entry = staffOf(work).find(person => person?.role === role);
+      if (entry) return { name: entry.name ?? null, username: entry.username ?? null, email: entry.email ?? null };
+    }
+    return null;
+  };
+  const latestStart = [...list].sort(byDay(startOf, -1));
+  const ongoing = latestStart.filter(work => isRunningWork(work) || isPaused(work));
+  const upcoming = list.filter(work => startOf(work) > today).sort(byDay(startOf, 1));
+  const finished = list.filter((work) => {
+    const age = decidedOf(work) && daysBetween(decidedOf(work), today);
+    return age >= 0 && age <= JUST_FINISHED_DAYS;
+  }).sort(byDay(decidedOf, -1));
+  return {
+    projectEpd: firstWith(RESPONSIBLE_EPD, latestStart),
+    projectLead: firstWith(WORK_LEAD, [...ongoing, ...upcoming, ...finished])
+  };
+}
+
+module.exports = { ENDED_DECISIONS, activityGroupOf, countsAsActive, isNoLongerWithEao, projectPeopleOf };

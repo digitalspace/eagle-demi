@@ -120,7 +120,10 @@ exports.getWorkplans = async (req, res) => {
       rows.push(...await projects.listByIds(access, ids.slice(i, i + ID_BATCH), { withEacDecision: true }));
     }
     // Redacted for the decision only: a dial on the row's id or name must not drop its works.
-    const decided = rows.map(row => ({ ...row, eacDecision: redactForAccess('projects', row, access).eacDecision }));
+    const decided = rows.map((row) => {
+      const eacDecision = redactForAccess('projects', row, access).eacDecision;
+      return { ...row, eacDecision, decisionHidden: row.eacDecision != null && eacDecision == null };
+    });
     return res.json({ works: await workplansOf(decided, pacificDay(new Date().toISOString())) });
   } catch (err) {
     return serverError(res, err, 'workplans read failed');
