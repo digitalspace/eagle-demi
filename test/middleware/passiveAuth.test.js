@@ -317,6 +317,23 @@ test('Passive Auth Middleware Tests', async (t) => {
     assert.strictEqual(req.user, undefined);
   });
 
+  // Spends the shared 30-a-minute JWKS fetch limit, so it runs after every other JWKS test here.
+  await t.test('strict: a flood of unknown kids past the fetch limit never answers 503', async (t) => {
+    config.keycloakEnabled = true;
+    jwksAnswers(t, jwksWithoutKid);
+    t.mock.method(logger, 'warn', () => {});
+    t.mock.method(logger, 'error', () => {});
+
+    // One after another: the limiter refuses at once only when the minute's count is spent, while
+    // concurrent calls queue on its bucket and never trip it.
+    const statuses = new Set();
+    for (let i = 0; i < 35; i++) {
+      statuses.add((await settle(passiveAuthMiddleware.strict, tokenWithKid(`flood-kid-${i}`))).res.statusCode);
+    }
+
+    assert.deepStrictEqual([...statuses], [401]);
+  });
+
   await t.test('strict: no credential still continues as anonymous', () => {
     const req = { header: () => null };
     let nextCalled = false;

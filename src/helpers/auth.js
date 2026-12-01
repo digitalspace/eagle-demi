@@ -4,7 +4,7 @@ const crypto = require('crypto');
 const { logger } = require('../utils/logger');
 const jwt = require('jsonwebtoken');
 const jwksClient = require('jwks-rsa');
-const { SigningKeyNotFoundError } = jwksClient;
+const { JwksRateLimitError, SigningKeyNotFoundError } = jwksClient;
 const config = require('../config');
 const apiKeys = require('../repositories/api-keys');
 const { parseKey, verify, isLive, isStorableId } = require('./api-key');
@@ -151,8 +151,9 @@ const clientInstance = jwksClient({
 function getKey(header, callback) {
   clientInstance.getSigningKey(header.kid, (err, key) => {
     if (err) {
-      // An unknown kid is a bad token; anything else (fetch, network, empty key set) is an outage.
-      err.keySetUnavailable = !(err instanceof SigningKeyNotFoundError);
+      // An unknown kid, or the fetch limit a flood of them trips, is a bad token; anything else
+      // (fetch, network, empty key set) is an outage.
+      err.keySetUnavailable = !(err instanceof SigningKeyNotFoundError || err instanceof JwksRateLimitError);
       callback(err);
     } else {
       callback(null, key.publicKey || key.rsaPublicKey);
