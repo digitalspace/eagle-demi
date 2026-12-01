@@ -390,12 +390,12 @@ test('--errors-only requeues a refused empty result without deleting its chunks'
 });
 
 test('a dry run counts a refused empty result as kept, not as chunks to remove', async () => {
-  const summary = await purge([], {
-    documents: fakeDocuments(REFUSED), chunks: fakeChunks(REFUSED_CHUNKS), index: fakeIndex()
-  });
+  const docs = fakeDocuments(REFUSED);
+  const summary = await purge([], { documents: docs, chunks: fakeChunks(REFUSED_CHUNKS), index: fakeIndex() });
 
   assert.strictEqual(summary.kept, 1);
   assert.strictEqual(summary.chunksRemoved, 2);
+  assert.deepStrictEqual(docs.state.patched, [], 'a dry run requeued a row');
 });
 
 test('a plain live purge also keeps a refused empty result\'s chunks', async () => {
