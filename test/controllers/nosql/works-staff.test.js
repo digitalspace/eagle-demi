@@ -413,8 +413,8 @@ test('workplans groups a project by the EA decision the caller may read, and nev
       ['eacDecision', 'decisionHidden', 'Certificate Refused', 'Certificate Issued'].some(word => text.includes(word))]);
     t.mock.restoreAll();
   }
-  assert.deepStrictEqual(results, [[2, ['completed'], false], [2, ['steady-state'], false], [2, ['active'], false],
-    [2, ['completed'], false], [2, ['steady-state'], false], [2, ['active'], false]]);
+  assert.deepStrictEqual(results, [[2, ['did-not-proceed'], false], [2, ['steady-state'], false], [2, ['active'], false],
+    [2, ['did-not-proceed'], false], [2, ['steady-state'], false], [2, ['active'], false]]);
 });
 
 test('workplans keeps the works and name of a project whose id and name are dialed below the caller', async (t) => {

@@ -18,14 +18,16 @@ test('a suspended work counts as active', () => {
   assert.strictEqual(activityGroupOf(decided('Withdrawn'), [trackWork('SUSPENDED')]), 'active');
 });
 
-test('each ending decision is completed in any case and with surrounding spaces', () => {
-  const names = ['  WITHDRAWN', 'Application Withdrawn ', 'terminated', ' Assessment TERMINATED ', 'certificate refused',
-    'Certificate Expired', ' project designated NON-REVIEWABLE', 'Not Designated Reviewable  ', 'REGULATORY transfer'];
-  assert.deepStrictEqual(names.map(name => activityGroupOf(decided(name), [])), Array(9).fill('completed'));
+test('each ending decision gives its end group in any case and with surrounding spaces', () => {
+  const groupsOf = (names) => names.map(name => activityGroupOf(decided(name), []));
+  assert.deepStrictEqual(groupsOf(['  WITHDRAWN', 'Application Withdrawn ', 'terminated', ' Assessment TERMINATED ',
+    'certificate refused', 'Certificate Expired']), Array(6).fill('did-not-proceed'));
+  assert.deepStrictEqual(groupsOf([' project designated NON-REVIEWABLE', 'Not Designated Reviewable  ', 'REGULATORY transfer']),
+    Array(3).fill('no-longer-regulated'));
 });
 
 test('a decision stored as a bare string is read as its name', () => {
-  assert.strictEqual(activityGroupOf({ eacDecision: ' Terminated ' }, []), 'completed');
+  assert.strictEqual(activityGroupOf({ eacDecision: ' Terminated ' }, []), 'did-not-proceed');
 });
 
 test('a project with no running work and no ending decision is steady-state', () => {
@@ -50,8 +52,8 @@ test('a paused work before any decision is active', () => {
   assert.strictEqual(activityGroupOf({ eacDecision: null }, [sheetWork('completed'), sheetWork('inactive')]), 'active');
 });
 
-test('a paused work leaves an ended project completed', () => {
-  assert.strictEqual(activityGroupOf(decided('Withdrawn'), [trackWork('IN_PROGRESS', false), sheetWork('inactive')]), 'completed');
+test('a paused work leaves an ended project in its end group', () => {
+  assert.strictEqual(activityGroupOf(decided('Withdrawn'), [trackWork('IN_PROGRESS', false), sheetWork('inactive')]), 'did-not-proceed');
 });
 
 test('a paused work leaves a project steady-state when its stored decision is hidden from the caller', () => {
@@ -93,7 +95,7 @@ test('a paused work gives no Lead to a project that is not active, in any tier, 
   const finished = paused('w-done', { startDate: '2025-01-01', decisionDate: '2026-04-01' });
   const noLead = { projectEpd: shownAs('Person Epd'), projectLead: null };
   assert.deepStrictEqual([peopleOf([ongoing], 'steady-state'), peopleOf([upcoming], 'steady-state'),
-    peopleOf([finished], 'steady-state'), peopleOf([ongoing], 'completed')], [noLead, noLead, noLead, noLead]);
+    peopleOf([finished], 'steady-state'), peopleOf([ongoing], 'no-longer-regulated')], [noLead, noLead, noLead, noLead]);
   const decided = work('w-decided', { startDate: '2024-01-01', decisionDate: '2026-05-01' }, [lead('Person Decided')]);
   assert.deepStrictEqual(peopleOf([ongoing, decided], 'steady-state').projectLead, shownAs('Person Decided'));
 });

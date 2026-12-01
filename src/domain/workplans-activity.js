@@ -7,10 +7,12 @@ const { dayOf, daysBetween } = require('./work-model');
 const { RESPONSIBLE_EPD, WORK_LEAD } = require('./track-work-staff');
 const { isRunningWork } = require('./works-time-limit');
 
-/** Stored `eacDecision` names, lowercased, that end a project's time with EAO. */
-const ENDED_DECISIONS = new Set([
-  'withdrawn', 'application withdrawn', 'terminated', 'assessment terminated', 'certificate refused', 'certificate expired',
-  'project designated non-reviewable', 'not designated reviewable', 'regulatory transfer'
+/** Group of a project whose stored `eacDecision` name, lowercased, ends its time with EAO. */
+const ENDED_GROUP_OF = new Map([
+  ...['withdrawn', 'application withdrawn', 'terminated', 'assessment terminated', 'certificate refused', 'certificate expired']
+    .map(name => [name, 'did-not-proceed']),
+  ...['regulatory transfer', 'project designated non-reviewable', 'not designated reviewable']
+    .map(name => [name, 'no-longer-regulated'])
 ]);
 
 /** Decision names, lowercased, of a project still under assessment; '' stands for none. */
@@ -36,17 +38,15 @@ function decisionNameOf(project) {
   return typeof name === 'string' ? name.trim().toLowerCase() : '';
 }
 
-/** True when the project's EA decision ends it. */
-const isNoLongerWithEao = (project) => ENDED_DECISIONS.has(decisionNameOf(project));
-
 /**
- * `active` when a work runs, else `completed` when the decision ended the project, else `active` when a work is
- * paused before any decision, else `steady-state`.
+ * `active` when a work runs, else `did-not-proceed` or `no-longer-regulated` when the decision ended the project, else
+ * `active` when a work is paused before any decision, else `steady-state`.
  */
 function activityGroupOf(project, works) {
   const list = works || [];
   if (list.some(countsAsActive)) return 'active';
-  if (isNoLongerWithEao(project)) return 'completed';
+  const ended = ENDED_GROUP_OF.get(decisionNameOf(project));
+  if (ended) return ended;
   if (!project?.decisionHidden && PRE_DECISION.has(decisionNameOf(project)) && list.some(isPaused)) return 'active';
   return 'steady-state';
 }
@@ -90,4 +90,4 @@ function projectPeopleOf(works, staffOf, today, activityGroup) {
   };
 }
 
-module.exports = { ENDED_DECISIONS, activityGroupOf, countsAsActive, isNoLongerWithEao, projectPeopleOf };
+module.exports = { activityGroupOf, countsAsActive, projectPeopleOf };
