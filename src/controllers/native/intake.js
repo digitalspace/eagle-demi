@@ -295,7 +295,13 @@ function listedUpload(row) {
     scanRejectReason: row.scanRejectReason || null,
     publishOnRelease: row.publishOnRelease === true,
     createdAt: row.createdAt,
-    scannedAt: row.scannedAt || null
+    scannedAt: row.scannedAt || null,
+    documentSource: row.documentSource ?? null,
+    datePosted: row.datePosted ?? null,
+    type: row.type ?? null,
+    milestone: row.milestone ?? null,
+    legislation: row.legislation ?? null,
+    documentAuthor: row.documentAuthor ?? null
   };
 }
 
