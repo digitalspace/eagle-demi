@@ -22,7 +22,7 @@ const updateController = require('../../src/controllers/nosql/update');
 const { updatesStore } = require('../helpers/updates-store');
 const { parentProject, parentNotification } = require('../helpers/update-parents');
 const { logger } = require('../../src/utils/logger');
-const { BASE, stubSources } = require('../helpers/eagle-sources-stub');
+const { BASE, stubSources } = require('../helpers/stub-sources');
 const {
   PERIOD_EAGLE_ID, PROJECT_EAGLE_ID, PUBLIC_ACL, PRIVATE_ACL, SEALED_AT, eagleComment, eagleUpdate, eagleUpdateWithoutRead,
   storedPeriod

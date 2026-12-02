@@ -123,8 +123,9 @@ async function listReferences(ids, { repo = listsRepo, readAll = fetchAll } = {}
   return refs;
 }
 
-/** Deletes one row under the etag it was read at; the full row goes to the log after the delete lands. */
+/** Deletes one row under the etag it was read at. Logged first: restore is an upsert, so a logged row that stays is harmless. */
 async function removeRow(row, result, { repo, audit, fd }) {
+  fs.writeSync(fd, `${JSON.stringify(row)}\n`);
   try {
     if (!await repo.deleteById(row.id, repo.KINDS.LIST, row._etag)) {
       result.skipped++;
@@ -136,7 +137,6 @@ async function removeRow(row, result, { repo, audit, fd }) {
     return;
   }
   result.removed.push(row.id);
-  fs.writeSync(fd, `${JSON.stringify(row)}\n`);
   audit.auditEvent(null, {
     action: 'list.delete', targetType: 'list', targetId: row.id, detail: { source: 'seed-public-reads prune' }
   });

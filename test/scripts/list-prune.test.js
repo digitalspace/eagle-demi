@@ -49,19 +49,25 @@ const clean = { fetched: 1, written: 1, skipped: 0, dropped: 0, errors: 0 };
 const fullFetch = { count: 1, total: 1 };
 
 test('a live run removes a stored Eagle List the source does not serve and logs its full row', async () => {
-  const repo = fakeRepo([eagleList('L1'), eagleList('L9')]);
-  const events = [];
   const log = logPath();
+  let loggedBeforeDelete = '';
+  const stored = fakeRepo([eagleList('L1'), eagleList('L9')]);
+  const repo = { ...stored, deleteById: async (...args) => {
+    loggedBeforeDelete = fs.readFileSync(log, 'utf8');
+    return stored.deleteById(...args);
+  } };
+  const events = [];
 
   const result = await pruneLists({
     fetchedIds: new Set(['L1']), fetch: fullFetch, counts: clean, live: true,
     deps: { repo, readAll: readFrom({}), audit: { auditEvent: (_req, e) => events.push(e) }, logPath: log }
   });
 
-  assert.deepStrictEqual(repo.deleted, [['L9', lists.KINDS.LIST, '"L9"']]);
+  assert.deepStrictEqual(stored.deleted, [['L9', lists.KINDS.LIST, '"L9"']]);
   assert.deepStrictEqual(result.removed, ['L9']);
   assert.deepStrictEqual(JSON.parse(fs.readFileSync(log, 'utf8')), eagleList('L9'),
     'the log holds the whole row, so a restore is one upsert');
+  assert.match(loggedBeforeDelete, /"id":"L9"/, 'and holds it before the delete, so a failed log write deletes nothing');
   assert.strictEqual(events[0].action, 'list.delete');
   assert.strictEqual(pruneOwed(result, true), false);
 });
@@ -150,6 +156,15 @@ test('a row other data still names is held, not removed, and keeps the stage owe
 
   await t.test('only a comment period milestone', async () => {
     assert.deepStrictEqual((await held({ commentPeriods: [{ milestone: 'L9' }] })).refs, { commentPeriods: 1 });
+  });
+
+  await t.test('only a work', async () => {
+    assert.deepStrictEqual((await held({ works: [{ id: 'W1', phases: [{ eagleListId: 'L9' }] }] })).refs, { works: 1 });
+  });
+
+  await t.test('only an object key', async () => {
+    assert.deepStrictEqual((await held({ projects: [{ id: 'P1', phaseDates: { L9: '2020-01-01' } }] })).refs,
+      { projects: 1 });
   });
 
   await t.test('a phase catalog entry', async () => {

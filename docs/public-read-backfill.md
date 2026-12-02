@@ -128,10 +128,10 @@ field of a project or a work, or the phase and works catalogs. `held` lists each
 containers that name it. Repoint or remove those references, then run the stage again.
 
 A live run that refused, held a row or failed a delete leaves `lists` in `unfinished` and off the
-checkpoint. Each removed row is written whole, one JSON line per row, to the log named by `log` in
-the summary (`RECONCILE_LOG`, else `reconcile-<time>.ndjson` in `/home` or the working directory).
-To restore a row, upsert that line into the `lists` container. Each removal is also audited as
-`list.delete`.
+checkpoint. Before each delete, the row is written whole, one JSON line per row, to the log named by
+`log` in the summary (`RECONCILE_LOG`, else `reconcile-<time>.ndjson` in `/home` or the working
+directory). The log can also hold a row whose delete failed. To restore a row, upsert that line into
+the `lists` container. Each removal is also audited as `list.delete`.
 
 ## Legacy Updates with no or empty read
 
