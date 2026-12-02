@@ -44,10 +44,10 @@
 # (src/jobs/search-definitions.js); `warned` exits 0 — it is what a chunks run normally ends as,
 # the definitions are written and the indexer is still going past the 25-minute wait.
 #
-# ADMIN_API_KEY is the same admin key the rest of the tooling uses (deploy-infra.sh) and is never
-# printed or put on a command line — it is handed to curl in a config file, because argv is readable
-# by anything on the box. `/machine` also wants a subscription key: export APIM_SUBSCRIPTION_KEY when
-# the gateway is enforcing one.
+# ADMIN_API_KEY is the same admin key the rest of the tooling uses and is never printed or put on
+# a command line — it is handed to curl in a config file, because argv is readable by anything on
+# the box. `/machine` also wants a subscription key: export APIM_SUBSCRIPTION_KEY when the gateway
+# is enforcing one.
 #
 set -euo pipefail
 

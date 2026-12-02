@@ -683,7 +683,8 @@ param searchIndexActivities = 'activities'
 param searchIndexProjectNotifications = 'project-notifications'
 ```
 
-— and running `./scripts/deploy-infra.sh <env> --live`. Turning it off is the same edit in reverse.
+— and letting `infra.yaml` apply it (a merge to main for test, a manual run on the release tag for
+prod). Turning it off is the same edit in reverse.
 
 ## Applying definitions through the API
 

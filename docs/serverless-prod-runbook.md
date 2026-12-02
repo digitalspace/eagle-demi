@@ -32,14 +32,15 @@ Flex instance warm), and the reconcile drift alert.
 
 ## Deploy
 
-Both steps take `--foundation`: without it the script deploys the application layer alone, and
-`demi-apim-prod` is a foundation module. `--foundation` deploys everything, and is required after
-any change to one of the foundation modules listed in the README.
+Both steps are manual runs of the `infra.yaml` workflow on the release tag with `foundation=true`:
+without it the workflow deploys the application layer alone, and `demi-apim-prod` is a foundation
+module.
 
-1. `./scripts/deploy-infra.sh prod --foundation` (what-if is the default). Expect ONLY creates: FC1
-   plan `demi-plan-fc-prod`, app `demi-api-fc-prod`, its storage, `demi-apim-prod` and children.
-   Anything touching `plan-eagle-search-prod` or `eagle-search-api-prod` = stop and read.
-2. `CONFIRM_PROD=yes ./scripts/deploy-infra.sh prod --foundation --live`. If the APIM named value fails 403,
+1. `gh workflow run infra.yaml --ref <tag> -f foundation=true -f what-if-only=true`. Read the
+   what-if in the run summary. Expect ONLY creates: FC1 plan `demi-plan-fc-prod`, app
+   `demi-api-fc-prod`, its storage, `demi-apim-prod` and children. Anything touching
+   `plan-eagle-search-prod` or `eagle-search-api-prod` = stop and read.
+2. `gh workflow run infra.yaml --ref <tag> -f foundation=true`. If the APIM named value fails 403,
    that is the same-deployment RBAC propagation race — plain rerun succeeds.
 3. Deploy the release tag to `demi-api-fc-prod` through the prod workflow's Flex step
    (`gh workflow run "Deploy to Prod" -f version=<tag>`, GH environment approval gate).

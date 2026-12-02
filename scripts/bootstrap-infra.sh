@@ -1,0 +1,289 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Gives .github/workflows/infra.yaml its Azure identities for one environment. The c4b0a8 management
+# group blocks granting Contributor, Owner and RBAC Administrator, hence the custom roles below.
+usage() {
+  cat <<'EOF'
+Usage: scripts/bootstrap-infra.sh [--dry-run] --env <test|prod> <resource-group>
+  --dry-run       print the roles and every Azure write instead of running them; reads nothing
+                  from Azure
+  --env           test: a plan identity for test-infra-plan (pull requests) and a deploy identity
+                  for test-infra. prod: a deploy identity for prod-infra only, since no pull
+                  request runs against prod
+  resource-group  the group scripts/lib/azure-env.sh names for that environment
+Run by hand, once per environment, as someone who can create roles and role assignments there.
+Rerunning updates the roles and assignments in place.
+EOF
+}
+
+DRY_RUN=0
+ENVIRONMENT=''
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --dry-run) DRY_RUN=1; shift ;;
+    --env) ENVIRONMENT="${2:-}"; shift "$(( $# > 1 ? 2 : 1 ))" ;;
+    -h|--help) usage; exit 0 ;;
+    -*) usage >&2; exit 2 ;;
+    *) break ;;
+  esac
+done
+if [ "$#" -ne 1 ]; then usage >&2; exit 2; fi
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# shellcheck source-path=SCRIPTDIR source=lib/azure-env.sh
+source "${REPO_ROOT}/scripts/lib/azure-env.sh"
+demi_azure_env "$ENVIRONMENT" || { usage >&2; exit 2; }
+if [ "$1" != "$RESOURCE_GROUP" ]; then
+  echo "${ENVIRONMENT} deploys into ${RESOURCE_GROUP} (scripts/lib/azure-env.sh), not $1" >&2
+  exit 2
+fi
+
+REPO='digitalspace/eagle-demi'
+# The digitalspace org template puts org and repo ids in the subject; plain repo:org/repo fails.
+SUBJECT_PREFIX='repo:digitalspace@59700526/eagle-demi@1258617081'
+RG_ID="/subscriptions/${SUBSCRIPTION}/resourceGroups/${RESOURCE_GROUP}"
+PLAN_IDENTITY="eagle-demi-infra-plan-${ENVIRONMENT}"
+INFRA_IDENTITY="eagle-demi-infra-${ENVIRONMENT}"
+PLAN_ENV="${ENVIRONMENT}-infra-plan"
+INFRA_ENV="${ENVIRONMENT}-infra"
+READER='acdd72a7-3385-48ef-bd42-f606fba81ae7'
+
+# One entry per resource provider azure/main.bicep and its modules deploy. Compute is listed action by
+# action so the role cannot run commands on the devbox; disks/write covers its implicit OS disk.
+DEPLOY_ACTIONS=(
+  'Microsoft.Resources/deployments/*'
+  'Microsoft.Resources/subscriptions/resourceGroups/read'
+  'Microsoft.Web/*'
+  'Microsoft.Storage/*'
+  'Microsoft.DocumentDB/*'
+  'Microsoft.KeyVault/*'
+  'Microsoft.ApiManagement/*'
+  'Microsoft.Search/*'
+  'Microsoft.CognitiveServices/*'
+  'Microsoft.App/*'
+  'Microsoft.EventGrid/*'
+  'Microsoft.Insights/*'
+  'Microsoft.OperationalInsights/*'
+  'Microsoft.Consumption/budgets/*'
+  'Microsoft.Security/defenderForStorageSettings/*'
+  'Microsoft.DevTestLab/schedules/*'
+  'Microsoft.Network/privateEndpoints/*'
+  'Microsoft.Network/networkInterfaces/*'
+  'Microsoft.Compute/virtualMachines/read'
+  'Microsoft.Compute/virtualMachines/write'
+  'Microsoft.Compute/virtualMachines/start/action'
+  'Microsoft.Compute/virtualMachines/deallocate/action'
+  'Microsoft.Compute/virtualMachines/extensions/*'
+  'Microsoft.Compute/disks/read'
+  'Microsoft.Compute/disks/write'
+  'Microsoft.ManagedIdentity/userAssignedIdentities/read'
+  'Microsoft.ManagedIdentity/userAssignedIdentities/write'
+  'Microsoft.ManagedIdentity/userAssignedIdentities/assign/action'
+  'Microsoft.Authorization/roleAssignments/read'
+  'Microsoft.Authorization/roleAssignments/write'
+  'Microsoft.Authorization/roleAssignments/delete'
+)
+DEPLOY_NOT_ACTIONS=(
+  'Microsoft.Compute/virtualMachines/runCommand/action'
+  'Microsoft.Compute/virtualMachines/runCommands/*'
+)
+# The roles azure/main.bicep grants; the deploy identity may grant or revoke these and no other.
+# check_grantable fails when the templates and this list differ.
+GRANTABLE=(
+  '0a9a7e1f-b9d0-4cc4-a60d-0319b160aaa3 Storage Table Data Contributor'
+  '17d1049b-9a84-46fb-8f53-869881c3d3ab Storage Account Contributor'
+  '2a2b9908-6ea1-4ae2-8e65-a410df84e7d1 Storage Blob Data Reader'
+  '3913510d-42f4-4e42-8a64-420c390055eb Monitoring Metrics Publisher'
+  '4633458b-17de-408a-b874-0445c86b69e6 Key Vault Secrets User'
+  '5e0bd9bd-7b93-4f28-af87-19fc36ad61bd Cognitive Services OpenAI User'
+  '72fafb9e-0641-4937-9268-a91bfd8191a3 Cost Management Reader'
+  '73c42c96-874c-492b-b04d-ab87d138a893 Log Analytics Reader'
+  '8ebe5a00-799e-43f5-93ac-243d3dce84a7 Search Index Data Contributor'
+  '974c5e8b-45b9-4653-ba55-5f855dd0fb88 Storage Queue Data Contributor'
+  'b7e6dc6d-f1e8-4753-8033-0f276bb0955b Storage Blob Data Owner'
+  'b86a8fe4-44ce-4948-aee5-eccb2c155cd7 Key Vault Secrets Officer'
+  'ba92f5b4-2d11-453d-a403-e96b0029c9fe Storage Blob Data Contributor'
+  'db58b8e5-c6ad-4a2a-8342-4190687cbf4a Storage Blob Delegator'
+  'fb879df8-f326-4884-b1cf-06f3ad86be52 Virtual Machine User Login'
+  'fbdf93bf-df7d-467e-a4d2-9458aa1360c8 Cosmos DB Account Reader Role'
+)
+
+# Every role GUID in main.bicep and the modules it calls. The 00000000-... ids are Cosmos data-plane
+# sqlRoleDefinitions, which ARM roleAssignments never see.
+check_grantable() {
+  local -a files
+  mapfile -t files < <(grep -oE "'\./modules/[a-z-]+\.bicep'" "${REPO_ROOT}/azure/main.bicep" \
+    | tr -d "'" | sort -u | sed "s|^\.|${REPO_ROOT}/azure|")
+  local used listed
+  used=$(grep -ohE '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' \
+    "${REPO_ROOT}/azure/main.bicep" "${files[@]}" | grep -v '^00000000-' | sort -u)
+  listed=$(printf '%s\n' "${GRANTABLE[@]}" | cut -d' ' -f1 | sort -u)
+  if [ "$used" != "$listed" ]; then
+    echo "GRANTABLE differs from the role GUIDs in azure/main.bicep and its modules (< templates, > list):" >&2
+    diff <(echo "$used") <(echo "$listed") | grep '^[<>]' >&2
+    exit 1
+  fi
+}
+
+run() {
+  if [ "$DRY_RUN" = 1 ]; then printf '+'; printf ' %q' "$@"; echo; else "$@"; fi
+}
+
+uuid5() {
+  python3 -c 'import sys,uuid;print(uuid.uuid5(uuid.NAMESPACE_URL,sys.argv[1]))' "$1"
+}
+
+rg_of() { cut -d/ -f1-5 <<<"$1"; }
+
+# identity <name> <github-environment>: creates both and sets PRINCIPAL_ID.
+identity() {
+  local name=$1 env=$2
+  echo "identity ${name} in ${RESOURCE_GROUP}, trusting environment ${env}"
+  run az identity create --subscription "$SUBSCRIPTION" -g "$RESOURCE_GROUP" -n "$name" -l "$LOCATION" -o none
+  run az identity federated-credential create --subscription "$SUBSCRIPTION" -g "$RESOURCE_GROUP" \
+    --identity-name "$name" -n "github-${env}" \
+    --issuer 'https://token.actions.githubusercontent.com' \
+    --subject "${SUBJECT_PREFIX}:environment:${env}" --audiences 'api://AzureADTokenExchange' -o none
+  if [ "$DRY_RUN" = 1 ]; then
+    PRINCIPAL_ID="<${name} principal-id>"
+  else
+    PRINCIPAL_ID=$(az identity show --subscription "$SUBSCRIPTION" -g "$RESOURCE_GROUP" -n "$name" --query principalId -o tsv)
+  fi
+}
+
+# assign <scope-id> <role-guid> <principal-id> [condition]. ARM directly: `az role assignment create`
+# calls Graph, which needs a separate consent scope.
+assign() {
+  local scope=$1 role=$2 principal=$3 condition=${4:-} body url out i
+  body=$(python3 -c '
+import json, sys
+role, principal, condition = sys.argv[1:]
+p = {"roleDefinitionId": role, "principalId": principal, "principalType": "ServicePrincipal"}
+if condition:
+    p.update(condition=condition, conditionVersion="2.0")
+print(json.dumps({"properties": p}))' \
+    "$(cut -d/ -f1-3 <<<"$scope")/providers/Microsoft.Authorization/roleDefinitions/${role}" "$principal" "$condition")
+  url="https://management.azure.com${scope}/providers/Microsoft.Authorization/roleAssignments/$(uuid5 "${scope}/${principal}/${role}")?api-version=2022-04-01"
+  if [ "$DRY_RUN" = 1 ]; then
+    run az rest --method put -o none --url "$url" --body "$body"
+    return
+  fi
+  # A new identity or role takes a minute to become visible to ARM; retry.
+  for i in 1 2 3 4 5 6; do
+    out=$(az rest --method put -o none --url "$url" --body "$body" 2>&1) && return
+    grep -q RoleAssignmentExists <<<"$out" && { echo "already assigned"; return; }
+    [ "$i" = 6 ] && { echo "role assignment failed after retries: $out" >&2; exit 1; }
+    sleep 15
+  done
+}
+
+# custom_role <key> <name> <description> <assignable-scope> <action>... [-- <not-action>...]: creates
+# the role or updates it in place (a fixed id) and sets ROLE_GUID.
+custom_role() {
+  local key=$1 name=$2 description=$3 scope=$4 body
+  shift 4
+  ROLE_GUID=$(uuid5 "${scope}/${key}")
+  body=$(python3 -c '
+import json, sys
+name, description, scope, *rest = sys.argv[1:]
+i = rest.index("--") if "--" in rest else len(rest)
+actions, not_actions = rest[:i], rest[i + 1:]
+print(json.dumps({"properties": {"roleName": name, "type": "CustomRole", "description": description,
+    "permissions": [{"actions": actions, "notActions": not_actions}], "assignableScopes": [scope]}}))' \
+    "$name" "$description" "$scope" "$@")
+  run az rest --method put -o none --body "$body" \
+    --url "https://management.azure.com${scope}/providers/Microsoft.Authorization/roleDefinitions/${ROLE_GUID}?api-version=2022-04-01"
+}
+
+check_grantable
+
+# Every subnet the deployment joins (private endpoints, VNet integration, Container Apps, devbox NIC).
+# A dummy key: the param file needs one to compile, and no subnet depends on it.
+PARAM_FILE="${REPO_ROOT}/azure/main.${ENVIRONMENT}.bicepparam"
+mapfile -t SUBNETS < <(DEVBOX_SSH_PUBLIC_KEY='ssh-ed25519 AAAA' \
+  az bicep build-params --file "$PARAM_FILE" --stdout --only-show-errors | python3 -c '
+import json, sys
+p = json.loads(json.load(sys.stdin)["parametersJson"])["parameters"]
+print("\n".join(sorted({v["value"] for k, v in p.items() if k.endswith("SubnetId") and v.get("value")})))')
+[ "${#SUBNETS[@]}" -gt 0 ] || { echo "${PARAM_FILE}: no subnet ids" >&2; exit 1; }
+NETWORK_RG_ID=$(rg_of "${SUBNETS[0]}")
+for subnet in "${SUBNETS[@]}"; do
+  case "$subnet" in /subscriptions/*/subnets/*) ;; *) echo "${PARAM_FILE}: not a subnet id: ${subnet}" >&2; exit 1 ;; esac
+  [ "$(rg_of "$subnet")" = "$NETWORK_RG_ID" ] \
+    || { echo "${subnet} is outside ${NETWORK_RG_ID}; the subnet join role covers one group" >&2; exit 1; }
+done
+
+ROLE_NAME="eagle-demi-infra-${ENVIRONMENT}"
+CONDITION_GUIDS="{$(printf '%s\n' "${GRANTABLE[@]}" | cut -d' ' -f1 | paste -sd, | sed 's/,/, /g')}"
+CONDITION="((!(ActionMatches{'Microsoft.Authorization/roleAssignments/write'})) OR (@Request[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals ${CONDITION_GUIDS})) AND ((!(ActionMatches{'Microsoft.Authorization/roleAssignments/delete'})) OR (@Resource[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals ${CONDITION_GUIDS}))"
+
+echo "Deploy role ${ROLE_NAME} on ${RESOURCE_GROUP}"
+printf '  action     %s\n' "${DEPLOY_ACTIONS[@]}"
+printf '  notAction  %s\n' "${DEPLOY_NOT_ACTIONS[@]}"
+echo "  roleAssignments write and delete only for:"
+printf '    %s\n' "${GRANTABLE[@]}"
+echo "Subnet join on ${NETWORK_RG_ID##*/}:"
+printf '  %s\n' "${SUBNETS[@]##*/}"
+echo
+
+if [ "$DRY_RUN" = 1 ]; then
+  LOCATION='<location of the resource group>'
+else
+  LOCATION=$(az group show --subscription "$SUBSCRIPTION" -n "$RESOURCE_GROUP" --query location -o tsv)
+fi
+
+if [ "$ENVIRONMENT" = test ]; then
+  echo "[plan] ${PLAN_IDENTITY}: Reader and a what-if role on ${RESOURCE_GROUP}"
+  identity "$PLAN_IDENTITY" "$PLAN_ENV"
+  assign "$RG_ID" "$READER" "$PRINCIPAL_ID"
+  # what-if with --validation-level ProviderNoRbac needs only read access on each resource.
+  custom_role eagle-demi-infra-whatif "eagle-demi-infra-plan-${ENVIRONMENT}" \
+    'Run a what-if of azure/main.bicep. Cannot change a resource.' "$RG_ID" 'Microsoft.Resources/deployments/*'
+  assign "$RG_ID" "$ROLE_GUID" "$PRINCIPAL_ID"
+fi
+
+echo "[deploy] ${INFRA_IDENTITY}: ${ROLE_NAME} on ${RESOURCE_GROUP}, role grants limited by condition"
+identity "$INFRA_IDENTITY" "$INFRA_ENV"
+INFRA_PRINCIPAL_ID=$PRINCIPAL_ID
+custom_role eagle-demi-infra "$ROLE_NAME" 'Deploy azure/main.bicep from GitHub Actions.' "$RG_ID" \
+  "${DEPLOY_ACTIONS[@]}" -- "${DEPLOY_NOT_ACTIONS[@]}"
+assign "$RG_ID" "$ROLE_GUID" "$INFRA_PRINCIPAL_ID" "$CONDITION"
+
+# A custom role is defined no lower than a resource group, so it lives on the networking group and is
+# assigned on each subnet only.
+echo "[subnets] ${INFRA_IDENTITY}: join on each subnet"
+custom_role eagle-demi-subnet-join "eagle-demi-subnet-join-${ENVIRONMENT}" \
+  'Join DEMI private endpoints, VNet integration and the devbox to a landing-zone subnet.' "$NETWORK_RG_ID" \
+  'Microsoft.Network/virtualNetworks/read' 'Microsoft.Network/virtualNetworks/subnets/read' \
+  'Microsoft.Network/virtualNetworks/subnets/join/action'
+for subnet in "${SUBNETS[@]}"; do
+  assign "$subnet" "$ROLE_GUID" "$INFRA_PRINCIPAL_ID"
+done
+
+envs=("$INFRA_ENV")
+[ "$ENVIRONMENT" = test ] && envs=("$PLAN_ENV" "$INFRA_ENV")
+cat <<OUT
+
+Then in GitHub, ${REPO} (names only; read each value where it says):
+OUT
+for env in "${envs[@]}"; do
+  case "$env" in
+    test-infra-plan) policy='no deployment policy (pull requests run here)' ;;
+    test-infra) policy='deployment branch policy: main only' ;;
+    prod-infra) policy='deployment tag policy: v* only' ;;
+  esac
+  identity_name=$INFRA_IDENTITY
+  [ "$env" = "$PLAN_ENV" ] && identity_name=$PLAN_IDENTITY
+  cat <<OUT
+  environment ${env}: ${policy}
+    secret   AZURE_CLIENT_ID        az identity show -g ${RESOURCE_GROUP} -n ${identity_name} --query clientId -o tsv
+    secret   AZURE_TENANT_ID        az account show --subscription <AZURE_SUBSCRIPTION_ID> --query tenantId -o tsv
+    variable AZURE_SUBSCRIPTION_ID  as in scripts/lib/azure-env.sh
+    variable AZURE_RESOURCE_GROUP   ${RESOURCE_GROUP}
+    variable DEVBOX_SSH_PUBLIC_KEY  the devbox public key (OpenShift secret demi-app-secrets in 6cdc9e-${ENVIRONMENT})
+OUT
+done
+if [ "$ENVIRONMENT" = test ]; then
+  echo "    variable INFRA_APPLY            on ${INFRA_ENV}: true lets a push to main apply; unset runs what-if only"
+fi

@@ -1,0 +1,208 @@
+# Deploys azure/main.bicep. Identities, environments and their values: scripts/bootstrap-infra.sh.
+name: Infrastructure
+
+on:
+  pull_request:
+    paths: &infra-paths
+      - 'azure/**'
+      - '!azure/search/**'
+      - 'scripts/infra-*.sh'
+      - 'scripts/check-api-functions.sh'
+      - 'scripts/lib/azure-env.sh'
+      - '.github/workflows/infra.yaml'
+  push:
+    branches: [main]
+    paths: *infra-paths
+  workflow_dispatch:
+    inputs:
+      what-if-only:
+        description: Stop after the what-if
+        type: boolean
+        default: false
+      foundation:
+        description: Deploy the foundation layer too
+        type: boolean
+        default: false
+
+permissions:
+  id-token: write
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  # No environment here, so a wrong ref fails before any secret is read. Fork and Dependabot pull
+  # requests get no OIDC token or secrets, so they skip instead of failing at login.
+  guard:
+    name: Pick the environment
+    if: >-
+      github.event_name != 'pull_request'
+      || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    outputs:
+      target: ${{ steps.pick.outputs.target }}
+      environment: ${{ steps.pick.outputs.environment }}
+    steps:
+      - id: pick
+        env:
+          EVENT: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          case "$EVENT:$REF_TYPE:$REF_NAME" in
+            pull_request:*) target=test environment=test-infra-plan ;;
+            push:*|workflow_dispatch:branch:main) target=test environment=test-infra ;;
+            workflow_dispatch:tag:v*) target=prod environment=prod-infra ;;
+            *) echo "::error::$REF_NAME is a $REF_TYPE; dispatch on main for test or on a v* tag for prod"; exit 1 ;;
+          esac
+          echo "target=$target" >> "$GITHUB_OUTPUT"
+          echo "environment=$environment" >> "$GITHUB_OUTPUT"
+
+  infra:
+    name: ${{ github.event_name == 'pull_request' && 'What-if' || 'Deploy' }} ${{ needs.guard.outputs.target }}
+    needs: guard
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    # The environment name is part of the OIDC subject on the federated credential.
+    environment: ${{ needs.guard.outputs.environment }}
+    concurrency:
+      group: ${{ github.event_name == 'pull_request' && format('infra-pr-{0}', github.event.pull_request.number) || format('infra-{0}', needs.guard.outputs.target) }}
+      cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+    env:
+      TARGET_ENV: ${{ needs.guard.outputs.target }}
+      PARAMS: azure/main.${{ needs.guard.outputs.target }}.bicepparam
+      RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
+      # The param file reads it with no default, so every compile needs it.
+      DEVBOX_SSH_PUBLIC_KEY: ${{ vars.DEVBOX_SSH_PUBLIC_KEY }}
+    steps:
+      # Full history: the preflight compares the commit of the last foundation deployment with HEAD.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      # --validation-level arrived in az 2.76.0; without it what-if checks write permission.
+      - name: Check az version and target
+        env:
+          GH_ENVIRONMENT: ${{ needs.guard.outputs.environment }}
+        run: |
+          set -euo pipefail
+          [ -n "$RESOURCE_GROUP" ] || { echo "::error::AZURE_RESOURCE_GROUP is empty on $GH_ENVIRONMENT"; exit 1; }
+          v=$(az version --query '"azure-cli"' -o tsv)
+          [ "$(printf '%s\n' 2.76.0 "$v" | sort -V | head -1)" = 2.76.0 ] \
+            || { echo "::error::az $v on this runner; what-if --validation-level ProviderNoRbac needs 2.76.0 or later"; exit 1; }
+
+      - name: Azure login
+        uses: azure/login@v3
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Preflight
+        id: preflight
+        env:
+          FORCE_FOUNDATION: ${{ inputs.foundation && 'true' || 'false' }}
+        run: scripts/infra-preflight.sh "$TARGET_ENV"
+
+      # Paths and change types only: a property value can be a setting the summary must not show.
+      - name: What-if
+        env:
+          DEPLOY_FOUNDATION: ${{ steps.preflight.outputs.foundation }}
+          DEPLOY_EXTRACTION_JOB: ${{ steps.preflight.outputs.deploy_extraction_job }}
+        run: |
+          set -euo pipefail
+          az deployment group what-if -g "$RESOURCE_GROUP" -f azure/main.bicep -p "$PARAMS" \
+            --validation-level ProviderNoRbac --no-pretty-print -o json > "$RUNNER_TEMP/what-if.json"
+          jq -r --arg env "$TARGET_ENV" --arg sha "$GITHUB_SHA" --arg t azure/main.bicep --arg fnd "$DEPLOY_FOUNDATION" '
+            def paths($p): .[] | ($p + (if $p == "" then "" else "." end) + .path) as $q
+              | if (.children // []) | length > 0 then .children | paths($q) else "    - \(.propertyChangeType) `\($q)`" end;
+            "## What-if of `\($t)` on \($env) at `\($sha[0:7])`, foundation \($fnd)", "",
+            ([.changes[] | .changeType] | group_by(.) | map("\(.[0]): \(length)") | join(", ")), "",
+            (.changes[] | select(.changeType != "NoChange" and .changeType != "Ignore")
+              | "- **\(.changeType)** `\(.resourceId | split("/providers/") | last)`",
+                ((.delta // []) | paths(""))), ""
+          ' "$RUNNER_TEMP/what-if.json" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # INFRA_APPLY holds push runs to what-if until the recorded test drift is resolved.
+      - name: Decide whether to apply
+        id: gate
+        env:
+          EVENT: ${{ github.event_name }}
+          INFRA_APPLY: ${{ vars.INFRA_APPLY }}
+          WHAT_IF_ONLY: ${{ inputs.what-if-only }}
+          DEPLOY_FOUNDATION: ${{ steps.preflight.outputs.foundation }}
+        run: |
+          set -euo pipefail
+          case "$EVENT" in
+            pull_request) reason='a pull request' ;;
+            push) [ "$INFRA_APPLY" = true ] || reason="INFRA_APPLY is not true on $TARGET_ENV-infra" ;;
+            workflow_dispatch) [ "$WHAT_IF_ONLY" != true ] || reason='the what-if-only input is set' ;;
+          esac
+          if [ -n "${reason:-}" ]; then
+            echo "**what-if only**: $reason" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "apply=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # scripts/infra-preflight.sh reads the commit back out of the last infra-fnd-* name.
+          layer=app; [ "$DEPLOY_FOUNDATION" = true ] && layer=fnd
+          name="infra-$layer-${GITHUB_SHA:0:7}-$(date -u +%H%M%S)"
+          echo "Deploying \`$name\`" | tee -a "$GITHUB_STEP_SUMMARY"
+          # The post-deploy check reads the boot log from this time on.
+          { echo "apply=true"; echo "name=$name"; echo "started_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"; } >> "$GITHUB_OUTPUT"
+
+      - name: Apply
+        id: apply
+        if: steps.gate.outputs.apply == 'true'
+        uses: azure/bicep-deploy@c66bb161da87636b24a64aa8e0a427645d846c57 # v2.5.0
+        env:
+          DEPLOY_FOUNDATION: ${{ steps.preflight.outputs.foundation }}
+          DEPLOY_EXTRACTION_JOB: ${{ steps.preflight.outputs.deploy_extraction_job }}
+        with:
+          type: deployment
+          operation: create
+          scope: resourceGroup
+          name: ${{ steps.gate.outputs.name }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+          resource-group-name: ${{ vars.AZURE_RESOURCE_GROUP }}
+          template-file: azure/main.bicep
+          parameters-file: ${{ env.PARAMS }}
+
+      # readEnvironmentVariable under this action is otherwise unproven; deployFoundation stands in for all three.
+      - name: Check the exported parameters reached the deployment
+        if: steps.apply.outcome == 'success'
+        env:
+          NAME: ${{ steps.gate.outputs.name }}
+          DEPLOY_FOUNDATION: ${{ steps.preflight.outputs.foundation }}
+        run: |
+          set -euo pipefail
+          got=$(az deployment group show -g "$RESOURCE_GROUP" -n "$NAME" --query properties.parameters.deployFoundation.value -o tsv)
+          [ "$got" = "$DEPLOY_FOUNDATION" ] && { echo "deployFoundation=$got, as exported"; exit 0; }
+          echo "::error::$NAME ran with deployFoundation=$got, exported $DEPLOY_FOUNDATION: bicep-deploy did not pass the environment to readEnvironmentVariable. Compile with az bicep build-params and pass the JSON as parameters-file."
+          exit 1
+
+      # Also after a failed apply: a partial one can still have reached the app settings.
+      - name: Check the app settings survived
+        if: always() && steps.apply.outcome != 'skipped'
+        env:
+          DEPLOY_STARTED_AT: ${{ steps.gate.outputs.started_at }}
+        run: scripts/infra-postdeploy.sh "$TARGET_ENV"
+
+      - name: Check the functions the app settings turn on
+        if: steps.apply.outcome == 'success'
+        env:
+          CODE_DEPLOY: ${{ needs.guard.outputs.target == 'prod' && 'azure-deploy-prod.yaml' || 'azure-deploy-staging-api.yaml' }}
+        run: |
+          rc=0
+          out=$(scripts/check-api-functions.sh "$TARGET_ENV" 2>&1) || rc=$?
+          printf '%s\n' "$out"
+          [ "$rc" = 0 ] && exit 0
+          # A setting this deploy added registers its function only on the next code deploy.
+          if [ "$rc" = 1 ] && grep -q '^✗ not registered on' <<<"$out"; then
+            echo "::warning::A function turned on by an app setting is not registered on demi-api-fc-$TARGET_ENV. Run $CODE_DEPLOY to register it."
+            exit 0
+          fi
+          exit "$rc"

@@ -14,7 +14,7 @@ function appears. Exits 1 on timeout.
 Without <subscription> the CLI default is used, which is what CI has after
 `azure/login`. Pass the id for a local run — the wrong default reads as
 ResourceGroupNotFound, not as a missing subscription. Ids per environment are in
-scripts/deploy-infra.sh.
+scripts/lib/azure-env.sh.
 
 A deploy reporting success is not the same fact as the function being registered:
 the host loads an app that registers nothing and every route then 404s. Trigger

@@ -1,6 +1,6 @@
 # shellcheck shell=bash disable=SC2034
 # Sourced, not run. Sets SUBSCRIPTION and RESOURCE_GROUP for one DEMI environment; returns 1 on an
-# unknown one. Used by scripts/deploy-infra.sh and scripts/apply-cosmos-index.sh.
+# unknown one. Used by scripts/infra-{preflight,postdeploy}.sh and scripts/apply-cosmos-index.sh.
 demi_azure_env() {
   case "$1" in
     test)

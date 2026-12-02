@@ -284,10 +284,9 @@ The "files gone" check, after cleanup:
 
 ## Rotating ADMIN_API_KEY
 
-Owner: Daniel Truong — the only holder of a prod write login, and the only person who can run
-`CONFIRM_PROD=yes ./scripts/deploy-infra.sh prod --live`. That command deploys the application
-layer, which is all a rotation needs; `--foundation` deploys everything and is only required after
-a change to one of the foundation modules listed in the README.
+Owner: Daniel Truong — the only holder of a prod write login. An infrastructure deploy is a manual
+run of the `infra.yaml` workflow on the release tag (README, "Infrastructure deploy"). Without its
+`foundation` input it deploys the application layer, which is all a rotation needs.
 
 `ADMIN_API_KEY` is a Key Vault reference on the app, not a stored value. The app setting
 reads `@Microsoft.KeyVault(SecretUri=https://demi-kv-prod.vault.azure.net/secrets/admin-api-key)`
@@ -295,8 +294,7 @@ reads `@Microsoft.KeyVault(SecretUri=https://demi-kv-prod.vault.azure.net/secret
 
 Order matters. Do all four, in this order:
 
-1. OpenShift `demi-app-secrets` in `6cdc9e-prod`, key `ADMIN_API_KEY`. This is the source of truth;
-   a deploy that runs before this step writes the OLD value back over the vault.
+1. OpenShift `demi-app-secrets` in `6cdc9e-prod`, key `ADMIN_API_KEY`. This is the source of truth.
 2. New version of the `admin-api-key` secret in `demi-kv-prod`. The vault has no public endpoint —
    set it from inside the VNet, or through the portal with a private-endpoint-reachable session.
 3. Restart the app: `az functionapp stop` then `az functionapp start`. A `restart` does not recycle
