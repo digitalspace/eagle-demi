@@ -595,7 +595,7 @@ async function run(argv, deps = {}) {
 }
 
 module.exports = {
-  parseArgs, redact, run,
+  parseArgs, redact, run, copyOne, defaultSource, withBackoff, errText, Mismatch, BLOCK_SIZE,
   ACCOUNT_NAME, stripQuotes, isMd5Etag, readLines, defaultContainers, rehydrationState
 };
 

@@ -24,7 +24,7 @@ app.setup({ enableHttpStream: true });
 module.exports = {
   reconcileEagle, reconcileEngage, syncTrackTeams, syncTrackProjects, syncNrpti, bulkDownloadWorker,
   cleanupBulkDownloads, restampChunksWorker, searchDefinitionsWorker, syncOutWorker,
-  announceUpdates, edgeBan, intakeScanSweep
+  announceUpdates, edgeBan, intakeScanSweep, backupSweep, backupSweepFull
 };
 
 // A recycle loses the audit buffer (its flush timer is unref()'d); appTerminate, graceful only,
@@ -167,6 +167,22 @@ if (require('../src/config').intake.storageAccount) {
   });
 }
 
+if (process.env.BACKUP_SWEEP_SCHEDULE) {
+  app.timer('backupSweep', {
+    schedule: '%BACKUP_SWEEP_SCHEDULE%',
+    runOnStartup: false,
+    handler: backupSweep
+  });
+}
+
+if (process.env.BACKUP_SWEEP_FULL_SCHEDULE) {
+  app.timer('backupSweepFull', {
+    schedule: '%BACKUP_SWEEP_FULL_SCHEDULE%',
+    runOnStartup: false,
+    handler: backupSweepFull
+  });
+}
+
 // Read from host.json, which the queue extension obeys; a copy here would drift.
 const MAX_DEQUEUE_COUNT = require('../host.json').extensions.queues.maxDequeueCount;
 
@@ -214,6 +230,24 @@ async function intakeScanSweep() {
     await require('../src/intake/sweep').sweep();
   } catch (err) {
     logger.error('[intake] sweep run failed', { error: err.message, stack: err.stack });
+  }
+}
+
+// Swallows the failure as reconcileEagle does: the next tick is the retry, and the alert reads the log.
+async function backupSweep() {
+  await runBackupSweep({ full: false });
+}
+
+async function backupSweepFull() {
+  await runBackupSweep({ full: true });
+}
+
+async function runBackupSweep(opts) {
+  const { logger } = require('../src/utils/logger');
+  try {
+    await require('../src/jobs/backup-sweep').run(opts);
+  } catch (err) {
+    logger.error('[backup-sweep] run failed', { error: err.message, stack: err.stack });
   }
 }
 

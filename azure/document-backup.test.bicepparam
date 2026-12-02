@@ -14,3 +14,4 @@ param peSubnetId = '/subscriptions/7897ceb1-9a86-4639-87d7-7f9ff67142b3/resource
 param retentionDays = 30
 
 param grantWriter = false
+param grantSweepWriter = true

@@ -49,6 +49,8 @@ GUARDED=(
   ANNOUNCE_UPDATES_SCHEDULE=announceUpdates
   EDGE_BAN_MODE=edgeBan
   INTAKE_STORAGE_ACCOUNT=intakeScanSweep
+  BACKUP_SWEEP_SCHEDULE=backupSweep
+  BACKUP_SWEEP_FULL_SCHEDULE=backupSweepFull
 )
 
 # The settings change restarts the host; wait until it serves again before reading what it registered.
