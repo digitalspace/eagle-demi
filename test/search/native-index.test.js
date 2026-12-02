@@ -605,10 +605,10 @@ test('documents list over the paged index', async (t) => {
     assert.strictEqual(searches.length + queries.length, 0);
   });
 
-  await t.test('no q and no sort orders datePosted desc, id', async (t) => {
+  await t.test('no q and no sort orders datePosted desc, createdAt desc, id', async (t) => {
     const { searches } = fakeDocStores(t);
     await callDocs('typeId=t1');
-    assert.strictEqual(searches[0].orderby, 'datePosted desc, id');
+    assert.strictEqual(searches[0].orderby, 'datePosted desc, createdAt desc, id');
   });
 
   await t.test('q with no sort orders by relevance then id', async (t) => {

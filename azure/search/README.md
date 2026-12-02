@@ -368,6 +368,16 @@ with `scripts/demi-devbox.sh apply --env <env> --only documents --yes`, which PU
 `demi-documents-ds` and resets and runs `documents-indexer`. A row with no author stays null after
 the reset too. The catalog entry is `4/4`, the same as `documentAuthor`.
 
+`createdAt` on `documents` is a plain widening too: an `Edm.DateTimeOffset` that is sortable and
+retrievable and nothing else. It is the upload time, so documents with the same `datePosted` sort
+by when they were uploaded, in the same direction as the `datePosted` sort. The catalog entry is
+`4/4`, the same as `createdAt` on `documents`.
+
+Intake and sealed rows hold `createdAt`. Eagle rows have none and stay null, so among themselves
+they keep their `id` order. Apply it with `scripts/demi-devbox.sh apply --env <env> --only documents
+--yes` before the app that sorts on it ships, which PUTs the index and `demi-documents-ds` and resets
+and runs `documents-indexer` so existing rows pick up the value.
+
 `isDeleted` on `documents` is a plain widening: an `Edm.Boolean` that is filterable and nothing
 else. Every query to this index, from the native list and from `/search`, sends `isDeleted ne true`.
 So a row Eagle deleted is left out of index pages and counts, for staff too.

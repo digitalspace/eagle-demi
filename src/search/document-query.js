@@ -35,7 +35,8 @@ const NOT_DELETED_DOCUMENT = 'isDeleted ne true';
 const PLAIN_COLUMNS = [
   'id', 'displayName', 'documentFileName', 'description', 'type', 'typeId', 'milestoneId', 'projectPhaseId',
   'documentAuthorTypeId', 'milestone', 'projectPhase', 'documentAuthorType', 'legislation', 'datePosted',
-  'projectId', 'read', 'isPublished', 'documentSource', 'isFeatured', 'displayNameSort', 'sortOrder', 'fileSize'
+  'createdAt', 'projectId', 'read', 'isPublished', 'documentSource', 'isFeatured', 'displayNameSort', 'sortOrder',
+  'fileSize'
 ];
 const SEARCH_VIS_FIELDS = ['displayName', 'documentFileName', 'description'];
 
