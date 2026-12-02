@@ -551,6 +551,43 @@ test('public-reads wait fails dropped rows in a --live summary', t => {
   assert.doesNotMatch(r.out, /NOTE comments/);
 });
 
+const prunedLists = (prune) => ({
+  lists: readsCounts({ prune: { held: [], failed: [], refused: null, ...prune } })
+});
+
+test('public-reads wait fails a refused List prune with its reason', t => {
+  const ctx = sandbox(t);
+  const r = waitStep(ctx, 'public-reads', readsSummary(prunedLists({ refused: 'eagle-api sent no List total' }),
+    ['lists'], true));
+  assert.strictEqual(r.status, 1);
+  assert.match(r.out, /FAIL lists prune refused: eagle-api sent no List total/);
+  assert.doesNotMatch(r.out, /reason unknown/);
+});
+
+test('public-reads wait fails a List the prune could not remove', t => {
+  const ctx = sandbox(t);
+  const r = waitStep(ctx, 'public-reads', readsSummary(prunedLists({ failed: ['L9'] }), ['lists'], true));
+  assert.strictEqual(r.status, 1);
+  assert.match(r.out, /FAIL lists prune could not remove L9/);
+  assert.doesNotMatch(r.out, /reason unknown/);
+});
+
+test('public-reads wait fails held Lists in a --live summary, naming them', t => {
+  const ctx = sandbox(t);
+  const held = [{ id: 'L8', refs: { documents: 1 } }, { id: 'L9', refs: { projects: 2 } }];
+  const r = waitStep(ctx, 'public-reads', readsSummary(prunedLists({ held }), ['lists'], true));
+  assert.strictEqual(r.status, 1);
+  assert.match(r.out, /FAIL lists prune held L8, L9/);
+  assert.doesNotMatch(r.out, /reason unknown/);
+});
+
+test('public-reads wait notes held Lists in a dry summary', t => {
+  const ctx = sandbox(t);
+  const r = waitStep(ctx, 'public-reads', readsSummary(prunedLists({ held: [{ id: 'L9', refs: {} }] }), []));
+  assert.strictEqual(r.status, 0, r.out);
+  assert.match(r.out, /NOTE lists prune would hold L9/);
+});
+
 test('residue --live refuses without STAFF_TOKEN and runs no public check', t => {
   const ctx = sandbox(t);
   const ids = path.join(ctx.dir, 'ids.txt');

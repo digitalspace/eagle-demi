@@ -22,14 +22,11 @@ const updateController = require('../../src/controllers/nosql/update');
 const { updatesStore } = require('../helpers/updates-store');
 const { parentProject, parentNotification } = require('../helpers/update-parents');
 const { logger } = require('../../src/utils/logger');
-const sources = require('../../src/seed/sources');
+const { BASE, stubSources } = require('../helpers/eagle-sources-stub');
 const {
   PERIOD_EAGLE_ID, PROJECT_EAGLE_ID, PUBLIC_ACL, PRIVATE_ACL, SEALED_AT, eagleComment, eagleUpdate, eagleUpdateWithoutRead,
   storedPeriod
 } = require('../helpers/eagle-mirror-fixtures');
-
-const BASE = 'https://eagle-test.example/api/public';
-const PAGE_SIZE = 2;
 
 const STATE_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'demi-backfill-'));
 test.after(() => fs.rmSync(STATE_DIR, { recursive: true, force: true }));
@@ -41,41 +38,6 @@ const statePath = () => path.join(STATE_DIR, `state-${stateSeq++}.json`);
 function checkpointedPeriods(state) {
   if (!fs.existsSync(state)) return [];
   return (JSON.parse(fs.readFileSync(state, 'utf8')).comments || {}).periods || [];
-}
-
-/**
- * `src/seed/sources.js` with real count helpers and stubbed fetches: `fetchAllPages` page by page,
- * `fetchJsonWithHeaders` for the comment endpoint, whose total lives in the header.
- */
-function stubSources({ datasets = {}, commentItems = [], commentTotal = null } = {}) {
-  const urls = [];
-  return {
-    EAGLE_API_BASE: BASE,
-    PAGE_SIZE,
-    freshById: sources.freshById,
-    settledTotal: sources.settledTotal,
-    urls,
-    fetchAllPages: async (base, dataset, opts = {}) => {
-      assert.strictEqual(base, BASE);
-      const rows = datasets[dataset] || [];
-      if (opts.accumulate === false) {
-        for (let i = 0; i < rows.length; i += PAGE_SIZE) {
-          await opts.onPage(rows.slice(i, i + PAGE_SIZE));
-        }
-        return { count: rows.length, total: rows.length };
-      }
-      return rows;
-    },
-    fetchJsonWithHeaders: async (url) => {
-      urls.push(url);
-      const pageNum = Number(new URL(url).searchParams.get('pageNum'));
-      const total = commentTotal === null ? commentItems.length : commentTotal;
-      return {
-        body: commentItems.slice(pageNum * PAGE_SIZE, (pageNum + 1) * PAGE_SIZE),
-        headers: new Headers({ 'x-total-count': String(total) })
-      };
-    }
-  };
 }
 
 /** A mirror that records instead of writing, so "did it write" is observable. */
@@ -238,6 +200,53 @@ test('--only re-runs a stage the state file calls done', async () => {
   assert.deepStrictEqual(summary.skipped, []);
   assert.deepStrictEqual(wrote.map(w => w[1]), ['O1']);
   assert.strictEqual(summary.stages.organizations.written, 1);
+});
+
+test('the lists stage prunes stored Lists the source does not serve', async (t) => {
+  /** The lists repository holding Eagle Lists `ids`; records every delete. */
+  const storedLists = (ids) => {
+    const deleted = [];
+    return {
+      KINDS: lists.KINDS,
+      deleted,
+      readForWrite: async () => null,
+      upsert: async (item) => item,
+      listEveryOfKind: async () => ids.map(id => ({ id, eagleId: id, kind: lists.KINDS.LIST, sourceSystem: 'eagle' })),
+      deleteById: async (id, kind) => { deleted.push([id, kind]); return true; },
+      readCatalog: async () => null,
+      readWorksCatalog: async () => null
+    };
+  };
+  const run = (argv, listsRepo, documents = []) => backfill(['--only', 'lists', '--state', statePath(), ...argv], {
+    sources: stubSources({ datasets: { List: [{ _id: 'L1', dateUpdated: '2026-01-01T00:00:00.000Z' }] } }),
+    listsRepo,
+    listPrune: { readAll: async (c) => (c === 'documents' ? documents : []), audit: { auditEvent() {} }, logPath: statePath() }
+  });
+
+  await t.test('a dry run removes nothing and reports the row', async () => {
+    const repo = storedLists(['L1', 'L9']);
+    const summary = await run([], repo);
+    assert.deepStrictEqual(repo.deleted, []);
+    assert.deepStrictEqual(summary.stages.lists.prune.wouldRemove, ['L9']);
+  });
+
+  await t.test('--live removes the row and finishes the stage', async () => {
+    const repo = storedLists(['L1', 'L9']);
+    const summary = await run(['--live'], repo);
+    assert.deepStrictEqual(repo.deleted, [['L9', lists.KINDS.LIST]]);
+    assert.deepStrictEqual(summary.unfinished, []);
+  });
+
+  await t.test('a List --since skips is still served, so it is kept', async () => {
+    const repo = storedLists(['L1']);
+    await run(['--live', '--since', '2999-01-01'], repo);
+    assert.deepStrictEqual(repo.deleted, []);
+  });
+
+  await t.test('a held row leaves the stage unfinished', async () => {
+    const summary = await run(['--live'], storedLists(['L1', 'L9']), [{ milestoneId: 'L9' }]);
+    assert.deepStrictEqual(summary.unfinished, ['lists']);
+  });
 });
 
 test('a mirror that answers null is a skip, not a write', async () => {
