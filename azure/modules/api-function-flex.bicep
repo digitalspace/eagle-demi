@@ -125,6 +125,18 @@ param backupAccountName string = ''
 @description('Container in backupAccountName holding the backed-up originals. Empty keeps the gate closed.')
 param backupContainerName string = ''
 
+@description('Resource id of eagle-backup-sweep-<env>, attached as a second identity for the backup sweep writes. Empty attaches none.')
+param backupSweepIdentityId string = ''
+
+@description('Client id of eagle-backup-sweep-<env>. The sweep uses it for blob calls only; Cosmos stays on identityClientId.')
+param backupSweepIdentityClientId string = ''
+
+@description('NCRONTAB schedule of the backup sweep timer. Empty runs it never.')
+param backupSweepSchedule string = ''
+
+@description('NCRONTAB schedule of the daily full backup sweep. Empty runs it never.')
+param backupSweepFullSchedule string = ''
+
 @description('Expected JWT aud claim. Empty disables audience verification.')
 param ssoAudience string = ''
 
@@ -643,7 +655,8 @@ resource apiFunctionApp 'Microsoft.Web/sites@2023-12-01' = {
     type: 'UserAssigned'
     userAssignedIdentities: union(
       { '${identityId}': {} },
-      empty(intakeIdentityId) ? {} : { '${intakeIdentityId}': {} }
+      empty(intakeIdentityId) ? {} : { '${intakeIdentityId}': {} },
+      empty(backupSweepIdentityId) ? {} : { '${backupSweepIdentityId}': {} }
     )
   }
   properties: {
@@ -1168,6 +1181,18 @@ resource apiFunctionApp 'Microsoft.Web/sites@2023-12-01' = {
         {
           name: 'BACKUP_CONTAINER'
           value: backupContainerName
+        }
+        {
+          name: 'BACKUP_CLIENT_ID'
+          value: backupSweepIdentityClientId
+        }
+        {
+          name: 'BACKUP_SWEEP_SCHEDULE'
+          value: backupSweepSchedule
+        }
+        {
+          name: 'BACKUP_SWEEP_FULL_SCHEDULE'
+          value: backupSweepFullSchedule
         }
         {
           name: 'INTAKE_STORAGE_ACCOUNT'

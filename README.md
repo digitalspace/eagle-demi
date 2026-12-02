@@ -1627,6 +1627,25 @@ Backup gate: the API refuses every lease until `backupAccountName` is set for th
 the `originals` container (`backupContainerName`, app setting `BACKUP_CONTAINER`), in Archive tier,
 with matching size and MD5. Test and prod both set it.
 
+Two API timers copy missing originals into that container:
+
+| Timer | Setting | Test and prod | Reads |
+|---|---|---|---|
+| `backupSweep` | `BACKUP_SWEEP_SCHEDULE` | `0 */5 * * * *` | rows changed in the last 2 hours |
+| `backupSweepFull` | `BACKUP_SWEEP_FULL_SCHEDULE` | `0 30 3 * * *` | every row with an `s3Key` |
+
+- The bicep parameters are `backupSweepSchedule` and `backupSweepFullSchedule`. An empty
+  `backupSweepSchedule` turns both timers off and attaches no sweep identity.
+- The timers write as `eagle-backup-sweep-<env>`, attached to the API app as a second identity.
+  `BACKUP_CLIENT_ID` holds its client id and is used for blob calls only. `AZURE_CLIENT_ID` stays
+  `demi-identity-<env>`.
+- That identity holds Storage Blob Data Contributor on `originals` only, with a condition that
+  denies blob delete. `azure/modules/document-backup.bicep` creates it, so deploy that module
+  before `main.bicep` sets the schedule.
+- A refused lease with reason `no-backup` is retried after 1 hour. Other reasons wait 24 hours.
+- Alert `demi-backup-sweep-<env>` fires when a `[backup-sweep]` summary line has `failed` above 0,
+  or when no summary line arrives for 3 hours.
+
 **To enable it in an environment**, in that environment's param file:
 
 1. Set `deployPdfTitleWorker = true`. `apiFlexSubnetId` must also be set, because the worker reads
