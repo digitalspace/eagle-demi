@@ -345,7 +345,15 @@ PUBLIC_READS_GATE='
   | "FAIL stage unfinished: \(.) (it threw before reporting counts)"),
   ($sum.unfinished // [] | .[] | . as $s | select(($sum.stages // {}) | has($s))
   | select(($sum.stages[$s].errors // 0) == 0 and ($sum.stages[$s].dropped // 0) == 0)
+  | select(($sum.stages[$s].prune // {}) | .refused == null and (.held // [] | length) == 0
+    and (.failed // [] | length) == 0)
   | "FAIL stage \(.) unfinished, reason unknown"),
+  ($sum.stages.lists.prune // null | select(. != null) |
+    (select(.refused != null) | "FAIL lists prune refused: \(.refused)"),
+    (select((.failed // []) | length > 0) | "FAIL lists prune could not remove \(.failed | join(", "))"),
+    (select((.held // []) | length > 0) | [.held[].id] | join(", ")
+      | if $sum.live == true then "FAIL lists prune held \(.) (other data still names them)"
+        else "NOTE lists prune would hold \(.) (other data still names them)" end)),
   ($sum.stages // {} | to_entries[] | select((.value.errors // 0) == 0 and (.value.dropped // 0) > 0)
   | if $sum.live == true
     then "FAIL \(.key) dropped=\(.value.dropped) in --live (rows whose parent is missing from DEMI)"

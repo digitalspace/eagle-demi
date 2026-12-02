@@ -163,8 +163,7 @@ async function documentAdmission(src, projectIndex) {
 
 // An empty upstream (`searchResults: []`, total 0) passes every completeness gate, so only this cap
 // stops it computing the whole corpus as surplus; `--max-surplus` lifts it.
-const surplusCeiling = (rowCount, maxSurplus) =>
-  Math.max(50, Math.ceil(rowCount * 0.02), maxSurplus || 0);
+const surplusCeiling = (rowCount, maxSurplus) => Math.max(50, Math.ceil(rowCount * 0.02), maxSurplus || 0);
 
 /**
  * Where every surplus id goes. The console preview is capped at 20 — this file is not, because a
@@ -1092,6 +1091,7 @@ module.exports = {
   RECONCILED_STAGES,
   parseArgs,
   surplusOf,
+  surplusCeiling,
   truncatedReads,
   documentAdmission,
   reconcileContainer,

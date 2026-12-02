@@ -14,8 +14,7 @@ const notificationMirror = require('../controllers/nosql/notification');
 const updateMirror = require('../controllers/nosql/update');
 const commentPeriodMirror = require('../controllers/nosql/comment-period');
 const commentMirror = require('../controllers/nosql/comment');
-const { upsertWithRetry } = require('../domain/eagle-push');
-const { eagleBaseAcl } = require('../seed/transform');
+const { mirrorListItem, mirrorList, pruneLists, pruneOwed, pruneLine } = require('./eagle-lists');
 const { systemAccess } = require('../helpers/access-sql');
 const { logger } = require('../utils/logger');
 
@@ -87,37 +86,6 @@ function parseArgs(argv) {
   return args;
 }
 
-// The only mapping this script owns: eagle-api has no List write controller, so no mirror exists.
-// A List item has no parent, so its own read[] is the whole ACL.
-function mirrorListItem(eagleId, doc, read, existing) {
-  return {
-    id: eagleId,
-    eagleId,
-    kind: listsRepo.KINDS.LIST,
-    sourceSystem: 'eagle',
-
-    name: doc.name || '',
-    type: doc.type || '',
-    item: doc.item || '',
-    legislation: doc.legislation ?? null,
-    listOrder: doc.listOrder ?? null,
-
-    isPublished: read.includes('public'),
-    read,
-    sources: { ...(existing && existing.sources), eagle: doc }
-  };
-}
-
-/** The `List` half of the `lists` container, written the way every mirror writes. */
-function mirrorList(eagleId, doc, repo = listsRepo) {
-  const read = eagleBaseAcl(doc.read);
-  return upsertWithRetry(
-    repo,
-    (current) => mirrorListItem(eagleId, doc, read, current),
-    () => repo.readForWrite(eagleId, repo.KINDS.LIST)
-  );
-}
-
 // Consumes the eagle-notify claim: old updates are not news. Live rows only, since a scheduled one
 // still is; the 'backfill' mark also stops a later withdrawal sending a cancellation.
 async function mirrorUpdate(eagleId, doc, deps) {
@@ -137,7 +105,8 @@ async function mirrorUpdate(eagleId, doc, deps) {
 const DATASETS = {
   lists: {
     dataset: 'List',
-    write: (doc, deps) => mirrorList(String(doc._id), doc, deps.listsRepo)
+    write: (doc, deps) => mirrorList(String(doc._id), doc, deps.listsRepo),
+    prune: true
   },
   organizations: {
     dataset: 'Organization',
@@ -208,17 +177,26 @@ async function writeRow(doc, write, args, deps, counts) {
   }
 }
 
-/** One `/search` dataset, page by page — nothing is accumulated. */
+/** One `/search` dataset, page by page; only a pruned stage keeps the ids it saw. */
 async function backfillDataset(stage, args, deps) {
-  const { dataset, write } = DATASETS[stage];
+  const { dataset, write, prune } = DATASETS[stage];
   const counts = newCounts();
-  await deps.sources.fetchAllPages(deps.sources.EAGLE_API_BASE, dataset, {
+  const fetchedIds = prune ? new Set() : null;
+  const fetch = await deps.sources.fetchAllPages(deps.sources.EAGLE_API_BASE, dataset, {
     accumulate: false,
     onPage: async (items) => {
-      for (const doc of items) await writeRow(doc, write, args, deps, counts);
+      for (const doc of items) {
+        // Before the --since filter: a row it skips is still served, so it must not read as gone.
+        if (fetchedIds) fetchedIds.add(String(doc._id));
+        await writeRow(doc, write, args, deps, counts);
+      }
     }
   });
-  return counts;
+  if (!prune) return { counts };
+  return {
+    counts,
+    prune: await pruneLists({ fetchedIds, fetch, counts, live: args.live, deps: { repo: deps.listsRepo, ...deps.listPrune } })
+  };
 }
 
 // `count=true` makes the body a bare array with the total in x-total-count. Both are checked: a
@@ -328,7 +306,8 @@ async function backfillComments(args, deps, state) {
  * The whole run.
  *
  * @param {string[]} argv
- * @param {object} [overrides] test seam: any of the modules named in `defaults` below
+ * @param {object} [overrides] test seam: any of the modules named in `defaults` below, or `listPrune`
+ *   (`pruneLists` deps)
  */
 async function backfill(argv = [], overrides = {}) {
   const args = parseArgs(argv);
@@ -367,21 +346,24 @@ async function runStages(args, deps, state, summary) {
     }
 
     let counts;
+    let prune;
     try {
-      counts = stage === 'comments'
-        ? await backfillComments(args, deps, state)
-        : await backfillDataset(stage, args, deps);
+      ({ counts, prune } = stage === 'comments'
+        ? { counts: await backfillComments(args, deps, state) }
+        : await backfillDataset(stage, args, deps));
     } catch (err) {
       summary.unfinished.push(stage);
       throw err;
     }
 
-    summary.stages[stage] = counts;
-    if (!stageFinished(counts)) summary.unfinished.push(stage);
+    const finished = stageFinished(counts) && !pruneOwed(prune, args.live);
+    summary.stages[stage] = prune ? { ...counts, prune } : counts;
+    if (!finished) summary.unfinished.push(stage);
     logger.info(stageLine(stage, counts, args.live));
+    if (prune) logger.info(pruneLine(prune, args.live));
 
-    // Checkpoint only clean stages: errors or drops mean rows are still owed.
-    if (args.live && stageFinished(counts)) {
+    // Checkpoint only clean stages: errors, drops or an owed prune mean rows are still owed.
+    if (args.live && finished) {
       // Spread the stage's own entry back in: the comment stage keeps its per-period checkpoint
       // there, and overwriting it would make the next run walk every period again.
       state[stage] = { ...state[stage], completedAt: new Date().toISOString(), ...counts };
@@ -405,12 +387,17 @@ module.exports = {
 
 if (require.main === module) {
   const { initCosmosClient } = require('../db/cosmos-nosql');
+  const auditHelpers = require('../utils/audit');
 
   initCosmosClient();
   backfill(process.argv.slice(2))
-    .then(() => process.exit(0))
-    .catch((err) => {
+    .then(() => 0, (err) => {
       logger.error(err.message);
-      process.exit(1);
+      return 1;
+    })
+    .then(async (code) => {
+      // Audit rows buffer behind an unref'd timer, so process.exit would drop the prune's delete trail.
+      await auditHelpers.flush().catch(err => logger.error(`[backfill] audit flush: ${err.message}`));
+      process.exit(code);
     });
 }

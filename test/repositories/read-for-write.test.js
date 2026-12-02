@@ -234,9 +234,10 @@ test('readForWrite is reached only from the mirror write paths', () => {
     'repositories/users.js',
     // The archive restore: it must see a sealed row's pdfTitle record to refuse or update it.
     'scripts/restore-originals.js',
+    // The List backfill replaces a stored row whatever its level, as every mirror does.
+    'scripts/eagle-lists.js',
     // Repair clears `syncOut.<target>.sentVersion` on the row so the worker resends it, sealed or not.
     'scripts/reconcile-engage.js',
-    'scripts/seed-public-reads.js',
     // The Track push matches a row by its Eagle id and its `eagle-<id>` twin, as the run's full list does.
     'scripts/sync-track-projects.js',
     // Track's work, phase and event writes, and the nightly works pass: each must find a hidden project row.

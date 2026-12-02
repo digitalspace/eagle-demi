@@ -96,14 +96,42 @@ units and nothing else.
 ## After a List migration in eagle-api
 
 A migration writes to Mongo directly and fires no push, so DEMI hears nothing. Run the list stage
-against the environment the migration ran in:
+against the environment the migration ran in, dry first:
 
 ```bash
+npm run db:seed-public-reads -- --only lists
 npm run db:seed-public-reads -- --live --only lists
 ```
 
 The state file will already hold a completed `lists` entry from the first backfill. `--only lists`
 runs it anyway.
+
+### Removing Lists eagle-api does not serve
+
+After it writes, the list stage removes stored `List` rows whose `eagleId` was not in the fetch. It
+looks only at the `List` partition, and only at rows with an `eagleId` and `sourceSystem: 'eagle'`.
+Other rows are counted as `notEagle` and left alone. A dry run names the rows in `wouldRemove` and
+removes nothing. Read that list, and check the `eagle` source in the summary, before `--live`:
+eagle-api's public search leaves out a List that became staff-only, so it shows up here too.
+
+```
+[backfill] lists prune: inDemi=232 notInSource=14 removed=14 skipped=0 failed=0 held=0 refused=no
+```
+
+The prune refuses, and reads nothing from Cosmos, when the fetch cannot prove it saw every List: a
+row failed to mirror, eagle-api sent no total, or it sent no Lists. It also refuses when more rows
+are missing than the reconcile ceiling allows (50, or 2% of the stored Lists).
+
+A row is `held`, not removed, while other data still names its id: a document's `typeId`,
+`milestoneId`, `projectPhaseId` or `documentAuthorTypeId`, a comment period's `milestone`, any
+field of a project or a work, or the phase and works catalogs. `held` lists each id with the
+containers that name it. Repoint or remove those references, then run the stage again.
+
+A live run that refused, held a row or failed a delete leaves `lists` in `unfinished` and off the
+checkpoint. Before each delete, the row is written whole, one JSON line per row, to the log named by
+`log` in the summary (`RECONCILE_LOG`, else `reconcile-<time>.ndjson` in `/home` or the working
+directory). The log can also hold a row whose delete failed. To restore a row, upsert that line into
+the `lists` container. Each removal is also audited as `list.delete`.
 
 ## Legacy Updates with no or empty read
 
