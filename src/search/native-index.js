@@ -147,9 +147,10 @@ const INDEX_MAPS = Object.freeze({
       documentAuthor: 'documentAuthorSort'
     },
     contains: { displayName: NAME_CONTAINS_FIELDS.Document },
-    // Most rows hold sortOrder 0, so the staff order falls back to newest first, then by name.
-    tiebreaks: { sortOrder: 'datePosted desc, displayNameSort asc' },
-    defaultOrderby: 'datePosted desc',
+    // Most rows hold sortOrder 0, so the staff order falls back to newest first, then by name. Uploads
+    // share their day's midnight `datePosted`; Eagle rows hold no `createdAt` and keep their `id` order.
+    tiebreaks: { sortOrder: () => 'datePosted desc, displayNameSort asc', datePosted: dir => `createdAt ${dir}` },
+    defaultOrderby: 'datePosted desc, createdAt desc',
     // Cosmos indexes no `datePosted` or `displayName` and cannot compare typed values held as
     // strings, so it serves only one project's plain list and an `ids=` read.
     cosmosServes: parsed => !parsed.q && !parsed.sort && !typedFilter(INDEX_MAPS.documents, parsed) &&
@@ -270,15 +271,15 @@ function indexFilter(map, parsed, access, acl = filterFor(access, map.partitionF
 }
 
 /**
- * `$orderby`: the sort column and its `tiebreaks` entry, else relevance with `q`, else the map's
- * default; then `id` so pages never overlap and score ties order as on the envelope route.
+ * `$orderby`: the sort column and its `tiebreaks` entry for that direction, else relevance with `q`, else
+ * the map's default; then `id` so pages never overlap and score ties order as on the envelope route.
  */
 function indexOrderby(map, parsed) {
   if (!parsed.sort) return `${parsed.q ? 'search.score() desc' : map.defaultOrderby}, id`;
   const column = map.sorts[parsed.sort.field];
   if (!column) throw badRequest(`cannot sort on ${parsed.sort.field} here`);
-  const tiebreak = (map.tiebreaks || {})[parsed.sort.field];
-  return `${column} ${parsed.sort.desc ? 'desc' : 'asc'}, ${tiebreak ? `${tiebreak}, ` : ''}id`;
+  const dir = parsed.sort.desc ? 'desc' : 'asc';
+  return [`${column} ${dir}`, map.tiebreaks?.[parsed.sort.field]?.(dir), 'id'].filter(Boolean).join(', ');
 }
 
 /** Every searched field visible to this caller on the row's own dials. */

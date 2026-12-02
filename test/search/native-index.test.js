@@ -144,11 +144,13 @@ test('OData builder', async (t) => {
       /cannot filter on isFeatured here/);
   });
 
-  await t.test('every paged sort column is sortable in its index definition', () => {
+  await t.test('every paged sort, tie-break and default column is sortable in its index definition', () => {
     for (const [index, map] of Object.entries(INDEX_MAPS).filter(([, map]) => map.paged)) {
       const file = path.join(__dirname, '..', '..', 'azure', 'search', 'indexes', `${index}.json`);
       const sortable = new Set(JSON.parse(fs.readFileSync(file, 'utf8')).fields.filter(f => f.sortable).map(f => f.name));
-      assert.deepStrictEqual(Object.values(map.sorts).filter(column => !sortable.has(column)), [], index);
+      const orderbys = [map.defaultOrderby, ...Object.values(map.tiebreaks || {}).flatMap(tb => [tb('asc'), tb('desc')])];
+      const columns = [...Object.values(map.sorts), ...orderbys.flatMap(o => o.split(',').map(part => part.trim().split(' ')[0]))];
+      assert.deepStrictEqual(columns.filter(column => !sortable.has(column)), [], index);
     }
   });
 
@@ -605,10 +607,10 @@ test('documents list over the paged index', async (t) => {
     assert.strictEqual(searches.length + queries.length, 0);
   });
 
-  await t.test('no q and no sort orders datePosted desc, id', async (t) => {
+  await t.test('no q and no sort orders datePosted desc, createdAt desc, id', async (t) => {
     const { searches } = fakeDocStores(t);
     await callDocs('typeId=t1');
-    assert.strictEqual(searches[0].orderby, 'datePosted desc, id');
+    assert.strictEqual(searches[0].orderby, 'datePosted desc, createdAt desc, id');
   });
 
   await t.test('q with no sort orders by relevance then id', async (t) => {

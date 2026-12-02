@@ -2976,7 +2976,9 @@ paths:
           description: >-
             Sort key, `-` prefix for descending. Default is index rank with `q`, newest
             `datePosted` first on another index-paged list, and by id on one project's plain list
-            or an `ids` read. `sortOrder` is the staff-set document order mirrored from Eagle;
+            or an `ids` read. Rows with the same `datePosted` come in upload order, in the same
+            direction as the sort; rows with no upload time (Eagle-era) come after them descending
+            and before them ascending. `sortOrder` is the staff-set document order mirrored from Eagle;
             rows with the same value come newest `datePosted` first, then by `displayName`.
             `type`, `milestone`, `projectPhase` and `documentAuthorType` sort by the List label.
             `documentAuthor` sorts without regard to case. `isPublished` and `isFeatured` sort false
