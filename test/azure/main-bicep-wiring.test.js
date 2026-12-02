@@ -569,22 +569,16 @@ test('the eagle-notify key is optional in the vault and empty where it was never
 
 // A host with no secret looks configured and pushes nothing; a secret with no host is a credential
 // nobody reads.
-test('test names both the eagle-notify host and its vault secret', () => {
-  const base = /^param notifyApiBase = '([^']*)'$/m.exec(TEST_PARAMS);
-  assert.ok(base, 'test must state notifyApiBase');
-  assert.notStrictEqual(base[1], '', 'test announces to eagle-notify, so it must name the host');
-  assert.match(TEST_PARAMS, /^\s+'notify-api-key'$/m,
-    'and name notify-api-key in optionalSecretNames, or NOTIFY_API_KEY deploys empty and the push ' +
-    'is dark while the host says otherwise');
-});
-
-test('prod names neither the eagle-notify host nor its vault secret', () => {
-  const base = /^param notifyApiBase = '([^']*)'$/m.exec(PROD_PARAMS);
-  assert.ok(base, 'prod must state notifyApiBase, empty or otherwise');
-  assert.strictEqual(base[1], '', 'prod has no eagle-notify to announce to yet');
-  assert.doesNotMatch(PROD_PARAMS, /'notify-api-key'/,
-    'naming the secret prod never set makes the deploy check demand a credential prod does not use');
-});
+for (const [env, params] of [['test', TEST_PARAMS], ['prod', PROD_PARAMS]]) {
+  test(`${env} names both the eagle-notify host and its vault secret`, () => {
+    const base = /^param notifyApiBase = '([^']*)'$/m.exec(params);
+    assert.ok(base, `${env} must state notifyApiBase`);
+    assert.notStrictEqual(base[1], '', `${env} announces to eagle-notify, so it must name the host`);
+    assert.match(params, /^\s+'notify-api-key'$/m,
+      'and name notify-api-key in optionalSecretNames, or NOTIFY_API_KEY deploys empty and the push ' +
+      'is dark while the host says otherwise');
+  });
+}
 
 // The PDF title worker's key is set by hand, so the app must not deploy where the vault was never
 // said to hold it: the Key Vault reference would stay unresolved and every run would 401.
