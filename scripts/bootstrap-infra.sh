@@ -7,13 +7,14 @@ usage() {
   cat <<'EOF'
 Usage: scripts/bootstrap-infra.sh [--dry-run] --env <test|prod> <resource-group>
   --dry-run       print the roles and every Azure write instead of running them; reads nothing
-                  from Azure
+                  from Azure or GitHub, and shows the default OIDC subject prefix
   --env           test: a plan identity for test-infra-plan (pull requests) and a deploy identity
                   for test-infra. prod: a deploy identity for prod-infra only, since no pull
                   request runs against prod
   resource-group  the group scripts/lib/azure-env.sh names for that environment
-Run by hand, once per environment, as someone who can create roles and role assignments there.
-Rerunning updates the roles and assignments in place. Rerun after a deploy creates an identity the
+Run by hand, once per environment, as someone who can create roles and role assignments there,
+with gh signed in: the federated credential subject uses the repo's OIDC prefix read from GitHub.
+Rerunning updates the roles, assignments and federated credentials in place. Rerun after a deploy creates an identity the
 templates grant roles to: the deploy identity may grant Azure roles only to principals that existed
 here. That limit does not cover Cosmos data-plane role assignments, which the templates deploy.
 EOF
@@ -42,8 +43,7 @@ if [ "$1" != "$RESOURCE_GROUP" ]; then
 fi
 
 REPO='digitalspace/eagle-demi'
-# The digitalspace org template puts org and repo ids in the subject; plain repo:org/repo fails.
-SUBJECT_PREFIX='repo:digitalspace@59700526/eagle-demi@1258617081'
+SUBJECT_PREFIX="repo:${REPO}"
 RG_ID="/subscriptions/${SUBSCRIPTION}/resourceGroups/${RESOURCE_GROUP}"
 PLAN_IDENTITY="eagle-demi-infra-plan-${ENVIRONMENT}"
 INFRA_IDENTITY="eagle-demi-infra-${ENVIRONMENT}"
@@ -321,6 +321,15 @@ print(json.dumps({"properties": {"roleName": name, "type": "CustomRole", "descri
 
 check_grantable
 check_grantees
+
+# The token's subject follows the repo's OIDC settings; a credential with any other prefix fails
+# with AADSTS700213, so read it rather than assume the default.
+if [ "$DRY_RUN" = 0 ]; then
+  command -v gh >/dev/null || fail "gh is missing; it reads the OIDC subject prefix of ${REPO}"
+  SUBJECT_PREFIX=$(gh api "repos/${REPO}/actions/oidc/customization/sub" --jq .sub_claim_prefix) \
+    || fail "reading the OIDC subject prefix of ${REPO} with gh failed"
+  [[ $SUBJECT_PREFIX == repo:* ]] || fail "gh returned no OIDC subject prefix for ${REPO}: '${SUBJECT_PREFIX}'"
+fi
 
 # A dummy key: the param file needs one to compile, and neither subnets nor principals depend on it.
 PARAM_FILE="${REPO_ROOT}/azure/main.${ENVIRONMENT}.bicepparam"

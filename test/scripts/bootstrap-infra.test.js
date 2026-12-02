@@ -20,7 +20,7 @@ const subnet = '/subscriptions/s/resourceGroups/net/providers/Microsoft.Network/
 console.log(JSON.stringify({ parametersJson: JSON.stringify({ parameters: { peSubnetId: { value: subnet } } }) }));
 `;
 
-function dryRunNotActions() {
+function dryRun() {
   const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'bootstrap-infra-'));
   fs.writeFileSync(path.join(bin, 'az'), FAKE_AZ, { mode: 0o755 });
   const r = spawnSync('bash', [path.join(REPO, 'scripts/bootstrap-infra.sh'), '--dry-run', '--env', 'test', 'c4b0a8-test-rg'], {
@@ -29,8 +29,10 @@ function dryRunNotActions() {
   });
   fs.rmSync(bin, { recursive: true, force: true });
   assert.strictEqual(r.status, 0, r.stderr);
-  return [...r.stdout.matchAll(/^ {2}notAction {2}(\S+)$/gm)].map(m => m[1]);
+  return r.stdout;
 }
+
+const dryRunNotActions = () => [...dryRun().matchAll(/^ {2}notAction {2}(\S+)$/gm)].map(m => m[1]);
 
 // Azure matches actions case-insensitively, and `*` spans any number of segments.
 const deniedBy = notActions => op => notActions.some(p =>
@@ -63,4 +65,12 @@ test('the deploy role still allows the API Management writes azure/modules/apim.
     `${APIM}/products/policies/write`,
   ];
   assert.deepStrictEqual(templateWrites.filter(denied), []);
+});
+
+test('the federated credentials trust the plain repo subject, which this repo presents', () => {
+  const subjects = [...dryRun().matchAll(/--subject (\S+)/g)].map(m => m[1]);
+  assert.deepStrictEqual(subjects, [
+    'repo:digitalspace/eagle-demi:environment:test-infra-plan',
+    'repo:digitalspace/eagle-demi:environment:test-infra',
+  ]);
 });

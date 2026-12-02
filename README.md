@@ -1321,7 +1321,10 @@ Anyone who can push a `v*` tag can apply prod. The repository admin sets two thi
 - a tag ruleset on `v*` that limits who creates those tags
 
 `scripts/bootstrap-infra.sh` creates the identities, roles and federated credentials. A person with
-rights to create roles and identities runs it. The deploy identity's role cannot list storage, Cosmos,
+rights to create roles and identities runs it, with `gh` signed in. Each credential's subject is
+the repository's OIDC subject prefix, read from GitHub, plus `:environment:<github environment>`.
+
+The deploy identity's role cannot list storage, Cosmos,
 search, Foundry or function keys, or API Management secrets.
 
 The deploy identity grants and removes Azure role assignments only under a condition. The role must
