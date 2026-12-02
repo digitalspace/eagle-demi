@@ -127,6 +127,18 @@ for (const [state, pdfTitle] of Object.entries(HELD)) {
   });
 }
 
+// Held forever, the new file would never be archived and its leases would be refused with no-backup.
+test('a titled record made for a replaced file does not hold the current file', async (t) => {
+  logs(t);
+  const { result, originals } = sweep({
+    rows: [{ id: 'd1', s3Key: 'p1/a.pdf', pdfTitle: { status: 'titled', sourceKey: 'p1/old.pdf' } }],
+    objects: { 'p1/a.pdf': { body: PDF } }
+  });
+
+  assert.strictEqual((await result).copied, 1);
+  assert.ok(originals.blobs.get('p1/a.pdf').body.equals(PDF));
+});
+
 test('the recent pass reads only rows whose _ts is within the last 2 hours', async (t) => {
   logs(t);
   const { result, specs } = sweep({ rows: [] });
