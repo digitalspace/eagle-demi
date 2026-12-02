@@ -117,22 +117,22 @@ async function listVisible(access, opts = {}) {
 
 /**
  * Every chunk of one document, from Cosmos: the index never selects chunk `content`. Sorted here by
- * page then index, since no ORDER BY survives paging; `max` caps the partition drain.
+ * page then index, since no ORDER BY survives paging.
  */
-async function allForDocument(access, documentId, { max = 2000 } = {}) {
+async function allForDocument(access, documentId) {
   const rows = [];
   let continuationToken;
   do {
     const page = await listVisible(access, { documentId, pageSize: 1000, continuationToken });
     for (const row of page.items) rows.push(row);
     continuationToken = page.continuationToken;
-  } while (continuationToken && rows.length < max);
+  } while (continuationToken);
 
   rows.sort((a, b) =>
     ((a.pageNumber ?? 0) - (b.pageNumber ?? 0)) ||
     ((a.chunkIndex ?? 0) - (b.chunkIndex ?? 0)));
 
-  return rows.slice(0, max);
+  return rows;
 }
 
 async function getById(access, id, documentId) {
