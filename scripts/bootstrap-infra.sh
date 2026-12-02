@@ -13,7 +13,8 @@ Usage: scripts/bootstrap-infra.sh [--dry-run] --env <test|prod> <resource-group>
                   request runs against prod
   resource-group  the group scripts/lib/azure-env.sh names for that environment
 Run by hand, once per environment, as someone who can create roles and role assignments there.
-Rerunning updates the roles and assignments in place.
+Rerunning updates the roles and assignments in place. Rerun after a deploy creates an identity the
+templates grant roles to: the deploy identity may grant roles only to principals that existed here.
 EOF
 }
 
@@ -84,9 +85,37 @@ DEPLOY_ACTIONS=(
   'Microsoft.Authorization/roleAssignments/write'
   'Microsoft.Authorization/roleAssignments/delete'
 )
+# The templates call no list*() function and the vault uses RBAC, so none of these is needed. Kept:
+# Microsoft.Web/sites/config/list/action, which infra-postdeploy.sh and check-api-functions.sh use.
 DEPLOY_NOT_ACTIONS=(
   'Microsoft.Compute/virtualMachines/runCommand/action'
   'Microsoft.Compute/virtualMachines/runCommands/*'
+  'Microsoft.Storage/storageAccounts/listkeys/action'
+  'Microsoft.Storage/storageAccounts/regeneratekey/action'
+  'Microsoft.Storage/storageAccounts/listAccountSas/action'
+  'Microsoft.Storage/storageAccounts/listServiceSas/action'
+  'Microsoft.Storage/storageAccounts/localusers/listKeys/action'
+  'Microsoft.Storage/storageAccounts/localusers/regeneratePassword/action'
+  'Microsoft.DocumentDB/databaseAccounts/listKeys/action'
+  'Microsoft.DocumentDB/databaseAccounts/readonlykeys/action'
+  'Microsoft.DocumentDB/databaseAccounts/readonlykeys/read'
+  'Microsoft.DocumentDB/databaseAccounts/listConnectionStrings/action'
+  'Microsoft.DocumentDB/databaseAccounts/regenerateKey/action'
+  'Microsoft.Search/searchServices/listAdminKeys/action'
+  'Microsoft.Search/searchServices/listQueryKeys/action'
+  'Microsoft.Search/searchServices/createQueryKey/action'
+  'Microsoft.Search/searchServices/regenerateAdminKey/action'
+  'Microsoft.CognitiveServices/accounts/listKeys/action'
+  'Microsoft.CognitiveServices/accounts/regenerateKey/action'
+  'Microsoft.KeyVault/vaults/accessPolicies/write'
+  'Microsoft.KeyVault/vaults/deploy/action'
+  'Microsoft.Web/sites/host/listkeys/action'
+  'Microsoft.Web/sites/host/functionkeys/write'
+  'Microsoft.Web/sites/host/systemkeys/write'
+  'Microsoft.Web/sites/functions/listkeys/action'
+  'Microsoft.Web/sites/functions/listsecrets/action'
+  'Microsoft.Web/sites/functions/keys/write'
+  'Microsoft.Web/sites/publishxml/*'
 )
 # The roles azure/main.bicep grants; the deploy identity may grant or revoke these and no other.
 # check_grantable fails when the templates and this list differ.
@@ -109,20 +138,96 @@ GRANTABLE=(
   'fbdf93bf-df7d-467e-a4d2-9458aa1360c8 Cosmos DB Account Reader Role'
 )
 
-# Every role GUID in main.bicep and the modules it calls. The 00000000-... ids are Cosmos data-plane
-# sqlRoleDefinitions, which ARM roleAssignments never see.
+# Who the templates grant roles to: <principalId expression in a role assignment> <source>. uami: and
+# apim: names get -<env> and are read from Azure; param: values come from the param file.
+GRANTEES=(
+  'identityPrincipalId uami:demi-identity'
+  'apiPrincipalId uami:demi-identity'
+  'jobIdentity.properties.principalId uami:demi-extract-identity'
+  'workerIdentity.properties.principalId uami:demi-pdf-title-identity'
+  'rotatorIdentity.properties.principalId uami:demi-rotator-identity'
+  'intakeIdentity.properties.principalId uami:demi-intake'
+  'apim.identity.principalId apim:demi-apim'
+  'readerPrincipalId param:readerPrincipalId'
+  'uploaderPrincipalId param:frontendUploaderPrincipalId'
+  'entraSshPrincipalId param:devboxEntraSshPrincipalId'
+  'indexerPrincipalId param:existingSearchIndexerPrincipalId'
+)
+CORE_IDENTITY="demi-identity-${ENVIRONMENT}"
+
+TEMPLATES=("${REPO_ROOT}/azure/main.bicep")
+mapfile -t -O 1 TEMPLATES < <(grep -oE "'\./modules/[a-z-]+\.bicep'" "${REPO_ROOT}/azure/main.bicep" \
+  | tr -d "'" | sort -u | sed "s|^\.|${REPO_ROOT}/azure|")
+
+# check_drift <list name> <from templates> <from list>: exits when the two differ.
+check_drift() {
+  [ "$2" = "$3" ] && return 0
+  echo "$1 differs from azure/main.bicep and its modules (< templates, > list):" >&2
+  diff <(echo "$2") <(echo "$3") | grep '^[<>]' >&2
+  exit 1
+}
+
+# Every role GUID in the templates. The 00000000-... ids are Cosmos data-plane sqlRoleDefinitions,
+# which ARM roleAssignments never see.
 check_grantable() {
-  local -a files
-  mapfile -t files < <(grep -oE "'\./modules/[a-z-]+\.bicep'" "${REPO_ROOT}/azure/main.bicep" \
-    | tr -d "'" | sort -u | sed "s|^\.|${REPO_ROOT}/azure|")
-  local used listed
-  used=$(grep -ohE '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' \
-    "${REPO_ROOT}/azure/main.bicep" "${files[@]}" | grep -v '^00000000-' | sort -u)
-  listed=$(printf '%s\n' "${GRANTABLE[@]}" | cut -d' ' -f1 | sort -u)
-  if [ "$used" != "$listed" ]; then
-    echo "GRANTABLE differs from the role GUIDs in azure/main.bicep and its modules (< templates, > list):" >&2
-    diff <(echo "$used") <(echo "$listed") | grep '^[<>]' >&2
-    exit 1
+  check_drift GRANTABLE \
+    "$(grep -ohE '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' "${TEMPLATES[@]}" | grep -v '^00000000-' | sort -u)" \
+    "$(printf '%s\n' "${GRANTABLE[@]}" | cut -d' ' -f1 | sort -u)"
+}
+
+# Every principalId expression inside an ARM role assignment resource in the templates.
+check_grantees() {
+  check_drift GRANTEES \
+    "$(awk "/^resource [A-Za-z0-9_]+ 'Microsoft.Authorization\/roleAssignments@/{f=1} f && /^}/{f=0} f && /^ *principalId:/{print \$2}" "${TEMPLATES[@]}" | sort -u)" \
+    "$(printf '%s\n' "${GRANTEES[@]}" | cut -d' ' -f1 | sort -u)"
+}
+
+fail() { echo "$*" >&2; exit 1; }
+
+# Sets GRANTEE_IDS. A missing module identity is left out: its module is off here, or its first deploy
+# stops at the role grant and this script runs again after.
+resolve_grantees() {
+  local source kind name id uamis='' apims='' indexer_rid live
+  GRANTEE_IDS=()
+  if [ "$DRY_RUN" = 0 ]; then
+    uamis=$(az identity list --subscription "$SUBSCRIPTION" -g "$RESOURCE_GROUP" --query '[].[name, principalId]' -o tsv) \
+      || fail "listing identities in ${RESOURCE_GROUP} failed"
+    apims=$(az resource list --subscription "$SUBSCRIPTION" -g "$RESOURCE_GROUP" --resource-type Microsoft.ApiManagement/service \
+      --query '[].[name, identity.principalId]' -o tsv) || fail "listing API Management in ${RESOURCE_GROUP} failed"
+  fi
+  for source in $(printf '%s\n' "${GRANTEES[@]}" | cut -d' ' -f2 | sort -u); do
+    kind=${source%%:*} name=${source#*:}
+    if [ "$kind" = param ]; then
+      id=$(jq -r --arg k "$name" '.parameters[$k].value // empty' <<<"$PARAMS_JSON")
+      [ -n "$id" ] && GRANTEE_IDS+=("$id") && echo "  ${name} ${id}"
+      continue
+    fi
+    name="${name}-${ENVIRONMENT}"
+    if [ "$DRY_RUN" = 1 ]; then
+      id="<${name} principal-id>"
+    elif [ "$kind" = uami ]; then
+      id=$(awk -v n="$name" '$1 == n {print $2}' <<<"$uamis")
+    else
+      id=$(awk -v n="$name" '$1 == n {print $2}' <<<"$apims")
+    fi
+    if [ -z "$id" ] && [ "$name" = "$CORE_IDENTITY" ]; then
+      fail "${name} does not exist in ${RESOURCE_GROUP}. On a new environment, create it first, then rerun:
+  az deployment group create -g ${RESOURCE_GROUP} -f azure/modules/identity.bicep -p environmentName=${ENVIRONMENT} tags={}"
+    fi
+    if [ -z "$id" ]; then
+      echo "  ! ${name} does not exist, so no role can be granted to it; rerun after a deploy creates it"
+      continue
+    fi
+    GRANTEE_IDS+=("$id")
+    echo "  ${name} ${id}"
+  done
+
+  # The cross-group search identity: the param file holds both its resource id and its principal id.
+  indexer_rid=$(jq -r '.parameters.existingSearchIndexerIdentityId.value // empty' <<<"$PARAMS_JSON")
+  if [ -n "$indexer_rid" ] && [ "$DRY_RUN" = 0 ]; then
+    live=$(az identity show --ids "$indexer_rid" --query principalId -o tsv) || fail "cannot read ${indexer_rid}; it must exist first"
+    [ "$live" = "$(jq -r '.parameters.existingSearchIndexerPrincipalId.value' <<<"$PARAMS_JSON")" ] \
+      || fail "existingSearchIndexerPrincipalId in ${PARAM_FILE##*/} is not the principal of ${indexer_rid##*/} (${live})"
   fi
 }
 
@@ -197,15 +302,16 @@ print(json.dumps({"properties": {"roleName": name, "type": "CustomRole", "descri
 }
 
 check_grantable
+check_grantees
+
+# A dummy key: the param file needs one to compile, and neither subnets nor principals depend on it.
+PARAM_FILE="${REPO_ROOT}/azure/main.${ENVIRONMENT}.bicepparam"
+PARAMS_JSON=$(DEVBOX_SSH_PUBLIC_KEY='ssh-ed25519 AAAA' \
+  az bicep build-params --file "$PARAM_FILE" --stdout --only-show-errors | jq -r .parametersJson)
 
 # Every subnet the deployment joins (private endpoints, VNet integration, Container Apps, devbox NIC).
-# A dummy key: the param file needs one to compile, and no subnet depends on it.
-PARAM_FILE="${REPO_ROOT}/azure/main.${ENVIRONMENT}.bicepparam"
-mapfile -t SUBNETS < <(DEVBOX_SSH_PUBLIC_KEY='ssh-ed25519 AAAA' \
-  az bicep build-params --file "$PARAM_FILE" --stdout --only-show-errors | python3 -c '
-import json, sys
-p = json.loads(json.load(sys.stdin)["parametersJson"])["parameters"]
-print("\n".join(sorted({v["value"] for k, v in p.items() if k.endswith("SubnetId") and v.get("value")})))')
+mapfile -t SUBNETS < <(jq -r '.parameters | to_entries[] | select(.key | endswith("SubnetId"))
+  | .value.value // empty | select(. != "")' <<<"$PARAMS_JSON" | sort -u)
 [ "${#SUBNETS[@]}" -gt 0 ] || { echo "${PARAM_FILE}: no subnet ids" >&2; exit 1; }
 NETWORK_RG_ID=$(rg_of "${SUBNETS[0]}")
 for subnet in "${SUBNETS[@]}"; do
@@ -215,16 +321,26 @@ for subnet in "${SUBNETS[@]}"; do
 done
 
 ROLE_NAME="eagle-demi-infra-${ENVIRONMENT}"
-CONDITION_GUIDS="{$(printf '%s\n' "${GRANTABLE[@]}" | cut -d' ' -f1 | paste -sd, | sed 's/,/, /g')}"
-CONDITION="((!(ActionMatches{'Microsoft.Authorization/roleAssignments/write'})) OR (@Request[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals ${CONDITION_GUIDS})) AND ((!(ActionMatches{'Microsoft.Authorization/roleAssignments/delete'})) OR (@Resource[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals ${CONDITION_GUIDS}))"
 
 echo "Deploy role ${ROLE_NAME} on ${RESOURCE_GROUP}"
 printf '  action     %s\n' "${DEPLOY_ACTIONS[@]}"
 printf '  notAction  %s\n' "${DEPLOY_NOT_ACTIONS[@]}"
-echo "  roleAssignments write and delete only for:"
+echo "  roleAssignments write and delete only for these roles:"
 printf '    %s\n' "${GRANTABLE[@]}"
+echo "  and only to these principals:"
+resolve_grantees
 echo "Subnet join on ${NETWORK_RG_ID##*/}:"
 printf '  %s\n' "${SUBNETS[@]##*/}"
+echo
+
+guid_set() { echo "{$(printf '%s\n' "$@" | sort -u | paste -sd, | sed 's/,/, /g')}"; }
+ROLES=$(guid_set "${GRANTABLE[@]%% *}")
+WHO=$(guid_set "${GRANTEE_IDS[@]}")
+CONDITION="((!(ActionMatches{'Microsoft.Authorization/roleAssignments/write'})) OR (@Request[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals ${ROLES} AND @Request[Microsoft.Authorization/roleAssignments:PrincipalId] ForAnyOfAnyValues:GuidEquals ${WHO})) AND ((!(ActionMatches{'Microsoft.Authorization/roleAssignments/delete'})) OR (@Resource[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals ${ROLES} AND @Resource[Microsoft.Authorization/roleAssignments:PrincipalId] ForAnyOfAnyValues:GuidEquals ${WHO}))"
+# Azure caps a role assignment condition at 8 KB.
+[ "${#CONDITION}" -le 8192 ] || fail "the condition is ${#CONDITION} bytes, over the 8 KB limit"
+echo "Condition (${#CONDITION} bytes):"
+echo "  ${CONDITION}"
 echo
 
 if [ "$DRY_RUN" = 1 ]; then
@@ -236,6 +352,7 @@ fi
 if [ "$ENVIRONMENT" = test ]; then
   echo "[plan] ${PLAN_IDENTITY}: Reader and a what-if role on ${RESOURCE_GROUP}"
   identity "$PLAN_IDENTITY" "$PLAN_ENV"
+  PLAN_PRINCIPAL_ID=$PRINCIPAL_ID
   assign "$RG_ID" "$READER" "$PRINCIPAL_ID"
   # what-if with --validation-level ProviderNoRbac needs only read access on each resource.
   custom_role eagle-demi-infra-whatif "eagle-demi-infra-plan-${ENVIRONMENT}" \
@@ -246,6 +363,11 @@ fi
 echo "[deploy] ${INFRA_IDENTITY}: ${ROLE_NAME} on ${RESOURCE_GROUP}, role grants limited by condition"
 identity "$INFRA_IDENTITY" "$INFRA_ENV"
 INFRA_PRINCIPAL_ID=$PRINCIPAL_ID
+for id in "${GRANTEE_IDS[@]}"; do
+  case "$id" in "$INFRA_PRINCIPAL_ID"|"${PLAN_PRINCIPAL_ID:-$INFRA_PRINCIPAL_ID}")
+    fail "${id} is the deploy or plan identity; the condition must never let it grant roles to itself" ;;
+  esac
+done
 custom_role eagle-demi-infra "$ROLE_NAME" 'Deploy azure/main.bicep from GitHub Actions.' "$RG_ID" \
   "${DEPLOY_ACTIONS[@]}" -- "${DEPLOY_NOT_ACTIONS[@]}"
 assign "$RG_ID" "$ROLE_GUID" "$INFRA_PRINCIPAL_ID" "$CONDITION"
@@ -271,7 +393,7 @@ for env in "${envs[@]}"; do
   case "$env" in
     test-infra-plan) policy='no deployment policy (pull requests run here)' ;;
     test-infra) policy='deployment branch policy: main only' ;;
-    prod-infra) policy='deployment tag policy: v* only' ;;
+    prod-infra) policy='deployment tag policy: v* only; required reviewers' ;;
   esac
   identity_name=$INFRA_IDENTITY
   [ "$env" = "$PLAN_ENV" ] && identity_name=$PLAN_IDENTITY
@@ -286,4 +408,6 @@ OUT
 done
 if [ "$ENVIRONMENT" = test ]; then
   echo "    variable INFRA_APPLY            on ${INFRA_ENV}: true lets a push to main apply; unset runs what-if only"
+else
+  echo "  tag ruleset on v*: only the people who release may create v* tags, since any v* tag can apply prod"
 fi

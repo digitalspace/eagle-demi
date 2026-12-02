@@ -61,41 +61,50 @@ const VAULT_NAMES = [
 
 const GOOD_KEY = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI0 demo';
 
-// A repo with known history: `fnd` adds a foundation module after `base`, HEAD then adds an
-// application one. The suite's own checkout may be shallow, so it cannot serve.
-const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'infra-preflight-'));
+// Known history (base, fnd, app; one worktree per non-module input off app): the suite's own
+// checkout may be shallow, so it cannot serve.
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'infra-preflight-'));
+const fixture = path.join(tmp, 'repo');
+const worktrees = { main: path.join(tmp, 'main-edit'), params: path.join(tmp, 'params-edit') };
 const shas = {};
 {
-  const git = (...args) => execFileSync('git', [
+  const git = (cwd, ...args) => execFileSync('git', [
     '-c', 'user.name=test', '-c', 'user.email=test@example.invalid', '-c', 'commit.gpgsign=false',
     '-c', 'core.hooksPath=/dev/null', ...args
-  ], { cwd: fixture, encoding: 'utf8' }).trim();
+  ], { cwd, encoding: 'utf8' }).trim();
   const copy = (rel) => {
     fs.mkdirSync(path.dirname(path.join(fixture, rel)), { recursive: true });
     fs.copyFileSync(path.join(REPO, rel), path.join(fixture, rel));
   };
-  const commit = (name) => {
-    git('add', '-A');
-    git('commit', '-q', '-m', name);
-    shas[name] = git('rev-parse', '--short', 'HEAD');
+  const commit = (name, cwd = fixture) => {
+    git(cwd, 'add', '-A');
+    git(cwd, 'commit', '-q', '-m', name);
+    shas[name] = git(cwd, 'rev-parse', '--short', 'HEAD');
   };
 
-  git('init', '-q');
+  fs.mkdirSync(fixture);
+  git(fixture, 'init', '-q');
   ['scripts/infra-preflight.sh', 'scripts/lib/azure-env.sh', 'azure/modules/key-vault.bicep',
-    'azure/main.test.bicepparam'].forEach(copy);
+    'azure/main.bicep', 'azure/main.test.bicepparam'].forEach(copy);
   commit('base');
   fs.writeFileSync(path.join(fixture, 'azure/modules/identity.bicep'), '// identity\n');
   commit('fnd');
   fs.writeFileSync(path.join(fixture, 'azure/modules/devbox.bicep'), '// devbox\n');
   commit('app');
+
+  for (const [name, rel] of [['main', 'azure/main.bicep'], ['params', 'azure/main.test.bicepparam']]) {
+    git(fixture, 'worktree', 'add', '-q', '-b', `${name}-edit`, worktrees[name], 'HEAD');
+    fs.appendFileSync(path.join(worktrees[name], rel), '// edited\n');
+    commit(`${name}-edit`, worktrees[name]);
+  }
 }
-test.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
+test.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
 
 /**
- * Run the fixture copy of the script for `test` with a stubbed `az`.
+ * Run the script copy in `root` (the fixture by default) for `test` with a stubbed `az`.
  * `env` overrides the stub inputs and the script's own environment.
  */
-function run(env = {}) {
+function run(env = {}, root = fixture) {
   const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'infra-preflight-bin-'));
   fs.writeFileSync(path.join(bin, 'az'), FAKE_AZ, { mode: 0o755 });
 
@@ -113,7 +122,7 @@ function run(env = {}) {
   for (const [name, value] of Object.entries(childEnv)) if (value === undefined) delete childEnv[name];
 
   try {
-    return spawnSync('bash', [path.join(fixture, 'scripts/infra-preflight.sh'), 'test'], {
+    return spawnSync('bash', [path.join(root, 'scripts/infra-preflight.sh'), 'test'], {
       encoding: 'utf8',
       timeout: 15000,
       env: childEnv
@@ -212,6 +221,17 @@ test('infra-preflight.sh foundation decision', async (t) => {
     assert.match(r.stdout, /^foundation=true$/m);
     assert.match(r.stdout, /azure\/modules\/identity\.bicep/, 'and names the file that changed');
   });
+
+  // Both decide what the foundation modules deploy, so an edit to either alone must apply them.
+  for (const [name, file] of [['main', 'azure/main.bicep'], ['params', 'azure/main.test.bicepparam']]) {
+    await t.test(`deploys the foundation when only ${file} changed since infra-fnd-<sha>`, async () => {
+      const r = run({ STUB_FND: `infra-fnd-${shas.app}-120000` }, worktrees[name]);
+
+      assert.strictEqual(r.status, 0, r.stderr);
+      assert.match(r.stdout, /^foundation=true$/m);
+      assert.ok(r.stdout.includes(`    ${file}\n`), `and names ${file}`);
+    });
+  }
 
   await t.test('stays application-only when only an application module changed', async () => {
     const r = run();

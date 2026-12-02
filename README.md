@@ -1306,8 +1306,8 @@ Vault references resolve.
 The application layer is the Function App, the secret sync, the availability test and the devbox.
 A run also deploys the foundation when the `foundation` input is on, when no foundation deployment
 has succeeded yet, or when a foundation file changed since the last one. Foundation files are
-`azure/main.bicep`, the `main.*.bicepparam` files and the thirteen foundation modules under
-`azure/modules/`: `identity`, `key-vault`, `cosmos-nosql`, `observability`, `audit-logs`, `foundry`,
+`azure/main.bicep`, the `main.*.bicepparam` files and these modules under `azure/modules/`:
+`identity`, `key-vault`, `cosmos-nosql`, `cosmos-alerts`, `observability`, `audit-logs`, `foundry`,
 `ai-search`, `search-existing`, `apim`, `static-site`, `document-storage`, `document-intake`,
 `cost-budget`.
 
@@ -1315,8 +1315,20 @@ The workflow uses three GitHub environments. `test-infra-plan` runs pull-request
 identity that cannot apply. `test-infra` and `prod-infra` run the what-if and the apply; `prod-infra`
 accepts only `v*` tags. Each of the three holds the variable `DEVBOX_SSH_PUBLIC_KEY`, a public key.
 
-`scripts/bootstrap-infra.sh` creates the identities, roles and federated credentials once. A person
-with rights to create roles and identities runs it.
+Anyone who can push a `v*` tag can apply prod. The repository admin sets two things in GitHub:
+
+- required reviewers on the `prod-infra` environment
+- a tag ruleset on `v*` that limits who creates those tags
+
+`scripts/bootstrap-infra.sh` creates the identities, roles and federated credentials. A person with
+rights to create roles and identities runs it. The deploy identity's role cannot list storage, Cosmos,
+search, Foundry or function keys.
+
+The deploy identity grants and removes role assignments only under a condition. The role must be one
+the templates grant, and the principal one the templates grant roles to. The script reads those
+principals from Azure, so rerun it after a deploy creates a new module identity.
+
+On a new environment, deploy `azure/modules/identity.bicep` by hand before the first run.
 
 An apply replaces the whole app settings list, so a setting set by hand on the app is gone after
 the next apply. These stay hand-run and are not in the workflow:

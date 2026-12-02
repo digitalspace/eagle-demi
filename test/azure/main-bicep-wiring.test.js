@@ -1756,10 +1756,6 @@ test('infra-preflight.sh watches every module the template gates on deployFounda
     assert.ok(PREFLIGHT.includes(`  azure/${modulePath}\n`),
       `${modulePath} is gated on deployFoundation but not in FOUNDATION_MODULES, so an edit to it is never applied`);
   }
-  for (const input of ['  azure/main.bicep\n', "  'azure/main.*.bicepparam'\n"]) {
-    assert.ok(PREFLIGHT.includes(input),
-      `${input.trim()} decides what the foundation deploys; a check that only walks the module files misses edits there`);
-  }
 });
 
 for (const [envName, params] of [['test', TEST_PARAMS], ['prod', PROD_PARAMS]]) {
