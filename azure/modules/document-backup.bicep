@@ -1,7 +1,5 @@
-// One-time archive backup of every stored original, taken before the PDF title job rewrites any.
 // Holds unpublished and sealed documents, so access is tighter than document-storage.bicep.
-// Deployed by hand per environment, not from main.bicep:
-//   az deployment group create -g <rg> -f azure/modules/document-backup.bicep -p azure/document-backup.<env>.bicepparam
+// Deployed by hand per environment (command in document-backup.<env>.bicepparam), not from main.bicep.
 
 @description('Location for the storage account')
 param location string = resourceGroup().location
@@ -20,6 +18,9 @@ param retentionDays int
 
 @description('Grant the writer identity Data Contributor for a copy run. Setting it back to false does not remove the grant; see the comment on writerGrants.')
 param grantWriter bool = false
+
+@description('Grant the sweep identity Data Contributor on originals, delete denied. Setting it back to false does not remove the grant; see the comment on writerGrants.')
+param grantSweepWriter bool = false
 
 // Same tag set main.bicep applies; that var is not exported, so it cannot be imported here.
 var tags = {
@@ -221,6 +222,38 @@ resource writerGrants 'Microsoft.Authorization/roleAssignments@2022-04-01' = [
   }
 ]
 
+resource sweepIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' = {
+  name: 'eagle-backup-sweep-${environmentName}'
+  location: location
+  tags: tags
+}
+
+// Retention refuses delete only for retentionDays; this keeps it refused after. The grant is scoped to
+// originals, so the OR branch never holds. No condition can tell an overwrite from a create.
+var sweepCondition = join([
+  '('
+  ' ('
+  '  !(ActionMatches{\'Microsoft.Storage/storageAccounts/blobServices/containers/blobs/delete\'})'
+  ' )'
+  ' OR'
+  ' ('
+  '  @Resource[Microsoft.Storage/storageAccounts/blobServices/containers:name] StringNotEquals \'${originalsContainer.name}\''
+  ' )'
+  ')'
+], '\n')
+
+resource sweepGrant 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (grantSweepWriter) {
+  scope: originalsContainer
+  name: guid(originalsContainer.id, sweepIdentity.id, blobDataContributorRoleId)
+  properties: {
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', blobDataContributorRoleId)
+    principalId: sweepIdentity.properties.principalId
+    principalType: 'ServicePrincipal'
+    condition: sweepCondition
+    conditionVersion: '2.0'
+  }
+}
+
 // The title job's gate reads blob properties only; an archived blob's content is not readable.
 resource apiReader 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
   scope: originalsContainer
@@ -407,4 +440,6 @@ output blobEndpoint string = backupStorage.properties.primaryEndpoints.blob
 output writerIdentityId string = writerIdentity.id
 output writerClientId string = writerIdentity.properties.clientId
 output writerPrincipalId string = writerIdentity.properties.principalId
+output sweepIdentityId string = sweepIdentity.id
+output sweepClientId string = sweepIdentity.properties.clientId
 output writerGrantIds array = [for (name, i) in writerContainers: grantWriter ? writerGrants[i].id : '']
