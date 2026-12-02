@@ -14,7 +14,8 @@ Usage: scripts/bootstrap-infra.sh [--dry-run] --env <test|prod> <resource-group>
   resource-group  the group scripts/lib/azure-env.sh names for that environment
 Run by hand, once per environment, as someone who can create roles and role assignments there.
 Rerunning updates the roles and assignments in place. Rerun after a deploy creates an identity the
-templates grant roles to: the deploy identity may grant roles only to principals that existed here.
+templates grant roles to: the deploy identity may grant Azure roles only to principals that existed
+here. That limit does not cover Cosmos data-plane role assignments, which the templates deploy.
 EOF
 }
 
@@ -116,6 +117,23 @@ DEPLOY_NOT_ACTIONS=(
   'Microsoft.Web/sites/functions/listsecrets/action'
   'Microsoft.Web/sites/functions/keys/write'
   'Microsoft.Web/sites/publishxml/*'
+  'Microsoft.ApiManagement/*/listSecrets/action'
+  'Microsoft.ApiManagement/*/listValue/action'
+  'Microsoft.ApiManagement/*/regeneratePrimaryKey/action'
+  'Microsoft.ApiManagement/*/regenerateSecondaryKey/action'
+  'Microsoft.ApiManagement/service/portalConfigs/listDelegationSecrets/action'
+  'Microsoft.ApiManagement/service/portalConfigs/listMediaContentSecrets/action'
+  'Microsoft.ApiManagement/service/gateways/keys/action'
+  'Microsoft.ApiManagement/service/gateways/listKeys/action'
+  'Microsoft.ApiManagement/service/gateways/regenerateKey/action'
+  'Microsoft.ApiManagement/service/gateways/generateToken/action'
+  'Microsoft.ApiManagement/service/gateways/token/action'
+  'Microsoft.ApiManagement/service/gateways/listDebugCredentials/action'
+  'Microsoft.ApiManagement/service/getssotoken/action'
+  'Microsoft.ApiManagement/service/users/token/action'
+  'Microsoft.ApiManagement/service/users/generateSsoUrl/action'
+  'Microsoft.ApiManagement/service/users/keys/read'
+  'Microsoft.ApiManagement/service/tenants/keys/*'
 )
 # The roles azure/main.bicep grants; the deploy identity may grant or revoke these and no other.
 # check_grantable fails when the templates and this list differ.

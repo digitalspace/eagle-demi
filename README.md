@@ -1322,11 +1322,15 @@ Anyone who can push a `v*` tag can apply prod. The repository admin sets two thi
 
 `scripts/bootstrap-infra.sh` creates the identities, roles and federated credentials. A person with
 rights to create roles and identities runs it. The deploy identity's role cannot list storage, Cosmos,
-search, Foundry or function keys.
+search, Foundry or function keys, or API Management secrets.
 
-The deploy identity grants and removes role assignments only under a condition. The role must be one
-the templates grant, and the principal one the templates grant roles to. The script reads those
-principals from Azure, so rerun it after a deploy creates a new module identity.
+The deploy identity grants and removes Azure role assignments only under a condition. The role must
+be one the templates grant, and the principal one the templates grant roles to. The script reads
+those principals from Azure, so rerun it after a deploy creates a new module identity.
+
+That condition does not cover Cosmos data-plane role assignments. The templates deploy them, so the
+deploy identity can create one for any principal, itself included. The required reviewers on
+`prod-infra` and the `v*` tag ruleset are the control for that.
 
 On a new environment, deploy `azure/modules/identity.bicep` by hand before the first run.
 
