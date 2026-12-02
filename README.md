@@ -1634,6 +1634,14 @@ Two API timers copy missing originals into that container:
 | `backupSweep` | `BACKUP_SWEEP_SCHEDULE` | `0 */5 * * * *` | rows changed in the last 2 hours |
 | `backupSweepFull` | `BACKUP_SWEEP_FULL_SCHEDULE` | `0 30 3 * * *` | every row with an `s3Key` |
 
+- The sweep reads rows with system access, which never opens sealed rows. Sealed documents are
+  not backed up by the sweep. The operator copy in `src/scripts/backup-originals.js` covers them.
+- A row is held, not copied, when its title record for its current file is `titled` or
+  `needs-review`, or when a lease or an in-flight write exists. The stored file may carry a title.
+  Held files count as `held` and are logged as an error.
+- The sweep refuses to run unless `STORAGE_BACKEND=minio` and `MINIO_KEY_PREFIX` is empty.
+- Each run has a time budget: 4 minutes for `backupSweep`, 25 minutes for `backupSweepFull`. Past
+  the budget a run starts no new copy. The files it did not reach count as `deferred`.
 - The bicep parameters are `backupSweepSchedule` and `backupSweepFullSchedule`. An empty
   `backupSweepSchedule` turns both timers off and attaches no sweep identity.
 - The timers write as `eagle-backup-sweep-<env>`, attached to the API app as a second identity.
