@@ -7,6 +7,7 @@ const path = require('path');
 
 const { withoutLineComments } = require('../helpers/bicep-resource');
 const { moduleBlock, settingValue, stringParam } = require('../helpers/bicep-module');
+const { summaryLine } = require('../../src/jobs/backup-sweep');
 
 const ROOT = path.join(__dirname, '..', '..');
 const readCode = (file) => withoutLineComments(fs.readFileSync(path.join(ROOT, file), 'utf8'));
@@ -66,14 +67,17 @@ test('the backup sweep alert deploys only where the sweep timer runs', () => {
   assert.match(BACKUP_SWEEP_ALERT, /actionGroups: \[ alertGroup\.id \]/);
 });
 
-// The sweep writes one summary line per run, ending in `failed=<n>`.
+// A summaryLine wording change would leave the rule finding nothing: the absence half then fires forever.
 test('the backup sweep alert fires on failed copies and on 3 hours with no summary line', () => {
-  const line = '[backup-sweep] mode=recent copied=1 present=4 held=0 missingInSource=0 mismatch=0 failed=2';
+  const lineWith = failed => summaryLine({
+    pass: 'recent', rows: 7, keys: 6, deferred: 3, copied: 1, present: 4, held: 0, missingInSource: 0, mismatch: 0, failed
+  });
+  const extract = new RegExp(/extract\("([^"]+)", 1, Message\)/.exec(BACKUP_SWEEP_QUERY)?.[1]);
   assert.strictEqual(/^let span = (\S+);$/m.exec(BACKUP_SWEEP_QUERY)?.[1], '3h');
-  assert.ok(line.startsWith(/startswith "([^"]+)"/.exec(BACKUP_SWEEP_QUERY)?.[1]),
+  assert.ok(lineWith(2).startsWith(/startswith "([^"]+)"/.exec(BACKUP_SWEEP_QUERY)?.[1]),
     'the rule must read the lines the sweep writes');
-  assert.strictEqual(new RegExp(/extract\("([^"]+)", 1, Message\)/.exec(BACKUP_SWEEP_QUERY)?.[1]).exec(line)?.[1], '2',
-    'the extracted group must be the failed count');
+  assert.strictEqual(extract.exec(lineWith(2))?.[1], '2', 'the extracted group must be the failed count');
+  assert.strictEqual(extract.exec(lineWith(0))?.[1], '0', 'a clean run must read 0, not drop out as no summary');
   assert.match(BACKUP_SWEEP_QUERY, /\| where failures > 0 \|/);
   assert.match(BACKUP_SWEEP_QUERY, /^let absent = sweep \| summarize n = count\(\) \| where n == 0 /m);
   assert.match(BACKUP_SWEEP_QUERY, /^union absent, failing$/m,
