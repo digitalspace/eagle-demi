@@ -198,10 +198,8 @@ resource writerIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-0
   tags: tags
 }
 
-// `restore` is included because the restore drill copies into it with the same identity.
-// Turning the grant off is not a redeploy: incremental mode leaves the assignment in place, and the
-// account lock blocks deleting it. Off = delete the lock, delete the ids in `writerGrantIds`, redeploy
-// with grantWriter=false (which puts the lock back).
+// `restore` is in the list because the restore drill copies into it. Off is not a redeploy: the lock
+// blocks deleting the assignments, so delete it and the `writerGrantIds` first (wiki Document-Backup).
 resource writerScopes 'Microsoft.Storage/storageAccounts/blobServices/containers@2023-05-01' existing = [
   for name in writerContainers: {
     parent: blobService
@@ -300,11 +298,8 @@ resource blobAudit 'Microsoft.Insights/diagnosticSettings@2021-05-01-preview' = 
   }
 }
 
-// Fires once per finished (Succeeded or Failed) Administrative operation that can change the account,
-// its containers, immutability, lifecycle, private endpoint connections, role assignments, locks or diagnostic settings.
-// Started and Accepted events are excluded. Policy evaluations, Defender for Storage settings, Event
-// Grid subscription writes and the platform's private endpoint proxy validate action are not in the
-// list and do not fire. A Bicep deploy of this module still produces several mails, one per resource it writes.
+// Status filter keeps it to one mail per finished operation; the allow-list leaves out policy, Defender
+// and Event Grid noise. A deploy of this module still mails once per resource it writes.
 resource changeAlert 'Microsoft.Insights/activityLogAlerts@2020-10-01' = {
   name: 'eagle-backup-changes-${environmentName}'
   location: 'Global'
