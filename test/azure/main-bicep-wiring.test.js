@@ -9,6 +9,7 @@ const crypto = require('node:crypto');
 const { summaryLine } = require('../../src/scripts/reconcile-eagle');
 const { cosmosContainer } = require('../helpers/cosmos-bicep');
 const { withoutLineComments } = require('../helpers/bicep-resource');
+const { moduleBlock: moduleBlockOf, settingValue, stringParam, boolParam } = require('../helpers/bicep-module');
 const { code } = require('../helpers/router-source');
 
 const ROOT = path.join(__dirname, '..', '..');
@@ -614,20 +615,6 @@ test('the PDF title worker live flag reaches the app as lowercase true or false'
     'ARM renders string(true) as True, which a case-sensitive check reads as off');
 });
 
-// A param line absent from the file deploys main.bicep's default, passed in as `fallback`.
-// A line present but not a plain literal fails here, so a misread cannot pass an implication.
-const paramValue = (params, name) => new RegExp(`^param ${name} = (.+)$`, 'm').exec(params)?.[1].trim();
-const stringParam = (params, name, fallback) => {
-  const raw = paramValue(params, name);
-  if (raw === undefined) return fallback;
-  assert.match(raw, /^'[^']*'$/, `param ${name} = ${raw} is not a plain string literal`);
-  return raw.slice(1, -1);
-};
-const boolParam = (params, name, fallback) => {
-  const raw = paramValue(params, name) ?? String(fallback);
-  assert.match(raw, /^(true|false)$/, `param ${name} = ${raw} is not a bare true or false`);
-  return raw === 'true';
-};
 const secretNames = (params) => [...(/^param optionalSecretNames = \[\n([\s\S]*?)^\]$/m.exec(params)?.[1] ?? '')
   .matchAll(/^\s+'([^']+)'$/gm)].map((m) => m[1]);
 
@@ -991,10 +978,6 @@ test('the secret sync is deployed only where it is asked for and namespaces are 
     'the output must gate on deploySecretSync too, or a caller reads a sync app name for an ' +
     'environment that asked for none');
 });
-
-// The value an app setting is given, skipping comment lines between name and value.
-const settingValue = (src, name) =>
-  new RegExp(`name: '${name}'\n(?:\\s+//.*\n)*\\s+value: (.+)$`, 'm').exec(src)?.[1];
 
 test('the rotator runs as its own identity with Secrets Officer on the vault and nothing more', () => {
   assert.match(ROTATOR_MODULE, /^var identityName = 'demi-rotator-identity-\$\{environmentName\}'$/m);
@@ -1617,7 +1600,7 @@ const APP_MODULES = [
   ['devbox', './modules/devbox.bicep']
 ];
 
-const moduleBlock = (modulePath) => MAIN.split(/^module /m).find(b => b.includes(`'${modulePath}'`));
+const moduleBlock = (modulePath) => moduleBlockOf(MAIN, modulePath);
 
 // main.bicep composes the app's BUDGET_NAME instead of reading the module output, which is empty in
 // an application-only run; the two literals must stay equal.

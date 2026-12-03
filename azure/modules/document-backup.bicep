@@ -1,7 +1,5 @@
-// One-time archive backup of every stored original, taken before the PDF title job rewrites any.
 // Holds unpublished and sealed documents, so access is tighter than document-storage.bicep.
-// Deployed by hand per environment, not from main.bicep:
-//   az deployment group create -g <rg> -f azure/modules/document-backup.bicep -p azure/document-backup.<env>.bicepparam
+// Deployed by hand per environment (command in document-backup.<env>.bicepparam), not from main.bicep.
 
 @description('Location for the storage account')
 param location string = resourceGroup().location
@@ -20,6 +18,9 @@ param retentionDays int
 
 @description('Grant the writer identity Data Contributor for a copy run. Setting it back to false does not remove the grant; see the comment on writerGrants.')
 param grantWriter bool = false
+
+@description('Grant the sweep identity Data Contributor on originals, delete denied. Setting it back to false does not remove the grant; see the comment on writerGrants.')
+param grantSweepWriter bool = false
 
 // Same tag set main.bicep applies; that var is not exported, so it cannot be imported here.
 var tags = {
@@ -197,10 +198,8 @@ resource writerIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-0
   tags: tags
 }
 
-// `restore` is included because the restore drill copies into it with the same identity.
-// Turning the grant off is not a redeploy: incremental mode leaves the assignment in place, and the
-// account lock blocks deleting it. Off = delete the lock, delete the ids in `writerGrantIds`, redeploy
-// with grantWriter=false (which puts the lock back).
+// `restore` is in the list because the restore drill copies into it. Off is not a redeploy: the lock
+// blocks deleting the assignments, so delete it and the `writerGrantIds` first (wiki Document-Backup).
 resource writerScopes 'Microsoft.Storage/storageAccounts/blobServices/containers@2023-05-01' existing = [
   for name in writerContainers: {
     parent: blobService
@@ -220,6 +219,38 @@ resource writerGrants 'Microsoft.Authorization/roleAssignments@2022-04-01' = [
     dependsOn: [originalsContainer, manifestsContainer, restoreContainer]
   }
 ]
+
+resource sweepIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' = {
+  name: 'eagle-backup-sweep-${environmentName}'
+  location: location
+  tags: tags
+}
+
+// Retention refuses delete only for retentionDays; this keeps it refused after. The grant is scoped to
+// originals, so the OR branch never holds. No condition can tell an overwrite from a create.
+var sweepCondition = join([
+  '('
+  ' ('
+  '  !(ActionMatches{\'Microsoft.Storage/storageAccounts/blobServices/containers/blobs/delete\'})'
+  ' )'
+  ' OR'
+  ' ('
+  '  @Resource[Microsoft.Storage/storageAccounts/blobServices/containers:name] StringNotEquals \'${originalsContainer.name}\''
+  ' )'
+  ')'
+], '\n')
+
+resource sweepGrant 'Microsoft.Authorization/roleAssignments@2022-04-01' = if (grantSweepWriter) {
+  scope: originalsContainer
+  name: guid(originalsContainer.id, sweepIdentity.id, blobDataContributorRoleId)
+  properties: {
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', blobDataContributorRoleId)
+    principalId: sweepIdentity.properties.principalId
+    principalType: 'ServicePrincipal'
+    condition: sweepCondition
+    conditionVersion: '2.0'
+  }
+}
 
 // The title job's gate reads blob properties only; an archived blob's content is not readable.
 resource apiReader 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
@@ -267,11 +298,8 @@ resource blobAudit 'Microsoft.Insights/diagnosticSettings@2021-05-01-preview' = 
   }
 }
 
-// Fires once per finished (Succeeded or Failed) Administrative operation that can change the account,
-// its containers, immutability, lifecycle, private endpoint connections, role assignments, locks or diagnostic settings.
-// Started and Accepted events are excluded. Policy evaluations, Defender for Storage settings, Event
-// Grid subscription writes and the platform's private endpoint proxy validate action are not in the
-// list and do not fire. A Bicep deploy of this module still produces several mails, one per resource it writes.
+// Status filter keeps it to one mail per finished operation; the allow-list leaves out policy, Defender
+// and Event Grid noise. A deploy of this module still mails once per resource it writes.
 resource changeAlert 'Microsoft.Insights/activityLogAlerts@2020-10-01' = {
   name: 'eagle-backup-changes-${environmentName}'
   location: 'Global'
@@ -407,4 +435,6 @@ output blobEndpoint string = backupStorage.properties.primaryEndpoints.blob
 output writerIdentityId string = writerIdentity.id
 output writerClientId string = writerIdentity.properties.clientId
 output writerPrincipalId string = writerIdentity.properties.principalId
+output sweepIdentityId string = sweepIdentity.id
+output sweepClientId string = sweepIdentity.properties.clientId
 output writerGrantIds array = [for (name, i) in writerContainers: grantWriter ? writerGrants[i].id : '']

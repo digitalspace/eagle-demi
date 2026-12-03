@@ -100,6 +100,14 @@ param backupAccountName string = ''
 @description('Container in backupAccountName holding the backed-up originals.')
 param backupContainerName string = 'originals'
 
+// Set means `eagle-backup-sweep-<env>` must already exist: document-backup.bicep is deployed by hand
+// and creates it, and the lookup below fails the whole deploy without it.
+@description('NCRONTAB schedule of the backup sweep timer that copies missing originals into the backup account, e.g. `0 */5 * * * *`. Empty runs it never and attaches no sweep identity.')
+param backupSweepSchedule string = ''
+
+@description('NCRONTAB schedule of the daily full backup sweep, e.g. `0 30 3 * * *`. Empty runs it never. Read only when backupSweepSchedule is set.')
+param backupSweepFullSchedule string = ''
+
 // Empty, not 'account': the audience Keycloak actually mints is unmeasured, and a wrong value
 // rejects every token. Empty means the check is not enforced.
 @description('Expected JWT aud claim. Empty disables audience verification.')
@@ -538,6 +546,10 @@ resource intakeIdentityExisting 'Microsoft.ManagedIdentity/userAssignedIdentitie
   name: 'demi-intake-${environmentName}'
 }
 
+resource backupSweepIdentityExisting 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' existing = if (!empty(backupSweepSchedule)) {
+  name: 'eagle-backup-sweep-${environmentName}'
+}
+
 // One var per borrowed value. Everything below the foundation modules reads these and never a
 // module output, so the value an application-only run writes is the value a full run writes.
 var identityId = deployFoundation ? identity!.outputs.identityId : identityExisting.id
@@ -607,6 +619,8 @@ var budgetName = 'demi-budget-${environmentName}'
 var intakeStorageAccountName = take('demiin${environmentName}${uniqueString(resourceGroup().id)}', 24)
 var intakeIdentityId = !deployDocumentIntake ? '' : (deployFoundation ? documentIntake!.outputs.intakeIdentityId : intakeIdentityExisting!.id)
 var intakeIdentityClientId = !deployDocumentIntake ? '' : (deployFoundation ? documentIntake!.outputs.intakeIdentityClientId : intakeIdentityExisting!.properties.clientId)
+var backupSweepIdentityId = empty(backupSweepSchedule) ? '' : backupSweepIdentityExisting!.id
+var backupSweepIdentityClientId = empty(backupSweepSchedule) ? '' : backupSweepIdentityExisting!.properties.clientId
 
 // 1. User-assigned identity, the principal for every data plane. It outlives the app, so a redeploy
 // keeps its role assignments, and the app names it with AZURE_CLIENT_ID.
@@ -733,6 +747,7 @@ module observability './modules/observability.bicep' = if (deployFoundation) {
     // Same values the API timers get, so a timer that never runs has no alert expecting it.
     syncProjectsSchedule: syncProjectsSchedule
     syncTeamsSchedule: syncTeamsSchedule
+    backupSweepSchedule: backupSweepSchedule
   }
 }
 
@@ -859,6 +874,10 @@ module apiFunctionFlex './modules/api-function-flex.bicep' = if (!empty(apiFlexS
     pdfTitleWorkerPrincipals: pdfTitleWorkerPrincipals
     backupAccountName: backupAccountName
     backupContainerName: backupContainerName
+    backupSweepIdentityId: backupSweepIdentityId
+    backupSweepIdentityClientId: backupSweepIdentityClientId
+    backupSweepSchedule: backupSweepSchedule
+    backupSweepFullSchedule: empty(backupSweepSchedule) ? '' : backupSweepFullSchedule
     ssoAudience: ssoAudience
     trustedProxyIps: trustedProxyIps
     edgeSecretUri: edgeSecretUri

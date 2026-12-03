@@ -17,8 +17,10 @@ const CLEAN_SAFE = '^[!-~]+( [!-~]+)*\\z';
 
 /** Worker-reported failures before a row is parked for review. Kept apart from silent releases, which end as a skip. */
 const MAX_WORKER_FAILURES = 10;
-/** A gate refusal waits for an operator's backup rerun; the row is tried again a day later with no other step. */
+/** A gate refusal waits for an operator's fix; the row is tried again a day later with no other step. */
 const REFUSAL_BACKOFF_MS = 24 * 60 * 60 * 1000;
+/** A missing backup is filled by the backup sweep within minutes, so that row is tried again sooner. */
+const NO_BACKUP_BACKOFF_MS = 60 * 60 * 1000;
 
 /**
  * Drops in the store only rows whose record already holds today's title, a name pdfTitleFor would
@@ -116,9 +118,11 @@ function refusalFields(reason, at) {
   return reason === 'md5-mismatch' ? { status: 'needs-review', reason, at } : { refused: { reason, at } };
 }
 
-/** Refused less than REFUSAL_BACKOFF_MS ago. */
+/** Refused less than the back-off for its reason ago. */
 function isBackingOff(record, now = Date.now()) {
-  return Boolean(record && record.refused) && now - Date.parse(record.refused.at) < REFUSAL_BACKOFF_MS;
+  if (!record || !record.refused) return false;
+  const backoff = record.refused.reason === 'no-backup' ? NO_BACKUP_BACKOFF_MS : REFUSAL_BACKOFF_MS;
+  return now - Date.parse(record.refused.at) < backoff;
 }
 
 module.exports = {

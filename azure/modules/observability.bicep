@@ -34,6 +34,9 @@ param syncProjectsSchedule string = ''
 @description('SYNC_TEAMS_SCHEDULE of the API. Gates the Track teams alert the same way.')
 param syncTeamsSchedule string = ''
 
+@description('BACKUP_SWEEP_SCHEDULE of the API. Gates the backup sweep alert the same way.')
+param backupSweepSchedule string = ''
+
 @description('Who to tell when ingestion approaches the daily cap. Also reused by audit-logs.bicep, which cannot own the action group itself: main.bicep deploys this module first, so a shared group has to live on this side of the dependency.')
 param contactEmails array = [
   'Daniel.T.Truong@gov.bc.ca'
@@ -479,6 +482,48 @@ let span = 26h;
 let teams = AppTraces | where TimeGenerated > ago(span) and Message startswith "[track-teams]";
 let absent = teams | where Message contains "[track-teams] mode=live" | summarize n = count() | where n == 0 | project problem = "no live teams line";
 let failing = teams | extend failures = toint(extract("failures=([0-9]+)", 1, Message)) | where failures > 0 or Message contains "nightly run failed" | summarize n = count() | where n > 0 | project problem = strcat(n, " failed teams line(s)");
+union absent, failing
+'''
+          timeAggregation: 'Count'
+          operator: 'GreaterThan'
+          threshold: 0
+          failingPeriods: {
+            numberOfEvaluationPeriods: 1
+            minFailingPeriodsToAlert: 1
+          }
+        }
+      ]
+    }
+    autoMitigate: true
+    actions: {
+      actionGroups: [ alertGroup.id ]
+    }
+  }
+}
+
+// Same shape as trackProjectsPollAlert. Every sweep run, recent or full, writes one summary line,
+// so 3 hours of silence is about 36 missed 5-minute runs.
+resource backupSweepAlert 'Microsoft.Insights/scheduledQueryRules@2022-06-15' = if (!empty(backupSweepSchedule)) {
+  name: 'demi-backup-sweep-${environmentName}'
+  location: location
+  tags: tags
+  kind: 'LogAlert'
+  properties: {
+    displayName: 'DEMI backup sweep stalled or failing'
+    description: 'In the last 3 hours the backup sweep wrote no `[backup-sweep]` summary line, or a summary line with failed above 0. Originals are not reaching the backup account, and PDF title leases for new documents are refused with no-backup. Check the backupSweep and backupSweepFull functions on the demi-api function app for the error.'
+    severity: 2
+    enabled: true
+    scopes: [ workspace.id ]
+    evaluationFrequency: 'PT15M'
+    windowSize: 'PT4H'
+    criteria: {
+      allOf: [
+        {
+          query: '''
+let span = 3h;
+let sweep = AppTraces | where TimeGenerated > ago(span) and Message startswith "[backup-sweep]" | extend failures = toint(extract("failed=([0-9]+)", 1, Message)) | where isnotnull(failures);
+let absent = sweep | summarize n = count() | where n == 0 | project problem = "no backup sweep summary line";
+let failing = sweep | where failures > 0 | summarize n = count() | where n > 0 | project problem = strcat(n, " sweep run(s) with failed copies");
 union absent, failing
 '''
           timeAggregation: 'Count'

@@ -61,6 +61,22 @@ const TIMERS = [
     exportsFor: run => ({ run }),
     args: [],
     failure: { message: '[updates] scheduled announce failed', meta: {} }
+  },
+  {
+    name: 'backupSweep',
+    setting: 'BACKUP_SWEEP_SCHEDULE',
+    module: '../src/jobs/backup-sweep',
+    exportsFor: run => ({ run }),
+    args: [{ full: false }],
+    failure: { message: '[backup-sweep] run failed', meta: {} }
+  },
+  {
+    name: 'backupSweepFull',
+    setting: 'BACKUP_SWEEP_FULL_SCHEDULE',
+    module: '../src/jobs/backup-sweep',
+    exportsFor: run => ({ run }),
+    args: [{ full: true }],
+    failure: { message: '[backup-sweep] run failed', meta: {} }
   }
 ];
 

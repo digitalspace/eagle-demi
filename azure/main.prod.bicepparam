@@ -295,6 +295,8 @@ param pdfTitleLive = true
 // The document-backup account (azure/document-backup.prod.bicepparam). The API refuses every lease
 // whose original is not archived there; the container keeps main.bicep's default `originals`.
 param backupAccountName = 'eaglebakproduvtikwlcqtpg'
+param backupSweepSchedule = '0 */5 * * * *'
+param backupSweepFullSchedule = '0 30 3 * * *'
 
 // ── Devbox ────────────────────────────────────────────────────────────────────────────────────
 // Same shape as test: dev-access VM on `snet-servers`, a plain landing-zone subnet with its own
