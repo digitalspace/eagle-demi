@@ -484,7 +484,7 @@ test('only the anonymous ingest route allows any browser origin', () => {
 // The browser cannot send the bearer unless CORS names the header. An empty origin list deploys no
 // policy, which refuses every browser: an empty <allowed-origins> is invalid.
 test('the analytics bearer routes allow the Authorization header only for a named origin list', () => {
-  assert.match(APIM_MODULE, /var analyticsBearerCorsPolicy = replace\('''[^']*<header>Authorization<\/header>/);
+  assert.match(APIM_MODULE, /var analyticsBearerCorsPolicy = replace\('''[^']*<allowed-origins>\n(\w+)\n[^']*<header>Authorization<\/header>[^']*''', '\1', analyticsOriginElements\)$/m);
   assert.match(APIM_MODULE, /^resource analyticsBearerOperationPolicies [^\n]*: if \(analyticsDeployed && !empty\(analyticsBrowserOrigins\)\) \{$/m);
 });
 
