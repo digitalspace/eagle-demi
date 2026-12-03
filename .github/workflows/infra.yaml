@@ -123,9 +123,17 @@ jobs:
             "## What-if of `\($t)` on \($env) at `\($sha[0:7])`, foundation \($fnd)", "",
             ([.changes[] | .changeType] | group_by(.) | map("\(.[0]): \(length)") | join(", ")), "",
             (.changes[] | select(.changeType != "NoChange" and .changeType != "Ignore")
-              | "- **\(.changeType)** `\(.resourceId | split("/providers/") | last)`",
-                ((.delta // []) | paths(""))), ""
+              # An Unsupported id can be a template expression, so the last path segment may name another resource.
+              | if .changeType == "Unsupported" then "- **Unsupported** `\(.resourceId)`: \(.unsupportedReason)"
+                else "- **\(.changeType)** `\(.resourceId | split("/providers/") | last)`", ((.delta // []) | paths(""))
+                end), "",
+            "What-if does not show app settings; on push and dispatch the app settings check compares their names. Resources whose name or condition depends on another resource in this deployment are not evaluated."
           ' "$RUNNER_TEMP/what-if.json" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # The plan identity cannot list app settings, and must not gain that right.
+      - name: Check the templates name every live app setting
+        if: github.event_name != 'pull_request'
+        run: scripts/infra-appsettings-check.sh "$TARGET_ENV"
 
       # INFRA_APPLY holds push runs to what-if until the recorded test drift is resolved.
       - name: Decide whether to apply
@@ -138,7 +146,7 @@ jobs:
         run: |
           set -euo pipefail
           case "$EVENT" in
-            pull_request) reason='a pull request' ;;
+            pull_request) reason='a pull request; the app settings check runs on push and dispatch only' ;;
             push) [ "$INFRA_APPLY" = true ] || reason="INFRA_APPLY is not true on $TARGET_ENV-infra" ;;
             workflow_dispatch) [ "$WHAT_IF_ONLY" != true ] || reason='the what-if-only input is set' ;;
           esac

@@ -1281,9 +1281,9 @@ which warns and names the API workflow to re-run when a function is missing.
 | Trigger | Environment | What runs |
 |---|---|---|
 | Pull request that touches `azure/**` (not `azure/search/**`) or the infra scripts | test | What-if, written to the job summary |
-| Push to `main` | test | What-if, then apply when the `test-infra` variable `INFRA_APPLY` is `true` |
-| Manual run on `main` | test | What-if, then apply |
-| Manual run on a `v*` tag | prod | What-if, then apply |
+| Push to `main` | test | What-if and app settings check, then apply when the `test-infra` variable `INFRA_APPLY` is `true` |
+| Manual run on `main` | test | What-if and app settings check, then apply |
+| Manual run on a `v*` tag | prod | What-if and app settings check, then apply |
 
 | Manual-run input | Default | Effect |
 |---|---|---|
@@ -1337,8 +1337,20 @@ deploy identity can create one for any principal, itself included. The required 
 
 On a new environment, deploy `azure/modules/identity.bicep` by hand before the first run.
 
-An apply replaces the whole app settings list, so a setting set by hand on the app is gone after
-the next apply. These stay hand-run and are not in the workflow:
+An apply replaces each function app's whole app settings list, so it deletes any setting the
+template does not name. Before the apply, `scripts/infra-appsettings-check.sh <env>` compares the
+live setting names on `demi-api-fc-<env>`, `demi-pdf-title-<env>`, `demi-secret-rotator-<env>` and
+`demi-secret-sync-<env>` with the names in their modules. It reads names only, never values.
+
+A name that is live but not in the module fails the run, so nothing is applied. To clear it, add
+the setting to the module's `appSettings` block, or remove it from the app. Pull requests skip the
+check because the plan identity cannot list app settings.
+
+The what-if summary does not show app settings. What-if does not evaluate a resource whose name or
+condition depends on another resource in the same deployment. The summary lists it as Unsupported,
+with its template expression and the reason.
+
+These stay hand-run and are not in the workflow:
 `azure/document-backup.<env>.bicepparam` (it writes a delete lock), `azure/ai-search.prod.bicepparam`
 and `scripts/apply-cosmos-index.sh`.
 

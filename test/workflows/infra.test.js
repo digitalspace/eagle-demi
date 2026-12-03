@@ -48,6 +48,49 @@ test('infra.yaml applies a push only when INFRA_APPLY is true, a dispatch unless
     assert.strictEqual(r.status, 0, r.stderr);
     assert.match(r.found, new RegExp(`^apply=${applies}$`, 'm'), JSON.stringify(env));
   }
+  assert.match(gateRun({ EVENT: 'pull_request' }).summary, /app settings check runs on push and dispatch only/);
+});
+
+const CHECK = 'Check the templates name every live app setting';
+
+test('infra.yaml checks live app settings between the what-if and the gate, not on a pull request, and a failure stops the apply', () => {
+  const names = steps(JOB).map((s) => scalars(s, 8).name);
+  assert.deepStrictEqual(names.slice(names.indexOf('What-if'), names.indexOf('Apply') + 1),
+    ['What-if', CHECK, 'Decide whether to apply', 'Apply']);
+  const check = scalars(step(JOB, CHECK), 8);
+  assert.strictEqual(check.if, "github.event_name != 'pull_request'");
+  assert.strictEqual(check.run, 'scripts/infra-appsettings-check.sh "$TARGET_ENV"');
+  assert.strictEqual(check['continue-on-error'], undefined);
+  // An if: with no status function runs only while every earlier step passed.
+  for (const name of ['Decide whether to apply', 'Apply']) {
+    assert.doesNotMatch(scalars(step(JOB, name), 8).if ?? '', /always\(|failure\(|cancelled\(/, name);
+  }
+});
+
+test('infra.yaml labels an Unsupported resource by its own id and prints no property value', () => {
+  const roleAssignment = "[extensionResourceId('/subscriptions/s/resourceGroups/g/providers/Microsoft.KeyVault/vaults/kv', "
+    + "'Microsoft.Authorization/roleAssignments', guid('kv', '/providers/Microsoft.Authorization/roleDefinitions/5e0bd9bd'))]";
+  const whatIf = {
+    changes: [
+      { changeType: 'Unsupported', resourceId: roleAssignment, unsupportedReason: 'cannot be calculated until the deployment is under way' },
+      {
+        changeType: 'Modify',
+        resourceId: '/subscriptions/s/resourceGroups/g/providers/Microsoft.Web/sites/app',
+        delta: [{ path: 'properties', propertyChangeType: 'Modify', children: [{ path: 'tag', propertyChangeType: 'Modify', before: 'OLD-VALUE', after: 'NEW-VALUE' }] }]
+      }
+    ]
+  };
+  const r = runWithFakeAz(runScript(step(JOB, 'What-if')), {
+    // The fake az echoes inside single quotes.
+    azOut: JSON.stringify(whatIf).replace(/'/g, "'\\''"),
+    env: { RUNNER_TEMP: '.', TARGET_ENV: 'test', GITHUB_SHA: 'abcdef1234567', DEPLOY_FOUNDATION: 'false', RESOURCE_GROUP: 'g', PARAMS: 'p' },
+  });
+  assert.strictEqual(r.status, 0, r.stderr);
+  assert.ok(r.summary.includes(`- **Unsupported** \`${roleAssignment}\`: cannot be calculated until the deployment is under way`), r.summary);
+  assert.match(r.summary, /^- \*\*Modify\*\* `Microsoft\.Web\/sites\/app`$/m);
+  assert.match(r.summary, /^ {4}- Modify `properties\.tag`$/m);
+  assert.match(r.summary, /What-if does not show app settings/);
+  assert.doesNotMatch(r.summary, /VALUE/);
 });
 
 test('infra.yaml picks prod only for a dispatch on a v* tag, and refuses any other dispatch ref', () => {
