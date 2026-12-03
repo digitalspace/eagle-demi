@@ -69,6 +69,8 @@ DEPLOY_ACTIONS=(
   'Microsoft.OperationalInsights/*'
   'Microsoft.Consumption/budgets/*'
   'Microsoft.Security/defenderForStorageSettings/*'
+  'Microsoft.Security/advancedThreatProtectionSettings/read'
+  'Microsoft.Security/advancedThreatProtectionSettings/write'
   'Microsoft.DevTestLab/schedules/*'
   'Microsoft.Network/privateEndpoints/*'
   'Microsoft.Network/networkInterfaces/*'
