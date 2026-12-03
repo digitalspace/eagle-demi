@@ -458,6 +458,17 @@ test('sync-out of documents to Eagle', async (t) => {
       }, 'no edrmsRecordNumber, mimeType, internalMime or documentSource');
     });
 
+  await t.test('a row with a documentFileName POSTs that file name, not its displayName', async (tt) => {
+    useEnv(tt, NATIVE_ENV);
+    const store = wireStore(tt, nativeRow({ documentFileName: 'plan.pdf' }));
+    wireParent(tt);
+    const calls = wireEagle(tt, { [POST]: acceptEchoed(store) });
+
+    await consumer.send(store.row, { update: store.update });
+
+    assert.strictEqual(calls[0].body.documentFileName, 'plan.pdf');
+  });
+
   await t.test('a public create publishes once after the POST; a staff-only one does not', async (tt) => {
     useEnv(tt, NATIVE_ENV);
     wireParent(tt);
