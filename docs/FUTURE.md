@@ -22,10 +22,10 @@ Not scheduled. Added 2026-08-26.
   boundaries (checked-in GeoJSON → `boundaries`), the map's live DataBC layer. Same engine as
   above, geo-flavoured: bbox/centroid validation, `[lon, lat]` invariant, staleness shown on `/map`
   (`lastCalculatedAt` already rendered). Test-only until prod wants any enrichment.
-- **Key Vault as credential truth.** Today OpenShift `demi-app-secrets` / `demi-keycloak-admin` feed
-  Key Vault through `deploy-infra.sh` (ARM writes), because human logins hold no Key Vault data-plane
-  role (`demi-kv-prod` answers Forbidden). Target: Secrets Officer for the operators, secrets born in
-  Key Vault, scripts read Key Vault first. Folds into the key manager below.
+- **Key Vault as credential truth.** Today OpenShift `demi-app-secrets` / `demi-keycloak-admin` hold
+  the values and a person copies them into Key Vault from the devbox, because human logins hold no
+  Key Vault data-plane role (`demi-kv-prod` answers Forbidden). Target, part of the key manager
+  below: Secrets Officer for the operators, secrets born in Key Vault, scripts read Key Vault first.
 - **Key manager / rotator:** The hourly rotator (README, "Secret rotator") rotates the four edge
   and gateway secrets and renews the expiry of the other Key Vault secrets. Still hand-rotated
   across holders nothing records together: `ADMIN_API_KEY` (OpenShift `demi-app-secrets`, Key

@@ -370,7 +370,7 @@ jobs:
         id: probe
         run: |
           ./scripts/probe-function-app.sh "$AZURE_RESOURCE_GROUP" "$SECRET_ROTATOR_APP_NAME" \
-            "Deploy the prod bicep with scripts/deploy-infra.sh prod first." release/src/secret-rotator/index.js
+            "Run infra.yaml on this tag to deploy the prod bicep first." release/src/secret-rotator/index.js
 
       - name: Deploy the secret rotator
         if: steps.probe.outputs.found == 'true'

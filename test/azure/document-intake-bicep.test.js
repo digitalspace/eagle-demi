@@ -16,7 +16,7 @@ const MAIN = read('azure/main.bicep');
 const API_MODULE = read('azure/modules/api-function-flex.bicep');
 const TEST_PARAMS = read('azure/main.test.bicepparam');
 const PROD_PARAMS = read('azure/main.prod.bicepparam');
-const DEPLOY = read('scripts/deploy-infra.sh', '#');
+const PREFLIGHT = read('scripts/infra-preflight.sh', '#');
 const COSMOS_MODULE = read('azure/modules/cosmos-nosql.bicep');
 const BLOBS = 'Microsoft.Storage/storageAccounts/blobServices/containers/blobs';
 const CONTAINER = '@Resource[Microsoft.Storage/storageAccounts/blobServices/containers:name]';
@@ -103,7 +103,7 @@ test('Defender settings match the intake plan table', async (t) => {
   });
 
   await t.test('writes the result as a blob index tag, which the sweep and the ABAC condition read', () => {
-    assert.match(DEFENDER, /blobScanResultsOptions: 'blobIndexTags'/);
+    assert.match(DEFENDER, /blobScanResultsOptions: 'BlobIndexTags'/);
     assert.match(MODULE, /var scanResultTag = 'Malware Scanning scan result'/);
     assert.match(MODULE, /tags:\$\{scanResultTag\}<\$key_case_sensitive\$>\] StringEquals \\'No threats found\\'/);
   });
@@ -524,8 +524,8 @@ test('a dead sweep alerts after 2 hours without a month-to-date line', () => {
   assert.match(alert, /actionGroups: \[ actionGroupId \]/);
 });
 
-test('a foundation-only edit to the module is caught by deploy-infra.sh', () => {
-  const list = /FOUNDATION_MODULES=\(\n([\s\S]*?)\n\)/.exec(DEPLOY);
+test('a foundation-only edit to the module turns the foundation on in infra-preflight.sh', () => {
+  const list = /FOUNDATION_MODULES=\(\n([\s\S]*?)\n\)/.exec(PREFLIGHT);
   assert.ok(list, 'FOUNDATION_MODULES is declared');
   assert.match(list[1], /^\s+azure\/modules\/document-intake\.bicep$/m);
 });

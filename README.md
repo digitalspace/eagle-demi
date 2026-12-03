@@ -1250,9 +1250,9 @@ the `demiwebtest…` static-website storage account, deployed from `azure/main.t
 
 `FRONTEND_STORAGE_ACCOUNT` has **no default and cannot be guessed** — the account name carries a
 `uniqueString` suffix. Take it from the `frontendStorageAccountName` output of the newest
-`deploy-infra.sh <env> --foundation` run (deployment `infra-fnd-<sha>-<hhmmss>`). An
-application-only run emits that output, `frontendStaticSiteHostName` and `apimGatewayUrl` as empty
-strings. The script aborts rather than inventing one, and `all` therefore needs it too.
+foundation deployment (`infra-fnd-<sha>-<hhmmss>`), because an application-only run emits it,
+`frontendStaticSiteHostName` and `apimGatewayUrl` empty. The script aborts rather than inventing
+one, and `all` therefore needs it too.
 
 ```bash
 # API by hand (Flex publishes through config-zip; deploy-azure.sh is frontend-only):
@@ -1271,8 +1271,88 @@ Build the package from a checkout that already has `node_modules` installed — 
 
 Order matters when an infra deploy adds a setting that turns on a function, such as
 `INTAKE_STORAGE_ACCOUNT` for `intakeScanSweep`. The function registers only when the API code
-deploys again. `deploy-infra.sh --live` ends with `scripts/check-api-functions.sh <env>`, which fails
-and names the workflow to re-run when a function is missing.
+deploys again. After a successful apply, `infra.yaml` runs `scripts/check-api-functions.sh <env>`,
+which warns and names the API workflow to re-run when a function is missing.
+
+### Infrastructure deploy
+
+`.github/workflows/infra.yaml` deploys `azure/main.bicep` with `azure/main.<env>.bicepparam`.
+
+| Trigger | Environment | What runs |
+|---|---|---|
+| Pull request that touches `azure/**` (not `azure/search/**`) or the infra scripts | test | What-if, written to the job summary |
+| Push to `main` | test | What-if and app settings check, then apply when the `test-infra` variable `INFRA_APPLY` is `true` |
+| Manual run on `main` | test | What-if and app settings check, then apply |
+| Manual run on a `v*` tag | prod | What-if and app settings check, then apply |
+
+| Manual-run input | Default | Effect |
+|---|---|---|
+| `what-if-only` | `false` | Stops after the what-if |
+| `foundation` | `false` | Deploys the foundation layer too |
+
+```bash
+# prod what-if, nothing is applied
+gh workflow run infra.yaml --ref <tag> -f what-if-only=true
+
+# prod apply
+gh workflow run infra.yaml --ref <tag>
+```
+
+Before the apply, `scripts/infra-preflight.sh` checks that the vault holds every secret name the app
+resolves and that the devbox key matches the live VM. It turns the extraction job off when the vault
+lacks `extraction-job-api-key`. After the apply, `scripts/infra-postdeploy.sh` checks that the Key
+Vault references resolve.
+
+The application layer is the Function App, the secret sync, the availability test and the devbox.
+A run also deploys the foundation when the `foundation` input is on, when no foundation deployment
+has succeeded yet, or when a foundation file changed since the last one. Foundation files are
+`azure/main.bicep`, the `main.*.bicepparam` files and these modules under `azure/modules/`:
+`identity`, `key-vault`, `cosmos-nosql`, `cosmos-alerts`, `observability`, `audit-logs`, `foundry`,
+`ai-search`, `search-existing`, `apim`, `static-site`, `document-storage`, `document-intake`,
+`cost-budget`.
+
+The workflow uses three GitHub environments. `test-infra-plan` runs pull-request what-ifs with an
+identity that cannot apply. `test-infra` and `prod-infra` run the what-if and the apply; `prod-infra`
+accepts only `v*` tags. Each of the three holds the variable `DEVBOX_SSH_PUBLIC_KEY`, a public key.
+
+Anyone who can push a `v*` tag can apply prod. The repository admin sets two things in GitHub:
+
+- required reviewers on the `prod-infra` environment
+- a tag ruleset on `v*` that limits who creates those tags
+
+`scripts/bootstrap-infra.sh` creates the identities, roles and federated credentials. A person with
+rights to create roles and identities runs it, with `gh` signed in. Each credential's subject is
+the repository's OIDC subject prefix, read from GitHub, plus `:environment:<github environment>`.
+
+The deploy identity's role cannot list storage, Cosmos,
+search, Foundry or function keys, or API Management secrets.
+
+The deploy identity grants and removes Azure role assignments only under a condition. The role must
+be one the templates grant, and the principal one the templates grant roles to. The script reads
+those principals from Azure, so rerun it after a deploy creates a new module identity.
+
+That condition does not cover Cosmos data-plane role assignments. The templates deploy them, so the
+deploy identity can create one for any principal, itself included. The required reviewers on
+`prod-infra` and the `v*` tag ruleset are the control for that.
+
+On a new environment, deploy `azure/modules/identity.bicep` by hand before the first run.
+
+An apply replaces each function app's whole app settings list, so it deletes any setting the
+template does not name. Before the apply, `scripts/infra-appsettings-check.sh <env>` compares the
+live setting names on `demi-api-fc-<env>`, `demi-pdf-title-<env>`, `demi-secret-rotator-<env>` and
+`demi-secret-sync-<env>` with the names in their modules. It reads names only, never values.
+
+A name that is live but not in the module fails the run, so nothing is applied. To clear it, add
+the setting to the module's `appSettings` block, or remove it from the app. Pull requests skip the
+check because the plan identity cannot list app settings.
+
+The what-if summary does not show app settings. What-if does not evaluate a resource whose name or
+condition depends on another resource in the same deployment. The summary lists it as Unsupported,
+with its template expression and the reason.
+
+These stay hand-run and are not in the workflow:
+`azure/document-backup.<env>.bicepparam` (it writes a delete lock), `azure/ai-search.prod.bicepparam`
+and `scripts/apply-cosmos-index.sh`.
 
 ### Prod infrastructure
 
@@ -1305,37 +1385,14 @@ Object-store credentials come from the `nr-object-store-credential` secret in `6
 (`user_account` / `password`). The credentials the app resolves by reference come from
 `demi-kv-prod` — see "Secrets live in Key Vault" below.
 
-```bash
-# what-if — the default, nothing is applied
-./scripts/deploy-infra.sh prod
-
-# apply
-CONFIRM_PROD=yes ./scripts/deploy-infra.sh prod --live
-```
-
-`--live` is required to apply in every environment; prod additionally refuses without
-`CONFIRM_PROD=yes`.
-
-The plain command deploys the application layer only — the Function App, the secret sync, the
-availability test and the devbox. `--foundation` deploys everything, and is required after a change
-to one of the thirteen foundation modules under `azure/modules/`: `identity`, `key-vault`,
-`cosmos-nosql`, `observability`, `audit-logs`, `foundry`, `ai-search`, `search-existing`, `apim`,
-`static-site`, `document-storage`, `document-intake`, `cost-budget`.
-
-```bash
-# foundation and application together
-CONFIRM_PROD=yes ./scripts/deploy-infra.sh prod --foundation --live
-```
-
-An application run compares those modules against the commit the last `--foundation` run deployed
-from. If any of them changed, or has an uncommitted edit, it refuses under `--live` and warns under
-what-if. A change to `azure/main.bicep` or a `.bicepparam` file only warns, because those files
-change for application work too.
+Prod applies come from a manual `infra.yaml` run on a `v*` tag; see
+[Infrastructure deploy](#infrastructure-deploy). Run it with `what-if-only=true` first and read the
+summary before the apply.
 
 ### Cosmos indexing policy only
 
 A change to one container's `indexingPolicy` in `azure/modules/cosmos-nosql.bicep` does not need a
-`--foundation` run (about 32 minutes on prod). `scripts/apply-cosmos-index.sh` applies just that
+foundation run (about 32 minutes on prod). `scripts/apply-cosmos-index.sh` applies just that
 policy in about a minute.
 
 ```bash
@@ -1367,8 +1424,8 @@ because `az cosmosdb sql container update` does not carry them over.
 Exit codes: 0 no drift, or applied and confirmed; 1 failure, including a diff error and a live
 policy that still differs after the update; 2 bad usage or refused; 3 dry run found drift.
 
-It does not record a foundation deployment. The next `deploy-infra.sh <env> --live` still sees
-`cosmos-nosql.bicep` changed since the last `--foundation` run and refuses until one runs.
+It does not record a foundation deployment. The next `infra.yaml` run sees `cosmos-nosql.bicep`
+changed since the last foundation run and deploys the foundation.
 
 ### Secrets live in Key Vault
 
@@ -1432,8 +1489,8 @@ The same list from anywhere else answers `ForbiddenByConnection`, owner or not: 
 vault's private endpoint. That failure is the control, not a problem to route around — it is also
 why `peSubnetId` has no default in `azure/modules/key-vault.bicep`.
 
-`deploy-infra.sh` checks the live vault against the expected names from the devbox before it
-deploys anything, and refuses when one is missing, because a reference to a secret nobody set
+`scripts/infra-preflight.sh` checks the live vault against the expected names before `infra.yaml`
+deploys anything. It refuses when one is missing, because a reference to a secret nobody set
 resolves to nothing and reports no error.
 
 Landing-zone policy refuses a secret write without an expiry date. Key Vault sends a
@@ -1658,12 +1715,12 @@ Two API timers copy missing originals into that container:
 
 1. Set `deployPdfTitleWorker = true`. `apiFlexSubnetId` must also be set, because the worker reads
    the API host from the Flex API module.
-2. Add `pdf-title-worker-api-key` to `optionalSecretNames`. `deploy-infra.sh` refuses to deploy
-   until the vault holds the secret, and the app is created only when the flag, the secret and
+2. Add `pdf-title-worker-api-key` to `optionalSecretNames`. `scripts/infra-preflight.sh` refuses
+   to deploy until the vault holds the secret, and the app is created only when the flag, the secret and
    `apiFlexSubnetId` are all set.
 3. Mint the key (below) and put its key id in `pdfTitleWorkerPrincipals`. Until then the API
    refuses the worker on every route.
-4. Run `scripts/deploy-infra.sh <env> --live`.
+4. Apply it through `infra.yaml` (see [Infrastructure deploy](#infrastructure-deploy)).
 5. Grant `demi-cicd-test` Website Contributor on the new app (see
    the RBAC row in the CI identity table under Deployment), so the workflow can deploy it.
 
@@ -1696,7 +1753,7 @@ another date. The secret rotator only renews the vault copy; it cannot replace t
 
 1. Mint a new key as above. `az keyvault secret set` writes a new version of the same secret.
 2. In `pdfTitleWorkerPrincipals`, list both key ids, comma-separated.
-3. Run `scripts/deploy-infra.sh <env> --live`.
+3. Apply it through `infra.yaml` (see [Infrastructure deploy](#infrastructure-deploy)).
 4. Recycle the app so it reads the new version: `az functionapp stop`, then `start`
    (`restart` does not re-read a reference).
 5. Check that the next run succeeds, then revoke the old key with
@@ -1756,7 +1813,7 @@ without revisiting that grant. A missing grant fails the first step of
 `scripts/deploy-azure.sh frontend` with a 403, before the build.
 
 1. **Give eagle-search the origin hostname.** `main.bicep` outputs `frontendStaticSiteHostName`
-   (`demiweb….z13.web.core.windows.net`) from a `--foundation` run only; an application-only run
+   (`demiweb….z13.web.core.windows.net`) from a foundation run only; an application-only run
    emits it empty. It goes into eagle-search's `demiFrontendWebHostName`
    parameter, which is what adds DEMI's route to the shared Front Door profile.
 
@@ -1868,7 +1925,7 @@ federated credential, with no client secret anywhere:
 | RBAC | Website Contributor on `demi-api-fc-test`, `demi-pdf-title-test`, `demi-secret-sync-test` and `demi-secret-rotator-test`, each granted **individually** by hand, outside bicep (`demi-pdf-title-test` exists only once `deployPdfTitleWorker` is true), plus Storage Blob Data Contributor (publish the bundle) **and** Storage Account Contributor (enable static website hosting) on the static-website account — both assigned by `static-site.bicep` from `frontendUploaderPrincipalId`. Nothing at resource-group scope. Website Contributor gives nothing at all on a storage account, and the data role alone cannot turn `$web` on |
 | Config | All four values live on the **`test` GitHub environment**, nothing at repo scope and nothing hardcoded: secrets `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`; variables `AZURE_SUBSCRIPTION_ID`, `AZURE_RESOURCE_GROUP` |
 
-For a new Function app the order is: `scripts/deploy-infra.sh <env> --live` creates it, then grant
+For a new Function app the order is: an `infra.yaml` apply creates it, then grant
 `demi-cicd-<env>` Website Contributor on it, then its staging workflow deploys it. Until both are
 done, the pdf-title and secret rotator workflows skip with a notice.
 
@@ -1937,13 +1994,9 @@ It cannot see secure parameters and it does not validate resource-provider rules
 secrets by hand before applying. The credentials that used to be round-tripped through parameters
 are vault-only now, so the template has nothing left to blank for those.
 
-It is not a loaded gun, though, and now for two independent reasons. **No dev workflow contains an
-infra job at all** — the `deploy-infra` job became a loginless `validate-infra` on 2026-08-04, and
-that in turn moved to `pr.yaml` as `validate-bicep` on 2026-08-05 when the deploy workflows were
-split. A template that will not compile is a pull-request problem; it has no bearing on whether a
-zipdeploy should run, so it no longer blocks one. And the CI identity is scoped to the Flex app
-`demi-api-fc-test` plus a data-plane role on one storage account, so it could not run an ARM
-deployment even if a job came back. Infrastructure changes go through `az` by hand meanwhile.
+Only `infra.yaml` runs ARM deployments, under its own infra identities. The app deploy identity
+`demi-cicd-<env>` is scoped to the Function apps plus a data-plane role on one storage account, so
+it cannot run one. `pr.yaml` `validate-bicep` compiles the templates on every pull request.
 
 Things that will cost you time if you rediscover them:
 

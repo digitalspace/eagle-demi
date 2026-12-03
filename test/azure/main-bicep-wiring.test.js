@@ -31,7 +31,7 @@ const DEVBOX_MODULE_RAW = readRaw('azure/modules/devbox.bicep');
 const KEY_VAULT = readCode('azure/modules/key-vault.bicep');
 const PDF_TITLE_MODULE = readCode('azure/modules/pdf-title-worker.bicep');
 const ROTATOR_MODULE = readCode('azure/modules/secret-rotator.bicep');
-const DEPLOY = readCode('scripts/deploy-infra.sh', '#');
+const PREFLIGHT = readCode('scripts/infra-preflight.sh', '#');
 const AI_SEARCH_PROD_PARAMS = readCode('azure/ai-search.prod.bicepparam');
 
 // Two ways for the probe to stay green through a real outage; `az bicep build` sees a URL string
@@ -863,7 +863,7 @@ test('the API app reads both team-sync secrets through Key Vault references', ()
       'and a deploy that forgot it would blank the live credential');
     assert.match(KEY_VAULT, new RegExp(`^\\s+'${secretName}'$`, 'm'),
       `key-vault.bicep must list ${secretName} among the names the vault has to hold, or ` +
-      'deploy-infra.sh never checks for it');
+      'infra-preflight.sh never checks for it');
     assert.match(KEY_VAULT, new RegExp(`^output ${paramName}Uri string = '\\$\\{secretUriBase\\}${secretName}'$`, 'm'),
       'and compose its VERSIONLESS uri from the vault uri, so a rotation needs a new secret ' +
       'version and a restart rather than an infrastructure deploy');
@@ -902,10 +902,6 @@ test('the API app reads EDGE_SECRET through a Key Vault reference', () => {
   assert.match(PROD_PARAMS, /^\s+'edge-secret'$/m,
     'prod sits behind eagle-edge-prod and the vault holds the value, so an unnamed edge-secret ' +
     'puts every visitor arriving through Front Door on one shared anonymous quota key');
-
-  assert.doesNotMatch(DEPLOY, /EDGE_SECRET/,
-    'the deploy script must not source the value at all any more — the vault holds it and the ' +
-    'script checks names only');
 });
 
 // As @secure() parameters these could be blanked by a deploy that what-if shows as no change, since
@@ -929,7 +925,7 @@ for (const [settingName, paramName, secretName] of VAULT_SETTINGS) {
       'main.bicep must pass the vault URI into the API module — without it the reference names nothing');
     assert.match(KEY_VAULT, new RegExp(`^\\s+'${secretName}'$`, 'm'),
       `key-vault.bicep must list ${secretName} among the names the vault has to hold, or ` +
-      'deploy-infra.sh never checks for it and the setting resolves to nothing');
+      'infra-preflight.sh never checks for it and the setting resolves to nothing');
     assert.match(KEY_VAULT, new RegExp(`^output ${paramName} string = '\\$\\{secretUriBase\\}${secretName}'$`, 'm'),
       'and compose its VERSIONLESS uri from the vault uri, so a rotation is a new secret version ' +
       'plus a recycle rather than an infrastructure deploy');
@@ -1127,10 +1123,6 @@ test('the API app reads ACCESS_GATE_PASSWORD through a Key Vault reference', () 
     '404 for everyone');
   assert.doesNotMatch(PROD_PARAMS, /'access-gate-password'/,
     'prod runs ungated — naming the secret there would gate the public site on a value nobody set');
-
-  assert.doesNotMatch(DEPLOY, /ACCESS_GATE_PASSWORD/,
-    'the deploy script must not source the value at all any more — the vault holds it and the ' +
-    'script checks names only');
 });
 
 // The Function host is public (Consumption APIM has no VNet), so the policy must delete client
@@ -1296,7 +1288,7 @@ test('the analytics named values are Key Vault-backed, not literals', () => {
   assert.doesNotMatch(MAIN, /^param analyticsAuditHeaderValue /m,
     'the value must not be a parameter again');
 
-  // Required: deploy-infra.sh checks only listed names, and a gateway stamping an unresolved named
+  // Required: infra-preflight.sh checks only listed names, and a gateway stamping an unresolved named
   // value deploys clean and 401s everything it forwards.
   assert.match(KEY_VAULT, /^\s+'analytics-shared-header'$/m,
     'analytics-shared-header must be a required vault name');
@@ -1588,6 +1580,7 @@ const FOUNDATION_MODULES = [
   ['identity', './modules/identity.bicep'],
   ['keyVault', './modules/key-vault.bicep'],
   ['cosmos', './modules/cosmos-nosql.bicep'],
+  ['cosmosAlerts', './modules/cosmos-alerts.bicep'],
   ['observability', './modules/observability.bicep'],
   ['auditLogs', './modules/audit-logs.bicep'],
   ['foundry', './modules/foundry.bicep'],
@@ -1735,90 +1728,21 @@ test('the optional secret URIs are decided identically in both modes', () => {
   }
 });
 
-test('deploy-infra.sh sets DEPLOY_FOUNDATION only under --foundation', () => {
-  assert.match(DEPLOY, /^DEPLOY_FOUNDATION='false'$/m,
-    'the default must be application-only, and must not be inherited from the caller');
-  assert.match(DEPLOY, /^\s+--foundation\) DEPLOY_FOUNDATION='true' ;;$/m,
-    'the flag is the only thing that turns the foundation on');
-  assert.strictEqual((DEPLOY.match(/DEPLOY_FOUNDATION=/g) || []).length, 2,
-    'two assignments exactly: the default and the flag — a third is a mode nothing on the command ' +
-    'line explains');
-  assert.match(DEPLOY, /^export DEPLOY_FOUNDATION$/m,
-    'the bicepparam reads it with readEnvironmentVariable, so it has to be exported');
-
-  // The deployment name is the only record of which layer a run applied, and the currency check
-  // reads it back.
-  assert.match(DEPLOY, /^\s+local prefix='infra-app-'$/m);
-  assert.match(DEPLOY, /^\s+\[ "\$DEPLOY_FOUNDATION" = 'true' \] && prefix='infra-fnd-'$/m,
-    'a foundation run must be named infra-fnd-<sha>-<hhmmss>, an application run infra-app-');
-
-  assert.match(DEPLOY, /^\[ "\$DEPLOY_FOUNDATION" = 'true' \] \|\| require_foundation_current$/m,
-    'the currency check runs in application mode only — a --foundation run is the fix for it');
-  assert.match(DEPLOY, /starts_with\(name, 'infra-fnd-'\) && properties\.provisioningState=='Succeeded'/,
+// The preflight decides the layer; an edit it does not watch is never applied.
+test('infra-preflight.sh watches every module the template gates on deployFoundation', () => {
+  assert.match(PREFLIGHT, /starts_with\(name, 'infra-fnd-'\) && properties\.provisioningState=='Succeeded'/,
     'it has to read the last SUCCESSFUL foundation deployment, not the last attempt');
 
-  // The list the check walks is the same set of modules the template gates.
-  for (const [, modulePath] of FOUNDATION_MODULES) {
-    assert.ok(DEPLOY.includes(`  azure/${modulePath.replace('./', '')}\n`),
-      `${modulePath} is gated on deployFoundation but not in FOUNDATION_MODULES — an edit to it ` +
-      'would pass the currency check and never be applied');
+  const gated = [...MAIN.matchAll(/^module \w+ '\.\/(modules\/[^']+)' = if \(deployFoundation\b/gm)].map(m => m[1]);
+  assert.ok(gated.length >= FOUNDATION_MODULES.length, 'gated modules come from main.bicep, and the pattern no longer matches it');
+  for (const modulePath of gated) {
+    assert.ok(PREFLIGHT.includes(`  azure/${modulePath}\n`),
+      `${modulePath} is gated on deployFoundation but not in FOUNDATION_MODULES, so an edit to it is never applied`);
   }
-
-  // The guards that predate the split run in both modes: none of them is about which layer is
-  // being deployed.
-  assert.match(DEPLOY, /^require_vault_secrets$/m);
-  assert.match(DEPLOY, /^require_secrets$/m);
-  assert.match(DEPLOY, /^assert_secrets_survived$/m);
-  assert.match(DEPLOY, /\[ "\$\{CONFIRM_PROD:-\}" != 'yes' \]/,
-    'the prod apply guard is not conditional on the layer either');
 });
 
-// `--foundation` reaches bicep only through the variable the script exports and the param files read.
 for (const [envName, params] of [['test', TEST_PARAMS], ['prod', PROD_PARAMS]]) {
-  test(`the ${envName} param file reads deployFoundation from the variable deploy-infra.sh exports`, () => {
-    const read = /^param deployFoundation = bool\(readEnvironmentVariable\('(\w+)', 'false'\)\)$/m.exec(params);
-    assert.ok(read, 'deployFoundation must come from the environment, application layer when unset');
-
-    assert.match(DEPLOY, new RegExp(`^export ${read[1]}$`, 'm'));
+  test(`the ${envName} param file deploys the application layer only when DEPLOY_FOUNDATION is unset`, () => {
+    assert.match(params, /^param deployFoundation = bool\(readEnvironmentVariable\('DEPLOY_FOUNDATION', 'false'\)\)$/m);
   });
 }
-
-// The only guard against an application-only apply skipping a foundation edit. `az` deploys the
-// working tree, and main.bicep plus the param files are foundation inputs too.
-test('the currency check reads the working tree, not just the commit history', () => {
-  assert.match(DEPLOY, /dirty=\$\(git -C "\$REPO_ROOT" status --porcelain -- "\$\{FOUNDATION_MODULES\[@\]\}"/,
-    'an uncommitted edit to a foundation module is as unapplied as a committed one — git log ' +
-    'cannot see it, so the check has to ask git status too');
-
-  const dirtyBlock = /if \[ -n "\$dirty" \]; then[\s\S]*?\n {2}fi\n/.exec(DEPLOY);
-  assert.ok(dirtyBlock, 'the uncommitted-module finding needs its own branch');
-  assert.match(dirtyBlock[0], /^\s+refuse_or_warn$/m,
-    'an uncommitted foundation edit takes the same route as a committed one: refuse on --live, ' +
-    'warn on what-if');
-
-  assert.strictEqual((DEPLOY.match(/^\s+refuse_or_warn$/gm) || []).length, 3,
-    'exactly three findings refuse: no recorded foundation deploy, committed module changes, and ' +
-    'uncommitted module changes — a fourth means the advisory input warning started refusing');
-});
-
-test('the currency check also watches main.bicep and both param files', () => {
-  for (const input of ['azure/main.bicep', 'azure/main.test.bicepparam', 'azure/main.prod.bicepparam']) {
-    assert.ok(DEPLOY.includes(`  ${input}\n`),
-      `${input} decides what the foundation deploys — a budget bump or a re-pointed module call ` +
-      'there is invisible to a check that only walks the module files');
-  }
-
-  assert.match(DEPLOY, /inputs_dirty=\$\(git -C "\$REPO_ROOT" status --porcelain -- "\$\{FOUNDATION_INPUTS\[@\]\}"/,
-    'uncommitted input edits count the same as committed ones');
-  assert.match(DEPLOY, /inputs_changed=\$\(git -C "\$REPO_ROOT" log --oneline "\$\{sha\}\.\.HEAD" -- "\$\{FOUNDATION_INPUTS\[@\]\}"/,
-    'committed input edits are measured from the recorded foundation deployment, like the modules');
-
-  // These three files change for application-only work as often as for foundation work, so they
-  // can only ever advise. A refusal here would block every ordinary app deploy.
-  const inputsBlock = /if \[ -n "\$inputs_dirty" \] \|\| \[ -n "\$inputs_changed" \]; then[\s\S]*?\n {2}fi\n/.exec(DEPLOY);
-  assert.ok(inputsBlock, 'the input warning needs its own branch');
-  assert.doesNotMatch(inputsBlock[0], /refuse_or_warn|exit 3/,
-    'a change to main.bicep or a param file warns in BOTH modes — it never refuses');
-  assert.match(inputsBlock[0], /run --foundation first/,
-    'the warning has to say what to do about it');
-});

@@ -53,6 +53,12 @@ var proxyMethods = [
   'OPTIONS'
 ]
 
+// Service defaults, stated so what-if shows no difference.
+var defaultKeyNames = {
+  header: 'Ocp-Apim-Subscription-Key'
+  query: 'subscription-key'
+}
+
 // Server-to-server consumers, one subscription each so a key can be rotated or revoked alone.
 var machineConsumers = [
   'eagle-api'
@@ -129,6 +135,7 @@ resource api 'Microsoft.ApiManagement/service/apis@2024-05-01' = {
     ]
     serviceUrl: backendUrl
     subscriptionRequired: false
+    subscriptionKeyParameterNames: defaultKeyNames
   }
 }
 
@@ -154,6 +161,7 @@ resource machineApi 'Microsoft.ApiManagement/service/apis@2024-05-01' = {
     ]
     serviceUrl: backendUrl
     subscriptionRequired: true
+    subscriptionKeyParameterNames: defaultKeyNames
   }
 }
 

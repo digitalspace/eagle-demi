@@ -225,7 +225,7 @@ param extractSubnetId string = ''
 @description('Extraction job image pinned by digest (ghcr.io/...@sha256:...). Empty deploys no job.')
 param extractionJobImage string = ''
 
-@description('False skips the extraction job and its budget. deploy-infra.sh sets it false when the vault lacks extraction-job-api-key.')
+@description('False skips the extraction job and its budget. scripts/infra-preflight.sh sets it false when the vault lacks extraction-job-api-key.')
 param deployExtractionJob bool = true
 
 @description('Monthly budget in CAD on the extraction job resources alone.')
@@ -488,7 +488,7 @@ param devboxEnableEntraSsh bool = false
 param devboxEntraSshPrincipalId string = ''
 
 // Re-PUTting the unchanging foundation is about 293 s of a 317 s deploy. False reads it by name;
-// foundation edits need `scripts/deploy-infra.sh --foundation`, which sets DEPLOY_FOUNDATION.
+// infra.yaml sets DEPLOY_FOUNDATION when its `foundation` input is on or a foundation file changed.
 @description('Deploy the foundation layer: identity, vault, Cosmos, observability, audit logs, Foundry, search, APIM, static site, document storage, document intake, budget.')
 param deployFoundation bool = false
 

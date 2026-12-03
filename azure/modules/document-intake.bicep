@@ -135,8 +135,9 @@ resource defenderForStorage 'Microsoft.Security/defenderForStorageSettings@2025-
           excludeBlobsLargerThan: 2147483648
         }
       }
-      // The sweep and the ABAC condition below read this tag.
-      blobScanResultsOptions: 'blobIndexTags'
+      // The sweep and the ABAC condition below read this tag. Cased as the service returns it, so
+      // what-if shows no difference.
+      blobScanResultsOptions: 'BlobIndexTags'
     }
     sensitiveDataDiscovery: {
       isEnabled: false

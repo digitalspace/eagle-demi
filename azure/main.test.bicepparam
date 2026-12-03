@@ -1,21 +1,21 @@
 using './main.bicep'
 
 // Test-subscription (staging) environment: c4b0a8-test-rg in c4b0a8-test
-// (7897ceb1-9a86-4639-87d7-7f9ff67142b3). Deploy by hand:
-//   ./scripts/deploy-infra.sh test --what-if
+// (7897ceb1-9a86-4639-87d7-7f9ff67142b3). Deployed by .github/workflows/infra.yaml: what-if on a
+// PR, apply on a push to main once the test-infra variable INFRA_APPLY is true.
 // No credential is exported first: every one of them lives in `demi-kv-test` and the app resolves
 // it by reference — never committed; this repo is public.
 
 param environmentName = 'test'
 param location = 'canadacentral'
 
-// False deploys the application layer only and reads the foundation by name; a foundation edit
-// needs `./scripts/deploy-infra.sh test --foundation`, which is what sets DEPLOY_FOUNDATION.
+// False deploys the application layer only and reads the foundation by name. infra.yaml sets it
+// true for its `foundation` input, or when a foundation file changed since the last foundation run.
 param deployFoundation = bool(readEnvironmentVariable('DEPLOY_FOUNDATION', 'false'))
 
 // ── Document intake ───────────────────────────────────────────────────────────────────────────
 // The shared private endpoint subnet is full, so the intake endpoint goes on `privateEndpoint`
-// (10.46.52.144/28). Created by `scripts/deploy-infra.sh test --foundation --live`.
+// (10.46.52.144/28). Created by a foundation run.
 param deployDocumentIntake = true
 param intakeCapGBPerMonth = 5
 param intakePrivateEndpointSubnetId = '/subscriptions/7897ceb1-9a86-4639-87d7-7f9ff67142b3/resourceGroups/c4b0a8-test-networking/providers/Microsoft.Network/virtualNetworks/c4b0a8-test-vwan-spoke/subnets/privateEndpoint'
@@ -31,7 +31,8 @@ param intakeDevOrigins = [
 // ── Extraction job ────────────────────────────────────────────────────────────────────────────
 // snet-demi-extract-test (10.46.52.192/27) needs an NSG, delegation to Microsoft.App/environments
 // and the openshift-public-endpoint route table. The job deploys once the image digest is set and
-// demi-kv-test holds extraction-job-api-key; deploy-infra.sh sets DEPLOY_EXTRACTION_JOB false without it.
+// demi-kv-test holds extraction-job-api-key; scripts/infra-preflight.sh turns DEPLOY_EXTRACTION_JOB
+// false without it.
 param deployExtractionJob = bool(readEnvironmentVariable('DEPLOY_EXTRACTION_JOB', 'true'))
 param extractionQueue = 'extract'
 param extractSubnetId = '/subscriptions/7897ceb1-9a86-4639-87d7-7f9ff67142b3/resourceGroups/c4b0a8-test-networking/providers/Microsoft.Network/virtualNetworks/c4b0a8-test-vwan-spoke/subnets/snet-demi-extract-test'
@@ -57,7 +58,7 @@ param minioKeyPrefix = ''
 // minio-access-key, minio-secret-key, analytics-shared-header and analytics-audit-header, plus the
 // ones named here. No value for any of them passes through this file: they are set once by hand from
 // the devbox with `az keyvault secret set` and the app resolves them by reference. Naming one here
-// says it has been set — deploy-infra.sh checks the live vault against this list before deploying.
+// says it has been set: scripts/infra-preflight.sh checks the live vault against this list first.
 param optionalSecretNames = [
   'notify-api-key'
   'edge-secret'
@@ -311,7 +312,8 @@ param analyticsWorkspaceCustomerId = '3d9b7393-bec2-4f06-bb5f-87887b72c4ef'
 // the delegated ones above. The key is a PUBLIC key and never committed; nothing SSHes in, so a
 // throwaway is fine. No fallback, same rule as the six above: an empty value here would reach
 // Microsoft.Compute, which refuses a Linux VM with `disablePasswordAuthentication` and no key —
-// failing the whole infra apply midway instead of failing the build. deploy-infra.sh sources it.
+// failing the whole infra apply midway instead of failing the build. The workflow sets it from
+// the DEVBOX_SSH_PUBLIC_KEY variable on the infra environment.
 param deployDevbox = true
 param devboxSubnetId = '/subscriptions/7897ceb1-9a86-4639-87d7-7f9ff67142b3/resourceGroups/c4b0a8-test-networking/providers/Microsoft.Network/virtualNetworks/c4b0a8-test-vwan-spoke/subnets/snet-servers'
 param devboxSshPublicKey = readEnvironmentVariable('DEVBOX_SSH_PUBLIC_KEY')

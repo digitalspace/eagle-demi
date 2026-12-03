@@ -1,15 +1,14 @@
 using './main.bicep'
 
-// Production: rg-demi-prod in c4b0a8-prod (be5924ac-1083-4a1b-be92-7b444882cfd9). Hand-run only —
-// there is no CI path to production infrastructure and deliberately will not be one:
-//   ./scripts/deploy-infra.sh prod --what-if
+// Production: rg-demi-prod in c4b0a8-prod (be5924ac-1083-4a1b-be92-7b444882cfd9). Deployed by a
+// manual run of .github/workflows/infra.yaml on a v* tag, after a run with what-if-only=true.
 // The group already holds demi-search-prod and its private endpoint; everything else is new.
 
 param environmentName = 'prod'
 param location = 'canadacentral'
 
-// False deploys the application layer only and reads the foundation by name; a foundation edit
-// needs `./scripts/deploy-infra.sh prod --foundation`, which is what sets DEPLOY_FOUNDATION.
+// False deploys the application layer only and reads the foundation by name. infra.yaml sets it
+// true for its `foundation` input, or when a foundation file changed since the last foundation run.
 param deployFoundation = bool(readEnvironmentVariable('DEPLOY_FOUNDATION', 'false'))
 
 // ── Document intake ───────────────────────────────────────────────────────────────────────────
@@ -256,7 +255,7 @@ param contactEmails = [
 ]
 
 // ── Track team sync ───────────────────────────────────────────────────────────────────────────
-// Same job as test. Secrets come from OpenShift `demi-app-secrets` through deploy-infra.sh.
+// Same job as test; both client secrets are vault-only.
 param trackApiBase = 'https://epictrack-api-c8b80a-prod.apps.gold.devops.gov.bc.ca'
 param trackClientId = 'demi-track-reader'
 param trackWorksSync = true
@@ -301,7 +300,8 @@ param backupSweepFullSchedule = '0 30 3 * * *'
 
 // ── Devbox ────────────────────────────────────────────────────────────────────────────────────
 // Same shape as test: dev-access VM on `snet-servers`, a plain landing-zone subnet with its own
-// NSG. Public key only, never committed; deploy-infra.sh sources it, no fallback on purpose.
+// NSG. Public key only, never committed; the workflow sets it from the DEVBOX_SSH_PUBLIC_KEY
+// variable on prod-infra, no fallback on purpose.
 // Keypair lives in demi-kv-prod (`devbox-ssh-public-key` / `devbox-ssh-private-key`).
 param deployDevbox = true
 param devboxSubnetId = '/subscriptions/be5924ac-1083-4a1b-be92-7b444882cfd9/resourceGroups/c4b0a8-prod-networking/providers/Microsoft.Network/virtualNetworks/c4b0a8-prod-vwan-spoke/subnets/snet-servers'
