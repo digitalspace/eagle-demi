@@ -12,6 +12,7 @@ param location = 'canadacentral'
 // False deploys the application layer only and reads the foundation by name. infra.yaml sets it
 // true for its `foundation` input, or when a foundation file changed since the last foundation run.
 param deployFoundation = bool(readEnvironmentVariable('DEPLOY_FOUNDATION', 'false'))
+param devboxExists = bool(readEnvironmentVariable('DEVBOX_EXISTS', 'false'))
 
 // ── Document intake ───────────────────────────────────────────────────────────────────────────
 // The shared private endpoint subnet is full, so the intake endpoint goes on `privateEndpoint`

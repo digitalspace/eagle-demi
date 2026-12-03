@@ -21,6 +21,9 @@ param tags object
 @description('VM name. Bastion and every run-command address it by this.')
 param vmName string = 'demi-devbox-${environmentName}'
 
+@description('The VM already exists. True leaves the OS disk type to the disk resource instead of setting it on the VM.')
+param vmExists bool = false
+
 // Non-delegated landing-zone subnet, and it already carries an NSG — so this module declares none.
 // A second NSG on the same subnet is not additive; it replaces the landing zone's.
 @description('Existing landing-zone subnet the NIC lands in. Must have line of sight to the private endpoints.')
@@ -192,7 +195,9 @@ resource devbox 'Microsoft.Compute/virtualMachines@2024-07-01' = {
       // API does not return the field, so any value here reads as an addition on every what-if.
       osDisk: {
         createOption: 'FromImage'
-        managedDisk: {
+        // Azure reports the type as null while a start or stop is in flight, and refuses a PUT
+        // carrying Standard_LRS then as a disk type change.
+        managedDisk: vmExists ? {} : {
           storageAccountType: 'Standard_LRS'
         }
       }
