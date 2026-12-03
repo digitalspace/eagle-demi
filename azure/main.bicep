@@ -467,6 +467,9 @@ param analyticsDcrImmutableId string = ''
 @description('Workspace GUID of analytics-logs-<env>, from the eagle-analytics `analyticsWorkspaceCustomerId` output. Empty keeps GET /admin/audit reading DemiAudit_CL alone.')
 param analyticsWorkspaceCustomerId string = ''
 
+@description('Browser origins, scheme included, allowed on the analytics bearer routes (query, dashboards). Never localhost in prod. Empty deploys no CORS policy on those routes, so every browser is refused.')
+param analyticsBrowserOrigins array = []
+
 // The dev-access VM. Off by default: it is a per-environment opt-in, and an environment without the
 // subnet gets nothing rather than a half-built one.
 @description('Deploy the dev-access VM that replaces the App Service SSH tunnel.')
@@ -1038,6 +1041,7 @@ module apim './modules/apim.bicep' = if (deployFoundation && deployApim && !empt
     // through a lookup var — there is no run that deploys one without the other.
     analyticsSharedHeaderSecretUri: keyVault!.outputs.analyticsSharedHeaderSecretUri
     analyticsAuditHeaderSecretUri: keyVault!.outputs.analyticsAuditHeaderSecretUri
+    analyticsBrowserOrigins: analyticsBrowserOrigins
   }
 }
 
