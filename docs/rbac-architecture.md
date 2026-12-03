@@ -13,9 +13,8 @@ Reference pages: `eagle-demi.wiki/Attribute-Level-Access.md` (level table, catal
 ## 1. Model
 
 Status: the field plane (catalog, dials engine, redactor, `/api/me`), the ladder, the sealed
-compartment and Selected Credentials below are built. Entra as a second token issuer is open. It
-needs an Entra app registration from the identity team, with the app roles in
-`docs/entra-app-roles.json`, and then a dual-issuer `src/helpers/auth.js`.
+compartment and Selected Credentials below are built. Keycloak is the only token issuer:
+`src/helpers/auth.js` verifies one issuer. Entra as a second token issuer is not planned.
 
 The EAO sharing model (business text 2026-08-28) maps onto the two planes DEMI already has.
 
