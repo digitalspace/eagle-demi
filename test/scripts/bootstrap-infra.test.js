@@ -35,8 +35,9 @@ function dryRun() {
 const dryRunNotActions = () => [...dryRun().matchAll(/^ {2}notAction {2}(\S+)$/gm)].map(m => m[1]);
 
 // Azure matches actions case-insensitively, and `*` spans any number of segments.
-const deniedBy = notActions => op => notActions.some(p =>
-  new RegExp(`^${p.split('*').map(s => s.replace(/[.+?^${}()|[\]\\/]/g, '\\$&')).join('.*')}$`, 'i').test(op));
+const matches = (pattern, action) =>
+  new RegExp(`^${pattern.split('*').map(s => s.replace(/[.+?^${}()|[\]\\/]/g, '\\$&')).join('.*')}$`, 'i').test(action);
+const deniedBy = notActions => op => notActions.some(p => matches(p, op));
 
 const APIM = 'Microsoft.ApiManagement/service';
 
@@ -74,7 +75,7 @@ test('the deploy role allows the classic Defender write a Defender for Storage w
 
 test('the deploy role cannot write VM extensions', () => {
   const actions = [...dryRun().matchAll(/^ {2}action {5}(\S+)$/gm)].map(m => m[1]);
-  assert.deepStrictEqual(actions.filter(a => a.toLowerCase().startsWith('microsoft.compute/virtualmachines/extensions')), []);
+  assert.deepStrictEqual(actions.filter(a => matches(a, 'Microsoft.Compute/virtualMachines/extensions/write')), []);
 });
 
 test('the federated credentials trust the plain repo subject, which this repo presents', () => {
