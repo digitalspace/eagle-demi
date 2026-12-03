@@ -67,6 +67,11 @@ test('the deploy role still allows the API Management writes azure/modules/apim.
   assert.deepStrictEqual(templateWrites.filter(denied), []);
 });
 
+test('the deploy role allows the classic Defender write a Defender for Storage write needs', () => {
+  const actions = [...dryRun().matchAll(/^ {2}action {5}(\S+)$/gm)].map(m => m[1]);
+  assert.ok(actions.includes('Microsoft.Security/advancedThreatProtectionSettings/write'));
+});
+
 test('the federated credentials trust the plain repo subject, which this repo presents', () => {
   const subjects = [...dryRun().matchAll(/--subject (\S+)/g)].map(m => m[1]);
   assert.deepStrictEqual(subjects, [
