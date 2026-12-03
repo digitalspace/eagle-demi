@@ -136,8 +136,8 @@ param syncOutQueue = 'sync-out'
 param syncOutEagleEnabled = true
 // Test sends DEMI-native rows to eagle-api; prod stays off.
 param syncOutEagleNativeEnabled = true
-// Documents stay off until the document cutover.
-param syncOutEagleDocumentEnabled = false
+// Test sends documents to eagle-api; prod stays off.
+param syncOutEagleDocumentEnabled = true
 // Organizations, projects, updates, notifications and comments stay off until each kind's cutover.
 param syncOutEagleOrganizationEnabled = false
 param syncOutEagleProjectEnabled = false
