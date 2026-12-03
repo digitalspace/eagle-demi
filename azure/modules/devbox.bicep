@@ -1,13 +1,5 @@
-// Dev-access VM — the replacement for the App Service SSH tunnel, which was the only route to the
-// private Cosmos and AI Search data planes and dies with the legacy B1/B3 apps (Flex has no SSH).
-//
-// Three ways in, none of them a network path from a laptop: `az vm run-command invoke` over the ARM
-// control plane for scripts, Azure Bastion (Developer SKU, portal shell only) for an interactive
-// session, and blob upload from inside for files. So: no public IP, and no SSH port ever opened.
-//
-// It runs as the API's OWN identity, passed in — scripts then have exactly the app's Cosmos, Key
-// Vault, Search and storage access, and nothing more. Search *admin* stays temporary through
-// scripts/with-search-admin.sh, same as everywhere else.
+// Dev-access VM replacing the App Service SSH tunnel to private Cosmos and AI Search (Flex has no SSH).
+// No public IP, no SSH port: access is run-command, Bastion and blob upload, as the API's own identity.
 
 @description('Location for the VM and its NIC')
 param location string = resourceGroup().location
@@ -32,9 +24,8 @@ param subnetId string
 @description('Linux admin user. Owns the repo clone under /opt.')
 param adminUsername string = 'demi'
 
-// REQUIRED even though nothing SSHes in: the Compute API refuses a Linux VM with neither a password
-// nor a key. Throwaway is fine — access is Bastion and run-command. Never committed; the param file
-// reads it from the environment.
+// REQUIRED though nothing SSHes in: the Compute API refuses a Linux VM with neither password nor key.
+// A throwaway works; never committed, the param file reads it from the environment.
 @description('SSH public key for the admin user. No password authentication is configured.')
 param sshPublicKey string
 
@@ -44,10 +35,8 @@ param identityId string
 @description('Client ID of that identity. Exported as AZURE_CLIENT_ID so @azure/identity picks it.')
 param identityClientId string
 
-// Baked, not read back off the Flex app at runtime: `az functionapp config appsettings list` needs
-// `Microsoft.Web/sites/config/list/action`, which no read-only role carries and this identity does
-// not hold (verified against demi-identity-test, 2026-09-01). main.bicep passes the same expressions
-// it passes the app, so the two cannot drift.
+// Baked, not read off the Flex app at runtime: that needs `Microsoft.Web/sites/config/list/action`,
+// which this identity lacks. main.bicep passes the same expressions as the app, so they cannot drift.
 @description('Cosmos DB for NoSQL document endpoint, exported by demi-run.')
 param cosmosEndpoint string
 
@@ -62,12 +51,9 @@ param eagleApiBase string
 
 // Placeholders rather than interpolation: a Bicep multi-line string does not interpolate, and the
 // shell below is full of `$` that a single-line string would fight.
-// FROZEN TEXT. customData is immutable once the VM exists: any edit below, comments included,
-// fails the next apply with PropertyChangeNotAllowed on osProfile.customData. Change it only
-// together with a VM recreate.
-// The demi-run --client-id note below is stale on purpose: the VM now also carries a
-// system-assigned identity, so a bare `az login --identity` picks that one, which holds no
-// Cosmos or Search grant. Passing --client-id is still right, for that reason instead.
+
+// FROZEN TEXT: customData is immutable on an existing VM; any edit below, comments included, fails apply.
+// Its --client-id note is stale (a system identity exists too); change only with a VM recreate.
 var cloudInitTemplate = '''
 #cloud-config
 package_update: true
@@ -163,13 +149,8 @@ resource devbox 'Microsoft.Compute/virtualMachines@2024-07-01' = {
   name: vmName
   location: location
   tags: tags
-  // The scripts run as the USER-assigned identity, same reasoning as the API app: the grants exist
-  // before the VM and survive it being deleted and rebuilt.
-  // SystemAssigned carries no DEMI grant; it stays on only because the landing-zone monitoring
-  // policy enables it regardless, and turning it off here would just have every apply strip it back.
-  // Landing-zone policy Deploy-VM-Monitoring adds bcgov-managed-lz-live-uami by DeployIfNotExists
-  // after every write. The template cannot list it — no assign right in the management subscription —
-  // so what-if reports its removal on every run and remediation puts it straight back.
+  // Scripts run as the USER-assigned identity: its grants outlive the VM. SystemAssigned holds no grant, but
+  // policy adds it and bcgov-managed-lz-live-uami anyway; the latter cannot be listed, so what-if shows it removed.
   identity: {
     type: 'SystemAssigned, UserAssigned'
     userAssignedIdentities: {
@@ -178,9 +159,8 @@ resource devbox 'Microsoft.Compute/virtualMachines@2024-07-01' = {
   }
   properties: {
     hardwareProfile: {
-      // B2s, not B1s: prod landing-zone policy installs MDE/AzureMonitor/ChangeTracking, and on
-      // 1 GiB the extension storm wedges the VM agent (run-command dead, 2026-09-01). Deallocated
-      // most of the time, so the size barely prices in.
+      // B2s, not B1s: on 1 GiB the policy-installed MDE/AzureMonitor extensions wedge the VM agent (run-command dies).
+      // Deallocated most of the time, so the size barely prices in.
       vmSize: 'Standard_B2s'
     }
     storageProfile: {
@@ -216,9 +196,8 @@ resource devbox 'Microsoft.Compute/virtualMachines@2024-07-01' = {
           ]
         }
       }
-      // cloud-init needs egress to packages.microsoft.com, deb.nodesource.com, github.com and the
-      // npm registry through the hub firewall. Without it the VM boots and demi-run is the only
-      // thing on it that works.
+      // cloud-init needs egress to packages.microsoft.com, deb.nodesource.com, github.com and the npm
+      // registry through the hub firewall; without it the VM boots but nothing installs.
       customData: base64(cloudInit)
     }
     networkProfile: {
@@ -236,9 +215,8 @@ resource devbox 'Microsoft.Compute/virtualMachines@2024-07-01' = {
   }
 }
 
-// Deallocated most of the time (19:00 Pacific schedule): run `az vm start --ids <devboxId>` first.
-// Interactive use also needs a landing-zone Bastion Standard with tunneling enabled and an NSG rule
-// allowing 22 inbound from AzureBastionSubnet — neither is declared in this repository.
+// Deallocated most of the time (19:00 Pacific): run `az vm start --ids <devboxId>` first. Interactive use also
+// needs a landing-zone Bastion Standard with tunneling and an NSG rule allowing 22 from AzureBastionSubnet.
 resource aadSshLogin 'Microsoft.Compute/virtualMachines/extensions@2024-07-01' = if (enableEntraSsh) {
   parent: devbox
   name: 'AADSSHLoginForLinux'
@@ -265,9 +243,8 @@ resource entraSshUserLogin 'Microsoft.Authorization/roleAssignments@2022-04-01' 
   }
 }
 
-// Deallocate discipline for the session somebody forgets to end. This is the portal's "Auto-shutdown"
-// feature, and it reaches Stopped (deallocated) — compute billing stops, which is the whole point;
-// Learn's how-to page never uses the word, the states-billing table is what makes it true.
+// Portal "Auto-shutdown": reaches Stopped (deallocated), so compute billing stops. Learn's how-to page
+// never says so; its states-billing table does.
 resource autoShutdown 'Microsoft.DevTestLab/schedules@2018-09-15' = {
   name: 'shutdown-computevm-${vmName}'
   location: location
