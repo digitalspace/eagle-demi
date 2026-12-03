@@ -78,7 +78,6 @@ DEPLOY_ACTIONS=(
   'Microsoft.Compute/virtualMachines/write'
   'Microsoft.Compute/virtualMachines/start/action'
   'Microsoft.Compute/virtualMachines/deallocate/action'
-  'Microsoft.Compute/virtualMachines/extensions/*'
   'Microsoft.Compute/disks/read'
   'Microsoft.Compute/disks/write'
   'Microsoft.ManagedIdentity/userAssignedIdentities/read'

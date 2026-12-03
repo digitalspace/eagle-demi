@@ -72,6 +72,11 @@ test('the deploy role allows the classic Defender write a Defender for Storage w
   assert.ok(actions.includes('Microsoft.Security/advancedThreatProtectionSettings/write'));
 });
 
+test('the deploy role cannot write VM extensions', () => {
+  const actions = [...dryRun().matchAll(/^ {2}action {5}(\S+)$/gm)].map(m => m[1]);
+  assert.deepStrictEqual(actions.filter(a => a.toLowerCase().startsWith('microsoft.compute/virtualmachines/extensions')), []);
+});
+
 test('the federated credentials trust the plain repo subject, which this repo presents', () => {
   const subjects = [...dryRun().matchAll(/--subject (\S+)/g)].map(m => m[1]);
   assert.deepStrictEqual(subjects, [
