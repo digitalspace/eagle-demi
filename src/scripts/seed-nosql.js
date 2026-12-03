@@ -22,6 +22,7 @@ const { systemAccess } = require('../helpers/access-sql');
 const { pickParent } = require('../helpers/parent-admit');
 const { refId } = require('../seed/transform');
 const projectCascade = require('../domain/project-cascade');
+const { lacksCacEmail } = require('../domain/cac');
 const projectTwin = require('../helpers/project-twin');
 const { writeGuarded } = require('../helpers/etag-write');
 const { logger } = require('../utils/logger');
@@ -585,8 +586,7 @@ async function runSeed(args, deps, summary) {
           if (failure) summary.failures.push(`projects: restored project ${saved.id}: ${failure}`);
         }
       }
-      const cacNoEmail = projects.filter(p => p.projectCAC === true &&
-        (typeof p.cacEmail !== 'string' || p.cacEmail.trim() === '')).map(p => p.id);
+      const cacNoEmail = projects.filter(p => p.projectCAC === true && lacksCacEmail(p)).map(p => p.id);
       summary.stages.projects.cacNoEmail = cacNoEmail;
       log(`  projects with a CAC and no cacEmail (CAC publish refuses them): ${cacNoEmail.length} ` +
         cacNoEmail.slice(0, SUMMARY_LIST_CAP).join(', '));
