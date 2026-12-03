@@ -156,7 +156,7 @@ const storedBodyFor = (row, project) => ({
   ...bodyFor(row),
   project,
   internalURL: resolveObjectKey(row.s3Key),
-  documentFileName: row.displayName || path.posix.basename(row.s3Key),
+  documentFileName: row.documentFileName || row.displayName || path.posix.basename(row.s3Key),
   internalExt: internalExtOf(row),
   passedAVCheck: row.scanStatus === 'clean'
 });
