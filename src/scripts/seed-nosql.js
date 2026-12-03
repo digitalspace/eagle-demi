@@ -524,8 +524,7 @@ async function runSeed(args, deps, summary) {
   }
 
   const projectIndex = buildProjectIndex(projects);
-  // Parent ACLs by canonical id: documents are narrowed against these, and the pre-write gate
-  // checks the same invariant.
+  // Parent ACLs by canonical id: documents are narrowed against these; the pre-write gate checks the same invariant.
   const projectRead = new Map(projects.map(p => [String(p.id), p.read]));
   summary.stages.projects = {
     built: projects.length - nativeIds.size, report, written: 0, visCarried: 0, shortLinks: 0, nativeKept: nativeIds.size
@@ -536,20 +535,17 @@ async function runSeed(args, deps, summary) {
 
   if (args.only.includes('projects')) {
     if (args.live) {
-      // Projects partition on /id, so every project is its own partition and bulk cannot batch
-      // across them. 392 sequential upserts is a few seconds.
+      // Projects partition on /id, so bulk cannot batch across them; 392 sequential upserts take seconds.
       for (const project of projects) {
         if (nativeIds.has(String(project.id))) continue;
-        // A Cosmos upsert replaces the item, so without this every re-seed wipes vis and any
-        // source block the run itself did not rebuild.
+        // An upsert replaces the item: without this a re-seed wipes vis and any source block it did not rebuild.
         const existing = await repos.projects.getById(access, project.id);
         if (existing) {
           if (existing.vis) {
             project.vis = existing.vis;
             summary.stages.projects.visCarried++;
           }
-          // A minted code is printable, so a re-seed must never mint a second one for the project,
-          // nor drop the legacy codes that still resolve to it.
+          // Minted codes are printable: a re-seed never mints a second one nor drops legacy codes that still resolve.
           carryShortLink(project, existing);
           project.sources = { ...existing.sources, ...project.sources };
           // A row that lost its Eagle id drops that project's Eagle data and its CAC, whose members sit
@@ -566,8 +562,7 @@ async function runSeed(args, deps, summary) {
           // The public feed never says a project was deleted, so a rebuilt row would republish it.
           carryDelete(project, existing);
         } else if (project.eagleId && !isEagleOnlyProjectId(project.id)) {
-          // A Track row built for the first time beside its `eagle-<id>` twin takes the twin's
-          // tags, the same as the Track relink. Not its sync-out state: that row was never sent.
+          // A first-built Track row takes its `eagle-<id>` twin's tags, as the relink does; not its never-sent sync-out state.
           const twinId = eagleOnlyProjectId(String(project.eagleId));
           carryDemiOnlyFields(project, await repos.projects.getById(access, twinId), TWIN_CARRY_FIELDS);
         } else {
@@ -590,6 +585,11 @@ async function runSeed(args, deps, summary) {
           if (failure) summary.failures.push(`projects: restored project ${saved.id}: ${failure}`);
         }
       }
+      const cacNoEmail = projects.filter(p => p.projectCAC === true &&
+        (typeof p.cacEmail !== 'string' || p.cacEmail.trim() === '')).map(p => p.id);
+      summary.stages.projects.cacNoEmail = cacNoEmail;
+      log(`  projects with a CAC and no cacEmail (CAC publish refuses them): ${cacNoEmail.length} ` +
+        cacNoEmail.slice(0, SUMMARY_LIST_CAP).join(', '));
     }
     log(`  projects ${args.live ? 'written' : 'would write'}: ${projects.length - nativeIds.size}\n`);
   }
