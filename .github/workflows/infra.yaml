@@ -113,6 +113,7 @@ jobs:
         env:
           DEPLOY_FOUNDATION: ${{ steps.preflight.outputs.foundation }}
           DEPLOY_EXTRACTION_JOB: ${{ steps.preflight.outputs.deploy_extraction_job }}
+          DEVBOX_EXISTS: ${{ steps.preflight.outputs.devbox_exists }}
         run: |
           set -euo pipefail
           az deployment group what-if -g "$RESOURCE_GROUP" -f azure/main.bicep -p "$PARAMS" \
@@ -169,6 +170,7 @@ jobs:
         env:
           DEPLOY_FOUNDATION: ${{ steps.preflight.outputs.foundation }}
           DEPLOY_EXTRACTION_JOB: ${{ steps.preflight.outputs.deploy_extraction_job }}
+          DEVBOX_EXISTS: ${{ steps.preflight.outputs.devbox_exists }}
         with:
           type: deployment
           operation: create

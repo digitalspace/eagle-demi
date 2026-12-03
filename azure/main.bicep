@@ -487,6 +487,10 @@ param devboxEnableEntraSsh bool = false
 @description('Object id of the Entra user or group that gets Virtual Machine User Login on the devbox.')
 param devboxEntraSshPrincipalId string = ''
 
+// infra.yaml sets DEVBOX_EXISTS from the preflight's VM lookup.
+@description('The devbox VM already exists, so the deploy leaves its OS disk type alone.')
+param devboxExists bool = false
+
 // Re-PUTting the unchanging foundation is about 293 s of a 317 s deploy. False reads it by name;
 // infra.yaml sets DEPLOY_FOUNDATION when its `foundation` input is on or a foundation file changed.
 @description('Deploy the foundation layer: identity, vault, Cosmos, observability, audit logs, Foundry, search, APIM, static site, document storage, document intake, budget.')
@@ -1063,6 +1067,7 @@ module devbox './modules/devbox.bicep' = if (deployDevbox && !empty(devboxSubnet
     sshPublicKey: devboxSshPublicKey
     enableEntraSsh: devboxEnableEntraSsh
     entraSshPrincipalId: devboxEntraSshPrincipalId
+    vmExists: devboxExists
     identityId: identityId
     identityClientId: identityClientId
     // The same expressions the API app gets, so demi-run cannot drift from the running app.

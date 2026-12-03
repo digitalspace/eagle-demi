@@ -1300,8 +1300,10 @@ gh workflow run infra.yaml --ref <tag>
 
 Before the apply, `scripts/infra-preflight.sh` checks that the vault holds every secret name the app
 resolves and that the devbox key matches the live VM. It turns the extraction job off when the vault
-lacks `extraction-job-api-key`. After the apply, `scripts/infra-postdeploy.sh` checks that the Key
-Vault references resolve.
+lacks `extraction-job-api-key`, and it tells the deploy whether the devbox VM exists. An existing VM
+is deployed without its OS disk type, so a deploy does not fail while the VM is starting or stopping.
+
+After the apply, `scripts/infra-postdeploy.sh` checks that the Key Vault references resolve.
 
 The application layer is the Function App, the secret sync, the availability test and the devbox.
 A run also deploys the foundation when the `foundation` input is on, when no foundation deployment

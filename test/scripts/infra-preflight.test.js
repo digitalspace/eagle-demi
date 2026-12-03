@@ -210,6 +210,7 @@ test('infra-preflight.sh devbox key check', async (t) => {
     const r = run({ STUB_DEVBOX_RG: '', STUB_VM_KEY: '' });
 
     assert.strictEqual(r.status, 0, r.stderr);
+    assert.match(r.stdout, /^devbox_exists=false$/m, 'so the template sets the OS disk type on create');
   });
 });
 
@@ -257,5 +258,5 @@ test('infra-preflight.sh writes its outputs to $GITHUB_OUTPUT when set', () => {
   const r = run({ GITHUB_OUTPUT: out, STUB_VAULT_NAMES: without('extraction-job-api-key') });
 
   assert.strictEqual(r.status, 0, r.stderr);
-  assert.strictEqual(fs.readFileSync(out, 'utf8'), 'deploy_extraction_job=false\nfoundation=false\n');
+  assert.strictEqual(fs.readFileSync(out, 'utf8'), 'deploy_extraction_job=false\ndevbox_exists=true\nfoundation=false\n');
 });

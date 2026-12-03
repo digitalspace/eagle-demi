@@ -16,6 +16,7 @@ test('infra.yaml passes the preflight decisions to the what-if and the apply, an
   for (const name of ['What-if', 'Apply']) {
     assert.strictEqual(env(name).DEPLOY_FOUNDATION, '${{ steps.preflight.outputs.foundation }}', name);
     assert.strictEqual(env(name).DEPLOY_EXTRACTION_JOB, '${{ steps.preflight.outputs.deploy_extraction_job }}', name);
+    assert.strictEqual(env(name).DEVBOX_EXISTS, '${{ steps.preflight.outputs.devbox_exists }}', name);
   }
 
   const gate = runWithFakeAz(runScript(step(JOB, 'Decide whether to apply')), {

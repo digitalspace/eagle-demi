@@ -47,6 +47,7 @@ FOUNDATION_INPUTS=(
 refused=0
 deploy_extraction_job='true'
 foundation='false'
+devbox_exists='false'
 
 # Names come from `requiredSecretNames` (key-vault.bicep) and `optionalSecretNames` (param file).
 # Both stop at the first `]`, so a one-line `= []` yields nothing instead of eating the file.
@@ -138,6 +139,7 @@ check_devbox_key() {
     echo "  ✓ DEVBOX_SSH_PUBLIC_KEY is well formed; ${DEVBOX} does not exist yet, so this deploy creates it"
     return 0
   fi
+  devbox_exists='true'
   live=$(az vm show -g "$vm_rg" -n "$DEVBOX" --subscription "$SUBSCRIPTION" --only-show-errors \
     --query 'osProfile.linuxConfiguration.ssh.publicKeys[0].keyData' -o tsv) || exit 1
   live="$(printf '%s' "$live" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
@@ -194,6 +196,7 @@ fi
 decide_foundation
 
 outputs="deploy_extraction_job=${deploy_extraction_job}
+devbox_exists=${devbox_exists}
 foundation=${foundation}"
 if [ -n "${GITHUB_OUTPUT:-}" ]; then
   printf '%s\n' "$outputs" >>"$GITHUB_OUTPUT"

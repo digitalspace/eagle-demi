@@ -177,12 +177,18 @@ test('the devbox is fed the same endpoints the API app gets', () => {
     ['identityClientId', /^\s+identityClientId: identityClientId$/m],
     ['subnetId', /^\s+subnetId: devboxSubnetId$/m],
     // Without this the VM takes an empty key and Microsoft.Compute refuses it mid-apply.
-    ['sshPublicKey', /^\s+sshPublicKey: devboxSshPublicKey$/m]
+    ['sshPublicKey', /^\s+sshPublicKey: devboxSshPublicKey$/m],
+    ['enableEntraSsh', /^\s+enableEntraSsh: devboxEnableEntraSsh$/m],
+    ['entraSshPrincipalId', /^\s+entraSshPrincipalId: devboxEntraSshPrincipalId$/m],
+    ['vmExists', /^\s+vmExists: devboxExists$/m]
   ];
 
   for (const [name, pattern] of wiring) {
     assert.match(block, pattern, `the devbox module's ${name} is not wired, or is wired to something else`);
   }
+
+  assert.match(DEVBOX_MODULE, /^\s+managedDisk: vmExists \? \{\} : \{\n\s+storageAccountType: 'Standard_LRS'\n\s+\}$/m,
+    'the disk type must be sent on create only; an existing VM mid start or stop rejects it');
 });
 
 // Listing the landing-zone identity fails LinkedAuthorizationFailed for this deployer, and policy
@@ -232,7 +238,7 @@ test('the devbox cloud-init inputs are frozen', () => {
   assert.ok(span, 'devbox.bicep must declare adminUsername above the cloudInit substitution chain');
 
   const hash = crypto.createHash('sha256').update(span[0]).digest('hex');
-  assert.strictEqual(hash, 'e4acd1105d1a4bfa524ece24b322e502117820d2888e0d38117496feb900927d',
+  assert.strictEqual(hash, 'dd517e32baed5adc04a549f490529654895a7bffbd24fc63fb90f541ebc311ca',
     'a cloud-init input changed: a param default, or the replace() chain that builds cloudInit. '
     + 'customData is base64 of that result and cannot be altered on a VM that already exists: the '
     + 'next apply fails with PropertyChangeNotAllowed on osProfile.customData. Recreate the VM, or '
@@ -270,12 +276,6 @@ test('the devbox Entra SSH extension and login role render only when enabled', (
   assert.match(DEVBOX_MODULE, /^param enableEntraSsh bool = false$/m);
   assert.match(DEVBOX_MODULE, /^param entraSshPrincipalId string = ''$/m);
 
-  // main.bicep must pass them through, or the param files above set a value that never arrives.
-  const call = MAIN.split(/^module /m).find(b => b.includes("'./modules/devbox.bicep'"));
-  assert.match(call, /^\s+enableEntraSsh: devboxEnableEntraSsh$/m,
-    'the devbox module gate is not wired to the main.bicep param');
-  assert.match(call, /^\s+entraSshPrincipalId: devboxEntraSshPrincipalId$/m,
-    'the devbox principal id is not wired to the main.bicep param');
   for (const [name, params] of [['test', TEST_PARAMS], ['prod', PROD_PARAMS]]) {
     assert.match(params, /^param devboxEnableEntraSsh = false$/m,
       `${name} must state the switch explicitly rather than inherit a default that can move`);
