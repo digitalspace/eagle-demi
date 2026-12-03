@@ -267,8 +267,7 @@ const config = {
   linkAllowedHosts:      (process.env.LINK_ALLOWED_HOSTS || 'gov.bc.ca').split(',').map(s => s.trim()).filter(Boolean),
   linkBaseUrl:           process.env.LINK_BASE_URL || 'https://projects.eao.gov.bc.ca',
 
-  // Either empty: nothing is sent and no notification is claimed. Wired later, only Updates
-  // published within NOTIFY_WINDOW_MS (7 days) are announced.
+  // Either empty: nothing is sent or claimed; wired later, only Updates of the last 7 days are announced.
   notifyApiBase:         process.env.NOTIFY_API_BASE || '',
   notifyApiKey:          secretFromEnv('NOTIFY_API_KEY'),
   // On: an update email links eagle-public's reader page `/updates/<id>`. Only the React line has
