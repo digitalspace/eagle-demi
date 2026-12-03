@@ -686,6 +686,7 @@ resource worksContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/cont
   properties: {
     resource: {
       id: 'works'
+      conflictResolutionPolicy: lastWriterWins
       partitionKey: {
         paths: [
           '/projectId'

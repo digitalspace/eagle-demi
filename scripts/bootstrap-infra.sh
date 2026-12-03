@@ -87,7 +87,7 @@ DEPLOY_ACTIONS=(
   'Microsoft.Authorization/roleAssignments/delete'
 )
 # The templates call no list*() function and the vault uses RBAC, so none of these is needed. Kept:
-# Microsoft.Web/sites/config/list/action, which infra-postdeploy.sh and check-api-functions.sh use.
+# sites/config/list/action: infra-postdeploy.sh, check-api-functions.sh, infra-appsettings-check.sh use it.
 DEPLOY_NOT_ACTIONS=(
   'Microsoft.Compute/virtualMachines/runCommand/action'
   'Microsoft.Compute/virtualMachines/runCommands/*'
