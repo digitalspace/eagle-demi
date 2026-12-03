@@ -47,6 +47,26 @@ var noIndex = [
   }
 ]
 
+// Service defaults, stated so what-if shows no difference.
+var lastWriterWins = {
+  mode: 'LastWriterWins'
+  conflictResolutionPath: '/_ts'
+}
+var defaultIndexing = {
+  indexingMode: 'consistent'
+  automatic: true
+  includedPaths: [
+    {
+      path: '/*'
+    }
+  ]
+  excludedPaths: [
+    {
+      path: '/"_etag"/?'
+    }
+  ]
+}
+
 resource cosmosAccount 'Microsoft.DocumentDB/databaseAccounts@2024-11-15' = {
   name: accountName
   location: location
@@ -113,6 +133,7 @@ resource projectsContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/c
   properties: {
     resource: {
       id: 'projects'
+      conflictResolutionPolicy: lastWriterWins
       partitionKey: {
         paths: [
           '/id'
@@ -212,6 +233,7 @@ resource documentsContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/
   properties: {
     resource: {
       id: 'documents'
+      conflictResolutionPolicy: lastWriterWins
       partitionKey: {
         paths: [
           '/projectId'
@@ -287,6 +309,7 @@ resource updatesContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/co
   properties: {
     resource: {
       id: 'updates'
+      conflictResolutionPolicy: lastWriterWins
       partitionKey: {
         paths: [
           '/id'
@@ -379,6 +402,7 @@ resource commentPeriodsContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatab
   properties: {
     resource: {
       id: 'commentPeriods'
+      conflictResolutionPolicy: lastWriterWins
       partitionKey: {
         paths: [
           '/projectId'
@@ -421,6 +445,7 @@ resource commentsContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/c
   properties: {
     resource: {
       id: 'comments'
+      conflictResolutionPolicy: lastWriterWins
       partitionKey: {
         paths: [
           '/periodId'
@@ -463,6 +488,7 @@ resource notificationsContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDataba
   properties: {
     resource: {
       id: 'notifications'
+      conflictResolutionPolicy: lastWriterWins
       partitionKey: {
         paths: [
           '/id'
@@ -527,6 +553,7 @@ resource listsContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/cont
   properties: {
     resource: {
       id: 'lists'
+      conflictResolutionPolicy: lastWriterWins
       partitionKey: {
         paths: [
           '/kind'
@@ -583,6 +610,7 @@ resource usersContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/cont
   properties: {
     resource: {
       id: 'users'
+      conflictResolutionPolicy: lastWriterWins
       partitionKey: {
         paths: [
           '/id'
@@ -623,6 +651,7 @@ resource groupsContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/con
   properties: {
     resource: {
       id: 'groups'
+      conflictResolutionPolicy: lastWriterWins
       partitionKey: {
         paths: [
           '/projectId'
@@ -721,6 +750,7 @@ resource inspectionsContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatabase
   properties: {
     resource: {
       id: 'inspections'
+      conflictResolutionPolicy: lastWriterWins
       partitionKey: {
         paths: [
           '/inspection'
@@ -761,6 +791,7 @@ resource chunksContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/con
   properties: {
     resource: {
       id: 'chunks'
+      conflictResolutionPolicy: lastWriterWins
       partitionKey: {
         paths: [
           '/documentId'
@@ -800,6 +831,7 @@ resource boundariesContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases
   properties: {
     resource: {
       id: 'boundaries'
+      conflictResolutionPolicy: lastWriterWins
       partitionKey: {
         paths: [
           '/type'
@@ -851,6 +883,7 @@ resource wildfiresContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/
   properties: {
     resource: {
       id: 'wildfires'
+      conflictResolutionPolicy: lastWriterWins
       partitionKey: {
         paths: [
           '/id'
@@ -896,6 +929,7 @@ resource minesContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/cont
   properties: {
     resource: {
       id: 'mines'
+      conflictResolutionPolicy: lastWriterWins
       partitionKey: {
         paths: [
           '/projectId'
@@ -928,6 +962,7 @@ resource regulatoryRecordsContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDa
   properties: {
     resource: {
       id: 'regulatoryRecords'
+      conflictResolutionPolicy: lastWriterWins
       partitionKey: {
         paths: [
           '/projectId'
@@ -966,6 +1001,7 @@ resource apiKeysContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/co
   properties: {
     resource: {
       id: 'apikeys'
+      conflictResolutionPolicy: lastWriterWins
       partitionKey: {
         paths: [
           '/id'
@@ -1005,6 +1041,7 @@ resource credentialsContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatabase
   properties: {
     resource: {
       id: 'credentials'
+      conflictResolutionPolicy: lastWriterWins
       partitionKey: {
         paths: [
           '/party/id'
@@ -1045,12 +1082,14 @@ resource configContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/con
   properties: {
     resource: {
       id: 'config'
+      conflictResolutionPolicy: lastWriterWins
       partitionKey: {
         paths: [
           '/id'
         ]
         kind: 'Hash'
       }
+      indexingPolicy: defaultIndexing
     }
   }
 }
@@ -1063,6 +1102,7 @@ resource linksContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/cont
   properties: {
     resource: {
       id: 'links'
+      conflictResolutionPolicy: lastWriterWins
       partitionKey: {
         paths: [
           '/id'
@@ -1097,6 +1137,7 @@ resource projectSummariesContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDat
   properties: {
     resource: {
       id: 'projectSummaries'
+      conflictResolutionPolicy: lastWriterWins
       partitionKey: {
         paths: [
           '/id'
@@ -1131,6 +1172,7 @@ resource userDataContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/c
   properties: {
     resource: {
       id: 'userdata'
+      conflictResolutionPolicy: lastWriterWins
       partitionKey: {
         paths: [
           '/userId'
@@ -1172,6 +1214,7 @@ resource bulkDownloadsContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDataba
   properties: {
     resource: {
       id: 'bulkDownloads'
+      conflictResolutionPolicy: lastWriterWins
       partitionKey: {
         paths: [
           '/id'
@@ -1205,6 +1248,7 @@ resource edgeBansContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/c
   properties: {
     resource: {
       id: 'edgeBans'
+      conflictResolutionPolicy: lastWriterWins
       partitionKey: {
         paths: [
           '/id'
@@ -1212,6 +1256,7 @@ resource edgeBansContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/c
         kind: 'Hash'
       }
       defaultTtl: -1
+      indexingPolicy: defaultIndexing
     }
   }
 }

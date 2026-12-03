@@ -103,7 +103,7 @@ test('Defender settings match the intake plan table', async (t) => {
   });
 
   await t.test('writes the result as a blob index tag, which the sweep and the ABAC condition read', () => {
-    assert.match(DEFENDER, /blobScanResultsOptions: 'blobIndexTags'/);
+    assert.match(DEFENDER, /blobScanResultsOptions: 'BlobIndexTags'/);
     assert.match(MODULE, /var scanResultTag = 'Malware Scanning scan result'/);
     assert.match(MODULE, /tags:\$\{scanResultTag\}<\$key_case_sensitive\$>\] StringEquals \\'No threats found\\'/);
   });

@@ -162,6 +162,17 @@ resource extractEnvironment 'Microsoft.App/managedEnvironments@2025-07-01' = {
     }
     publicNetworkAccess: 'Disabled'
     zoneRedundant: false
+    // Service defaults, stated so what-if shows no difference.
+    peerAuthentication: {
+      mtls: {
+        enabled: false
+      }
+    }
+    peerTrafficConfiguration: {
+      encryption: {
+        enabled: false
+      }
+    }
   }
 }
 
