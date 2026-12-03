@@ -45,8 +45,8 @@ param minioKeyPrefix = ''
 //
 // A name here says `demi-kv-prod` holds that secret; naming one it does not hold points the app
 // setting at nothing. `edge-secret` is the Front Door shared secret, set by hand in the vault.
-// `notify-api-key` is not named: prod sends no notifications. `access-gate-password` is not named
-// either: prod runs ungated.
+// `notify-api-key` is not named: prod DEMI does not call eagle-notify, so the vault has none.
+// `access-gate-password` is not named either: prod runs ungated.
 param optionalSecretNames = [
   'edge-secret'
   // The PDF title worker's own key; see the PDF title worker section below.
@@ -268,8 +268,8 @@ param assessmentPass = true
 param roleSyncClientId = 'demi-role-sync'
 
 // ── eagle-notify ──────────────────────────────────────────────────────────────────────────────
-// Empty until eagle-notify is deployed in prod: the push stays dark and no notification claim is
-// taken, so wiring it later still announces every published Update.
+// Empty: no announce timer and no notification claim. Wired later, it announces only Updates
+// published in the last 7 days (NOTIFY_WINDOW_MS), not every published Update.
 param notifyApiBase = ''
 
 // ── Public site access curtain ─────────────────────────────────────────────────────────────────
