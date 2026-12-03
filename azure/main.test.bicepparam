@@ -304,6 +304,12 @@ param analyticsBackendUrl = 'https://analytics-api-fc-test.azurewebsites.net'
 param analyticsDcrEndpoint = 'https://analytics-dcr-test-akm7-canadacentral.logs.z1.ingest.monitor.azure.com'
 param analyticsDcrImmutableId = 'dcr-f14d018cfbcf4b59945cbfeb0ce09a2e'
 param analyticsWorkspaceCustomerId = '3d9b7393-bec2-4f06-bb5f-87887b72c4ef'
+// eagle-centre calls the query and dashboard routes with a Keycloak bearer. Its Front Door host
+// comes from eagle-edge's edgeEndpointHostNames output; localhost is the eagle-centre dev server.
+param analyticsBrowserOrigins = [
+  'https://eagle-centre-test-cubshzbydzescra2.a02.azurefd.net'
+  'http://localhost:4200'
+]
 // The two header values are not parameters: APIM reads them from `demi-kv-test` as
 // analytics-shared-header and analytics-audit-header. eagle-analytics reads the same two secrets as
 // APIM_SHARED_HEADER_VALUE and AUDIT_SHARED_HEADER_VALUE, so a rotation is one new secret version

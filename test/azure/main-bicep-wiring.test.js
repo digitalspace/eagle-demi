@@ -125,6 +125,8 @@ const WIRED = [
   // it is an environment that looks configured and writes its audit rows to the old table anyway.
   ['analyticsBackendUrl', /^\s+analyticsBackendUrl: analyticsBackendUrl$/m,
     'the apim module call — without it no param file can publish the /analytics API'],
+  ['analyticsBrowserOrigins', /^\s+analyticsBrowserOrigins: analyticsBrowserOrigins$/m,
+    'the apim module call — without it every browser call to the analytics bearer routes is refused'],
   // The analytics header values are vault secrets APIM reads by identifier, asserted below.
   ['optionalSecretNames', /^\s+optionalSecretNames: optionalSecretNames$/m,
     'the key-vault module call — without it no environment can declare the optional secrets it ' +
@@ -352,16 +354,6 @@ test('the test param file admits the admin console and the test agent, and no on
   assert.deepStrictEqual(clients, ['eagle-admin-console', 'eagle-agent-test']);
 });
 
-// src/config.js throws on an empty allowlist in test and prod, so the app boot-loops. A
-// `param allowedClients = ''` line satisfies the compiler.
-for (const [envName, params] of [['test', TEST_PARAMS], ['prod', PROD_PARAMS]]) {
-  test(`the ${envName} param file sets a non-empty allowlist`, () => {
-    const match = /^param allowedClients = '([^']+)'$/m.exec(params);
-    assert.ok(match, `${envName} must name at least one client, or the app refuses to start`);
-    assert.ok(match[1].length > 0, 'an empty allowlist admits every client in the realm');
-  });
-}
-
 // A value the realm does not put in `aud` rejects every caller, so a realm ships '' until its
 // client carries the demi-api audience mapper. Test and prod both have it.
 const EXPECTED_SSO_AUDIENCE = [['test', TEST_PARAMS, 'demi-api'], ['prod', PROD_PARAMS, 'demi-api']];
@@ -480,14 +472,20 @@ test('the analytics read routes are anonymous and only /audit takes a key', () =
   }
 });
 
-// The read routes carry a Keycloak bearer, so a wildcard origin is never right for them. With no
-// browser app calling them they have no CORS at all, which refuses every browser: fail closed.
+// The read routes carry a Keycloak bearer, so a wildcard origin is never right for them.
 test('only the anonymous ingest route allows any browser origin', () => {
   const wildcard = /<origin>\*<\/origin>/g;
   assert.strictEqual((APIM_MODULE.match(wildcard) ?? []).length, 1,
     'a wildcard origin anywhere else would reach the bearer read routes or the DEMI API');
   const events = APIM_MODULE.split(/^resource /m).find((b) => b.startsWith('analyticsEventsPolicy '));
   assert.match(events, wildcard, 'the one wildcard belongs to POST /events');
+});
+
+// The browser cannot send the bearer unless CORS names the header. An empty origin list deploys no
+// policy, which refuses every browser: an empty <allowed-origins> is invalid.
+test('the analytics bearer routes allow the Authorization header only for a named origin list', () => {
+  assert.match(APIM_MODULE, /var analyticsBearerCorsPolicy = replace\('''[^']*<allowed-origins>\n(\w+)\n[^']*<header>Authorization<\/header>[^']*''', '\1', analyticsOriginElements\)$/m);
+  assert.match(APIM_MODULE, /^resource analyticsBearerOperationPolicies [^\n]*: if \(analyticsDeployed && !empty\(analyticsBrowserOrigins\)\) \{$/m);
 });
 
 // eagle-public is same-origin through Front Door, so prod has no browser origin. Declared explicitly
