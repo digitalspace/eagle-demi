@@ -51,7 +51,8 @@ async function run({ max, now = new Date() }) {
     if (await enqueueExtraction(row, 'backlog')) queued += 1;
   }
   const report = { listed: rows.length, queued };
-  logger.info(TAG, report);
+  // In the message, not meta: the deployed format (NODE_ENV unset) prints the message alone.
+  logger.info(`${TAG} listed=${report.listed} queued=${report.queued}`);
   if (queued < rows.length) {
     throw new Error(`${TAG} ${queued} of ${rows.length} queued; see the [extraction] enqueue failed lines`);
   }

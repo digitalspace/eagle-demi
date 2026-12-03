@@ -61,12 +61,14 @@ test('a run where a send fails rejects, naming how many of the listed rows were 
   setExtractionEnv(t);
   setAccount(t, 'demifctest');
   fakeQueueAndStore(t, { failSendFor: 'b' });
-  t.mock.method(logger, 'info', () => {});
+  const info = t.mock.method(logger, 'info', () => {});
   t.mock.method(logger, 'warn', () => {});
   t.mock.method(extractionRows, 'listExtractionBacklog',
     async () => [queueable({ id: 'a' }), queueable({ id: 'b' })]);
 
   await assert.rejects(run({ max: 2, now: NOW }), /1 of 2 queued/);
+  assert.strictEqual(info.mock.calls.length, 1);
+  assert.match(info.mock.calls[0].arguments[0], /listed=2 queued=1/);
 });
 
 test('--max is required and must be an integer from 1 to 500', async (t) => {
