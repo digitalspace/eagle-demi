@@ -53,7 +53,7 @@ test('POST /eao-analytics', async (t) => {
     const res = await post({ user_auth_guid: 'someone-else@idir', app_name: 'epic_track' });
     assert.strictEqual(res.statusCode, 403);
     assert.strictEqual(written.length, 0);
-    assert.match(warnings[0], /reason=user-mismatch azp=epic-submit$/);
+    assert.match(warnings[0], /refused sub=f3a1 reason=user-mismatch$/);
   });
 
   await t.test('an unknown app is a 400 and nothing is written', async () => {
