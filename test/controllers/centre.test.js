@@ -6,7 +6,10 @@ const test = require('node:test');
 const assert = require('node:assert');
 const config = require('../../src/config');
 const cosmos = require('../../src/db/cosmos-nosql');
+const kc = require('../../src/centre/keycloak-admin');
+const { APPS } = require('../../src/centre/catalog');
 const { mockRes } = require('../helpers/mock-res');
+const { useEnv } = require('../helpers/sync-out-eagle');
 const { applications, me } = require('../../src/controllers/centre');
 const { recordLogin } = require('../../src/controllers/eao-analytics');
 
@@ -14,21 +17,32 @@ const { recordLogin } = require('../../src/controllers/eao-analytics');
 const A = { preferred_username: 'Automated', sub: 'f8fb05eb-293b-408d-a2eb-b73851cdfcc8', azp: 'eagle-admin-console' };
 const B = { preferred_username: 'Automated', sub: 'b60d1a25-6386-4a5c-bb3c-263a81ff95aa', azp: 'eagle-admin-console' };
 
-test('each user writes and reads only their own login rows; inactive apps are not listed', async (t) => {
+// The shape `users/{sub}/groups?briefRepresentation=false` returns.
+const group = (path, attributes = {}) => ({
+  id: `id-${path}`,
+  name: path.split('/').pop(),
+  path,
+  attributes: Object.fromEntries(Object.entries(attributes).map(([k, v]) => [k, [v]]))
+});
+const readClientOn = t => useEnv(t, { DEMI_CENTRE_KC_READ_CLIENT_ID: 'demi-centre-read' });
+
+const list = async (user) => {
+  const res = mockRes();
+  await applications({ user }, res);
+  assert.strictEqual(res.statusCode, 200);
+  return Object.fromEntries(res.body.map(app => [app.name, app]));
+};
+
+test('each user writes and reads only their own login rows; without the read client every active app is listed', async (t) => {
   // A stand-in container: upsert keyed on (userId, id), query answers only the @user partition.
   const store = new Map();
+  t.mock.method(cosmos, 'readItem', async () => null);
   t.mock.method(cosmos, 'upsert', async (container, item) => { store.set(`${item.userId}/${item.id}`, item); return item; });
   t.mock.method(cosmos, 'query', async (container, spec) => {
     const user = (spec.parameters.find(p => p.name === '@user') || {}).value;
     return { items: [...store.values()].filter(row => user === undefined || row.userId === user) };
   });
   const post = (user, app) => recordLogin({ user, body: { user_auth_guid: 'Automated', app_name: app } }, mockRes());
-  const list = async (user) => {
-    const res = mockRes();
-    await applications({ user }, res);
-    assert.strictEqual(res.statusCode, 200);
-    return Object.fromEntries(res.body.map(app => [app.name, app]));
-  };
 
   await post(A, 'epic_track');
   await post(A, 'eagle_centre');
@@ -37,16 +51,43 @@ test('each user writes and reads only their own login rows; inactive apps are no
 
   const forA = await list(A);
   const forB = await list(B);
-  assert.ok(!('eagle_centre' in forA), 'an inactive app is not listed');
+  assert.deepStrictEqual(Object.keys(forA), APPS.filter(app => app.active).map(app => app.name));
+  assert.ok(Object.values(forA).every(app => app.access === 'unknown' && app.accessLevel === null));
   assert.ok(forA.epic_track.lastAccessed);
   assert.strictEqual(forA.epic_engage.lastAccessed, null, 'B\'s row is not A\'s');
   assert.ok(forB.epic_engage.lastAccessed);
   assert.strictEqual(forB.epic_track.lastAccessed, null, 'A\'s row is not B\'s');
-  assert.strictEqual(forA.epic_track.access, 'unknown');
+});
+
+test('with the read client on, tiles are the apps the user holds a level in plus the public ones', async (t) => {
+  readClientOn(t);
+  t.mock.method(cosmos, 'query', async () => ({ items: [] }));
+  t.mock.method(cosmos, 'readItem', async () => null);
+  const asked = [];
+  t.mock.method(kc, 'userGroups', async (sub) => {
+    asked.push(sub);
+    return [group('/TRACK/USER', { level: '1', display_name: 'User' }), group('/SUBMIT/UNNAMED', { level: '2' })];
+  });
+  const tiles = await list(A);
+  assert.deepStrictEqual(asked, [A.sub]);
+  assert.deepStrictEqual(Object.keys(tiles), ['document_search', 'epic_track', 'intranet']);
+  assert.strictEqual(tiles.epic_track.access, 'granted');
+  assert.strictEqual(tiles.epic_track.accessLevel, 'User');
+  assert.strictEqual(tiles.intranet.access, 'public');
+});
+
+test('a Keycloak failure answers 502 instead of falling back to every app', async (t) => {
+  readClientOn(t);
+  t.mock.method(kc, 'userGroups', async () => { throw Object.assign(new Error('centre keycloak user-groups failed status=503'), { status: 503 }); });
+  const res = mockRes();
+  await applications({ user: A }, res);
+  assert.strictEqual(res.statusCode, 502);
+  assert.ok(res.body.error);
 });
 
 test('on test every listed app launches at an https URL', async (t) => {
   t.mock.method(cosmos, 'query', async () => ({ items: [] }));
+  t.mock.method(cosmos, 'readItem', async () => null);
   const previous = config.environmentName;
   config.environmentName = 'test';
   t.after(() => { config.environmentName = previous; });
@@ -58,14 +99,37 @@ test('on test every listed app launches at an https URL', async (t) => {
   }
 });
 
-test('GET /centre/me derives capabilities from realm roles only', () => {
-  const call = (roles) => {
-    const res = mockRes();
-    me({ user: { preferred_username: 'ABC123@idir', name: 'A B', email: 'a@b.ca', realm_access: { roles } } }, res);
-    return res.body;
-  };
-  assert.deepStrictEqual(call([]), { username: 'abc123@idir', name: 'A B', email: 'a@b.ca', capabilities: [] });
-  assert.deepStrictEqual(call(['staff']).capabilities, ['ops']);
-  assert.deepStrictEqual(call(['demi-admin']).capabilities, ['ops']);
-  assert.deepStrictEqual(call(['sysadmin']).capabilities, ['ops', 'eagle-admin']);
+const callMe = async (roles, sub = A.sub) => {
+  const res = mockRes();
+  await me({ user: { sub, preferred_username: 'ABC123@idir', name: 'A B', email: 'a@b.ca', realm_access: { roles } } }, res);
+  assert.strictEqual(res.statusCode, 200);
+  return res.body;
+};
+
+test('GET /centre/me without the read client derives capabilities from realm roles only', async () => {
+  assert.deepStrictEqual(await callMe([]),
+    { username: 'abc123@idir', name: 'A B', email: 'a@b.ca', capabilities: [], adminApps: [] });
+  assert.deepStrictEqual((await callMe(['staff'])).capabilities, ['ops']);
+  assert.deepStrictEqual((await callMe(['demi-admin'])).capabilities, ['ops']);
+  assert.deepStrictEqual((await callMe(['sysadmin'])).capabilities, ['ops', 'eagle-admin']);
+});
+
+test('GET /centre/me lists every administered app for the DST admin and reads client roles by sub', async (t) => {
+  readClientOn(t);
+  t.mock.method(kc, 'userGroups', async () => [group('/CENTRE/SUPER_USER')]);
+  const roleCalls = t.mock.method(kc, 'userClientRoles', async () => []);
+  // A realm role of the same name is not the epic-centre client role.
+  const body = await callMe(['ai_search_user']);
+  assert.deepStrictEqual(roleCalls.mock.calls.map(call => call.arguments), [[A.sub]]);
+  assert.deepStrictEqual(body.capabilities, ['access-admin', 'dst-admin']);
+  assert.deepStrictEqual(body.adminApps, APPS.filter(app => app.adminPath).map(app => app.name));
+});
+
+test('GET /centre/me grants ai-search from the epic-centre client role', async (t) => {
+  readClientOn(t);
+  t.mock.method(kc, 'userGroups', async () => [group('/TRACK/INSTANCE_ADMIN')]);
+  t.mock.method(kc, 'userClientRoles', async () => ['ai_search_user']);
+  const body = await callMe([]);
+  assert.deepStrictEqual(body.capabilities, ['access-admin', 'ai-search']);
+  assert.deepStrictEqual(body.adminApps, ['epic_track']);
 });
