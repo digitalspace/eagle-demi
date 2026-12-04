@@ -1,0 +1,10 @@
+id,app_name,environment,url,is_active,created_date,updated_date,created_by,updated_by,certificate_id
+1,track,TEST,https://track.example.gov.bc.ca/,t,2025-01-02 03:04:05.123456,2025-01-02 03:04:05.123456,abc@idir,,1
+2,track,TEST,https://track2.example.gov.bc.ca/,t,2025-02-01 00:00:00,,abc@idir,,2
+3,Track,prod,"https://track.example.gov.bc.ca:8443/a,b",t,2025-01-03 00:00:00,,,,3
+4,submit,DEV,http://submit.example.gov.bc.ca/,t,2025-01-04 00:00:00,,,,
+5,submit,TEST,https://old-submit.example.gov.bc.ca/,f,2024-06-01 00:00:00,,,,4
+6,condition,TEST,not a url,t,2025-01-05 00:00:00,,,,
+7,short
+8,  ,TEST,https://blank-app.example.gov.bc.ca/,t,2025-01-06 00:00:00,,,,
+9,audit,,https://audit.example.gov.bc.ca/,t,2025-01-06 00:00:00,,,,
