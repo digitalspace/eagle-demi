@@ -32,6 +32,7 @@ const STALE_STATUSES = new Set(['titled', 'needs-review']);
 const REHYDRATED_PREFIX = 'originals/';
 const UPLOAD_SECONDS = 300;
 const MAX_REPORTED = 20;
+const PROBLEMS = ['refused', 'changed', 'failed'];
 
 const FLAGS = {
   '--id': 'id', '--ids': 'ids', '--project': 'project', '--manifest': 'manifest',
@@ -64,9 +65,7 @@ function parseArgs(argv) {
   if (args.account && !ACCOUNT_NAME.test(args.account)) throw new Error(`${TAG} --account is not a storage account name`);
   if (!Number.isInteger(args.max) || args.max < 0) throw new Error(`${TAG} --max must be 0 or more`);
   if (!Number.isInteger(args.concurrency) || args.concurrency < 1) throw new Error(`${TAG} --concurrency must be 1 or more`);
-  if (args.confirm !== null && (!Number.isInteger(args.confirm) || args.confirm < 0)) {
-    throw new Error(`${TAG} --confirm must be a row count`);
-  }
+  if (args.confirm !== null && (!Number.isInteger(args.confirm) || args.confirm < 0)) throw new Error(`${TAG} --confirm must be a row count`);
   return args;
 }
 
@@ -146,7 +145,7 @@ async function assess(row, ctx) {
   // Without an ETag there is nothing to check the object against before the write.
   if (!stat || !stat.etag) return { decision: 'refused', reason: 'missing-in-bucket' };
   row.etag = stripQuotes(stat.etag);
-  const why = difference(stat, entry);
+  const why = difference(stat, entry) || await bytesDiffer(row.key, stat, entry, ctx);
   const actions = row.docs.map(doc => recordAction(doc, entry));
   const blocked = actions.find(a => a.startsWith('blocked:'));
   // The object already is the original, so a lease on it is the title job's business, not ours.
@@ -171,6 +170,17 @@ async function digest(stream, file) {
 }
 
 const sameBytes = (got, entry) => got.size === entry.size && got.md5 === entry.md5 && got.sha256 === entry.sha256;
+const holdsBackup = async (key, entry, ctx) => sameBytes(await digest(await ctx.storage.getObjectStream(key)), entry);
+
+/** Azure keeps any Content-MD5 a writer sends, so a match on it stands only if the bytes hash to the backup. */
+async function bytesDiffer(key, stat, entry, ctx) {
+  if (!ctx.storage.writerSetsContentMd5() || stripQuotes(stat.etag) === stripQuotes(entry.etag)) return null;
+  try {
+    return await holdsBackup(key, entry, ctx) ? null : 'bytes-differ';
+  } catch (err) {
+    return `bytes-unread: ${redact(err.message)}`;
+  }
+}
 
 /** PUT a file to a signed URL; resolves the status code. Content-Length is set, never chunked. */
 function putFile(url, file, headers) {
@@ -261,8 +271,7 @@ async function writeOne(row, ctx) {
     });
     if (status < 200 || status >= 300) throw new Error(`PUT returned ${status}`);
 
-    const back = await digest(await ctx.storage.getObjectStream(row.key));
-    if (!sameBytes(back, row.entry)) return { outcome: 'failed', reason: 'read-back-mismatch' };
+    if (!(await holdsBackup(row.key, row.entry, ctx))) return { outcome: 'failed', reason: 'read-back-mismatch' };
     return { outcome: 'restored', records: await updateRecords(row, ctx) };
   } finally {
     fs.rmSync(file, { force: true });
@@ -270,11 +279,8 @@ async function writeOne(row, ctx) {
 }
 
 function logRow(mode, row, outcome, reason) {
-  const ids = row.docs.map(d => d.id).join(',');
   const extra = reason ? ` reason=${reason}` : '';
-  const line = `${TAG} ${mode} key=${row.key} docs=${ids} outcome=${outcome}${extra}`;
-  if (['refused', 'changed', 'failed'].includes(outcome)) logger.warn(line);
-  else logger.info(line);
+  logger[PROBLEMS.includes(outcome) ? 'warn' : 'info'](`${TAG} ${mode} key=${row.key} docs=${row.docs.map(d => d.id).join(',')} outcome=${outcome}${extra}`);
 }
 
 function exitCodeFor(counts, mode) {
@@ -322,9 +328,7 @@ async function run(argv, deps = {}) {
   const settle = (row, outcome, reason) => {
     bump(outcome);
     logRow(args.mode, row, outcome, reason);
-    if (['refused', 'changed', 'failed'].includes(outcome) && failures.length < MAX_REPORTED) {
-      failures.push(`${row.key}: ${reason}`);
-    }
+    if (PROBLEMS.includes(outcome) && failures.length < MAX_REPORTED) failures.push(`${row.key}: ${reason}`);
   };
 
   const rows = groupByKey(docs);
@@ -355,11 +359,8 @@ async function run(argv, deps = {}) {
     counts.deferred = deferred;
     await mapLimit(take, args.concurrency, async (row) => {
       try {
-        if (args.mode === 'status') settle(row, await copyState(row, ctx));
-        else {
-          const { outcome, reason } = await rehydrateOne(row, ctx);
-          settle(row, outcome, reason);
-        }
+        const { outcome, reason } = args.mode === 'status' ? { outcome: await copyState(row, ctx) } : await rehydrateOne(row, ctx);
+        settle(row, outcome, reason);
       } catch (err) {
         settle(row, 'failed', redact(err.message));
       }
@@ -393,11 +394,9 @@ async function run(argv, deps = {}) {
       try {
         for (const row of take) {
           try {
-            if (row.decision === 'record-only') settle(row, 'restored', `records=${await updateRecords(row, ctx)}`);
-            else {
-              const { outcome, reason, records } = await writeOne(row, ctx);
-              settle(row, outcome, reason || `records=${records}`);
-            }
+            const { outcome, reason, records } = row.decision === 'record-only'
+              ? { outcome: 'restored', records: await updateRecords(row, ctx) } : await writeOne(row, ctx);
+            settle(row, outcome, reason || `records=${records}`);
           } catch (err) {
             settle(row, 'failed', redact(err.message));
           }

@@ -45,6 +45,7 @@ function fakeStore(objects, { onUploadUrl, readBack = {}, azure = false } = {}) 
         return o ? { size: o.body.length, etag: `"${o.etag}"`, contentMd5: o.contentMd5 || null, contentType: 'application/pdf' } : null;
       },
       uploadHeaders: () => (azure ? { 'x-ms-blob-type': 'BlockBlob' } : {}),
+      writerSetsContentMd5: () => azure,
       async getUploadUrl(key, opts) {
         if (onUploadUrl) onUploadUrl(store, key);
         return `https://nrs.example/zdspnb/${key}?X-Amz-Signature=${SIGNATURE}&md5=${encodeURIComponent(opts.contentMd5)}`;
@@ -268,6 +269,22 @@ test('plan on Azure judges objects by Content-MD5, so one that matches its backu
   const result = await s.go('plan', '--all-changed', '--out', out);
   assert.deepStrictEqual(fs.readFileSync(out, 'utf8').split('\n').filter(Boolean).sort(), ['a', 'b']);
   assert.strictEqual(result.summary.unchanged, 1);
+});
+
+test('plan on Azure restores an object whose Content-MD5 matches the backup but whose bytes do not', async (t) => {
+  const forged = { body: Buffer.from(ORIGINAL.toString().toUpperCase()), etag: '0x8DE9', contentMd5: md5(ORIGINAL) };
+  const s = setup(t, { store: { azure: true }, bucket: { 'p1/a.pdf': forged }, rows: [{ id: 'a', projectId: 'p1', s3Key: 'p1/a.pdf' }] });
+  const result = await s.go('plan', '--id', 'a');
+  assert.strictEqual(result.summary.restore, 1);
+  assert.match(s.logs.join('\n'), /reason=bytes-differ/);
+});
+
+test('plan on Azure restores an object it cannot read to hash', async (t) => {
+  const s = setup(t, { store: { azure: true }, rows: [{ id: 'c', projectId: 'p1', s3Key: 'p1/c.pdf' }] });
+  t.mock.method(s.store.storage, 'getObjectStream', async () => { throw new Error('read timed out'); });
+  const result = await s.go('plan', '--id', 'c');
+  assert.strictEqual(result.summary.restore, 1);
+  assert.match(s.logs.join('\n'), /reason=bytes-unread: read timed out/);
 });
 
 test('apply with STORAGE_BACKEND=azure PUTs as a block blob through the storage facade', async (t) => {
