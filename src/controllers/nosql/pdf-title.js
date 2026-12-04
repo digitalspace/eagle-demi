@@ -165,6 +165,13 @@ async function hashObject(key, { prefixLength, tailMax = 0 } = {}) {
   };
 }
 
+/** Where a writer can set Content-MD5, a `sameContent` match holds only if the two keys hash alike. */
+async function bytesAgree(key, otherKey) {
+  if (!storage.writerSetsContentMd5()) return true;
+  const [a, b] = await Promise.all([hashObject(key), hashObject(otherKey)]);
+  return a.length === b.length && a.sha256 === b.sha256;
+}
+
 /**
  * The first `length` bytes of one backup version, read in ranges, for `readOriginal`. No read
  * reaches past `length` or leaves the version, whatever the reader asks for.
@@ -235,6 +242,10 @@ function refuse(res, status, reason, extra = {}) {
   return res.status(status).json({ error: reason, reason, ...extra });
 }
 
+function auditDocument(req, row, action, detail) {
+  auditEvent(req, { action, targetType: 'document', targetId: row.id, projectId: row.projectId, detail });
+}
+
 function principalOf(req) {
   const user = req.user || {};
   return typeof user.keyId === 'string' ? user.keyId : null;
@@ -302,8 +313,9 @@ async function inspect(row) {
     return { kind: 'good' };
   }
   if (stat) {
-    // The backup counts too: a copy back may not reproduce a multipart source ETag.
-    if (sameContent(stat, sourceOf(lease)) || sameContent(stat, await storage.statObject(inFlight.backupKey))) {
+    // The backup counts too: a copy back may not reproduce a multipart source ETag. An unmoved etag means no write.
+    const like = sameContent(stat, sourceOf(lease)) || sameContent(stat, await storage.statObject(inFlight.backupKey));
+    if (like && (bareEtag(stat.etag) === bareEtag(lease.sourceEtag) || await bytesAgree(row.s3Key, inFlight.backupKey))) {
       return { kind: 'source' };
     }
   }
@@ -623,7 +635,7 @@ async function backupAndAnswer(req, res, row, leaseRecord, original, title) {
       if (err.code !== 'BACKUP_EXISTS') throw err;
       // A backup left by a run that died. Deleting it loses nothing only if it holds the live bytes.
       const orphan = await storage.statObject(backupKey);
-      if (orphan && !sameContent(orphan, sourceOf(leaseRecord))) {
+      if (orphan && !(sameContent(orphan, sourceOf(leaseRecord)) && await bytesAgree(row.s3Key, backupKey))) {
         logger.error('[pdf-title] orphan backup differs from the live object; needs review', fields);
         await release(row, { status: 'needs-review', reason: 'orphan-backup-differs' });
         return refuse(res, 409, 'orphan-backup-differs');
@@ -665,13 +677,8 @@ async function backupAndAnswer(req, res, row, leaseRecord, original, title) {
     row = await save(row, { ...record, lease: withBackup });
     const backupUrl = await storage.getDownloadUrl(backupKey, { expirySeconds: BACKUP_GET_SECONDS });
     logger.info('[pdf-title] lease issued', { ...fields, mode: leaseRecord.mode, size: leaseRecord.sourceSize });
-    auditEvent(req, {
-      action: 'pdfTitle.lease',
-      targetType: 'document',
-      targetId: row.id,
-      projectId: row.projectId,
-      detail: { leaseId: leaseRecord.leaseId, mode: leaseRecord.mode, s3Key: leaseRecord.key, sourceSize: leaseRecord.sourceSize }
-    });
+    auditDocument(req, row, 'pdfTitle.lease',
+      { leaseId: leaseRecord.leaseId, mode: leaseRecord.mode, s3Key: leaseRecord.key, sourceSize: leaseRecord.sourceSize });
     return res.status(201).json({
       leaseId: leaseRecord.leaseId,
       mode: leaseRecord.mode,
@@ -800,13 +807,8 @@ async function commit(req, res) {
     };
     row = await save(row, { ...recordOf(row), inFlight });
     logger.info('[pdf-title] write signed', { ...fields, newLength: body.newLength });
-    auditEvent(req, {
-      action: 'pdfTitle.commit',
-      targetType: 'document',
-      targetId: row.id,
-      projectId: row.projectId,
-      detail: { leaseId: held.leaseId, mode: held.mode, s3Key: row.s3Key, newLength: body.newLength, newSha256: body.newSha256 }
-    });
+    auditDocument(req, row, 'pdfTitle.commit',
+      { leaseId: held.leaseId, mode: held.mode, s3Key: row.s3Key, newLength: body.newLength, newSha256: body.newSha256 });
     return res.json({
       uploadUrl,
       expiresIn: PUT_SECONDS,
@@ -839,13 +841,8 @@ async function report(req, res) {
     const { row: stored, outcome } = await settle(row, why ? { reason: why } : null, failure);
     if (outcome === 'waiting') return refuse(res, 409, 'put-window-open', { putExpiresAt: recordOf(row).inFlight.putExpiresAt });
     const record = recordOf(stored) || {};
-    auditEvent(req, {
-      action: 'pdfTitle.report',
-      targetType: 'document',
-      targetId: row.id,
-      projectId: row.projectId,
-      detail: { leaseId: body.leaseId, outcome, status: record.status || null, reason: record.reason || null }
-    });
+    auditDocument(req, row, 'pdfTitle.report',
+      { leaseId: body.leaseId, outcome, status: record.status || null, reason: record.reason || null });
     return res.json({ outcome, status: record.status || null, reason: record.reason || null });
   } catch (err) {
     if (isPreconditionFailed(err)) return refuse(res, 412, 'lease-race');

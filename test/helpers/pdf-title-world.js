@@ -144,6 +144,7 @@ function world(t, { rows = [DOC], objects = { [KEY]: ORIGINAL }, gate = { ok: tr
     return `https://store.test/${key}?sig=put`;
   });
   if (azure) t.mock.method(storage, 'uploadHeaders', azureBlob.uploadHeaders);
+  t.mock.method(storage, 'writerSetsContentMd5', () => azure);
   t.mock.method(backupCheck, 'assertBackedUp', async (key, stat) => {
     calls.gate.push({ key, ...stat });
     return typeof gate === 'function' ? gate(key, stat) : gate;
