@@ -65,16 +65,8 @@ function backupKeyFor(key) {
   return `${BACKUP_PREFIX}${key}`;
 }
 
-/**
- * A short-lived URL that writes one exact object, never under `zips/` or `pdf-title-backup/`.
- * MinIO signs `contentMd5`; neither backend can bind Content-Type.
- *
- * @param {string} key  the recorded key, before any environment prefix
- * @param {object} [opts]
- * @param {number} [opts.expirySeconds=300]  1 to 300
- * @param {string} [opts.contentMd5]  base64 MD5 of the exact body the worker will PUT
- * @returns {Promise<string>}
- */
+/** A short-lived PUT URL for one exact key. MinIO signs `contentMd5`, Azure only checks the
+ *  Content-MD5 sent; neither binds Content-Type. The PUT must also send `uploadHeaders()`. */
 async function getUploadUrl(key, { expirySeconds = MAX_UPLOAD_EXPIRY_SECONDS, contentMd5 } = {}) {
   const fields = { key: String(key), expirySeconds };
   if (!isExactKey(key)) throw refuse('upload URL', 'not one exact key', fields);
@@ -87,8 +79,13 @@ async function getUploadUrl(key, { expirySeconds = MAX_UPLOAD_EXPIRY_SECONDS, co
   }
   const url = await backend.getUploadUrl(key, { expirySeconds, contentMd5 });
   // Never log the URL itself: its signature is a write credential until it expires.
-  logger.info('[storage] upload URL issued', { key, expirySeconds, md5Bound: Boolean(contentMd5) });
+  logger.info('[storage] upload URL issued', { key, expirySeconds, md5Bound: Boolean(contentMd5) && backendName !== 'azure' });
   return url;
+}
+
+/** Headers a PUT to an upload URL must send on this backend, as a new object to merge into. */
+function uploadHeaders() {
+  return backend.uploadHeaders();
 }
 
 /**
@@ -115,12 +112,8 @@ async function copyObject(src, dest, { ifSourceEtag } = {}) {
   return result;
 }
 
-/**
- * Size, type and etag of a stored object, without reading it.
- * @param {string} key
- * @returns {Promise<{size: number, contentType: string|null, etag: string|null, versionId: string|null, lastModified: Date|null}|null>}
- *   null when absent; the etag is opaque, pass it back to copyObject on the same backend
- */
+/** Size, type, opaque etag (pass it to copyObject on the same backend), hex contentMd5, versionId and
+ *  lastModified, or null when absent. contentMd5 is null for a multipart NRS object. */
 function statObject(key) {
   return backend.statObject(key);
 }
@@ -239,6 +232,6 @@ function removeObject(key, { versionId } = {}) {
 }
 
 module.exports = {
-  getDownloadUrl, getUploadUrl, copyObject, statObject, putFile, getObjectStream, putObjectStream,
+  getDownloadUrl, getUploadUrl, uploadHeaders, copyObject, statObject, putFile, getObjectStream, putObjectStream,
   removeObject, backupKeyFor, readRange, MAX_RANGE_BYTES
 };

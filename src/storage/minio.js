@@ -15,6 +15,8 @@ const { contentDisposition } = require('./content-disposition');
 // Unset, the SDK buffers 528 MiB parts in memory, too much for a 2048 MB instance. host.json's
 // queue budget assumes this number.
 const UPLOAD_PART_SIZE = 64 * 1024 * 1024;
+// A multipart etag is the md5 of the part md5s plus `-<parts>`, so only a bare one is the content md5.
+const SINGLE_PART_ETAG = /^"?([0-9a-f]{32})"?$/i;
 
 let client;
 
@@ -150,14 +152,15 @@ function isMissing(err) {
   return Boolean(err) && (err.code === 'NoSuchKey' || err.code === 'NotFound' || err.statusCode === 404);
 }
 
-/** Size, type and last-modified Date of a stored object, or null when it is not there. */
+/** Size, type, hex md5 and last-modified Date of a stored object, or null when it is not there. */
 async function statObject(key) {
   try {
     const stat = await getClient().statObject(config.minioBucket, resolveObjectKey(key));
     const meta = stat.metaData || {};
+    const md5 = SINGLE_PART_ETAG.exec(stat.etag || '');
     return {
       size: stat.size, contentType: meta['content-type'] || null, etag: stat.etag || null,
-      versionId: stat.versionId || null,
+      contentMd5: md5 ? md5[1].toLowerCase() : null, versionId: stat.versionId || null,
       // The SDK builds an Invalid Date when the store sends no Last-Modified.
       lastModified: Number.isNaN(Number(stat.lastModified)) ? null : stat.lastModified
     };
@@ -181,6 +184,11 @@ async function removeObject(key, { versionId } = {}) {
   }
 }
 
+/** A presigned S3 PUT needs no extra header. */
+function uploadHeaders() {
+  return {};
+}
+
 function describe() {
   return {
     backend: 'minio',
@@ -192,5 +200,5 @@ function describe() {
 
 module.exports = {
   getBuffer, getObjectStream, getRangeStream, getDownloadUrl, getUploadUrl, copyObject, statObject,
-  putFile, putObjectStream, removeObject, describe
+  putFile, putObjectStream, removeObject, uploadHeaders, describe
 };
