@@ -6,17 +6,10 @@
  */
 
 const appLogins = require('../repositories/app-logins');
+const { APP_NAMES } = require('../centre/catalog');
 const { logRefusal } = require('../middleware/centre-auth');
 const { sendError, serverError } = require('../helpers/response');
 const { logger } = require('../utils/logger');
-
-// Names as centre-api seeds them, plus eagle_centre. The centre catalog replaces this list.
-const APP_NAMES = Object.freeze([
-  'condition_repository', 'epic_compliance', 'document_search', 'epic_track', 'epic_public',
-  'epic_submit', 'epic_engage', 'intranet', 'epic_centre', 'eagle_centre'
-]);
-
-exports.APP_NAMES = APP_NAMES;
 
 const view = (row) => ({ userId: row.userId, appName: row.appName, lastLoginTime: row.lastLoginTime });
 
