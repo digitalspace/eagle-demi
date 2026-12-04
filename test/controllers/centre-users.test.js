@@ -66,6 +66,18 @@ test('a caller who administers no app cannot list users', async (t) => {
   assert.strictEqual(kc.searchUsers.mock.callCount(), 0);
 });
 
+test('the user list answers 429 past 30 calls a minute per caller, then serves again after the window', async (t) => {
+  const sub = '0a0a0a0a-0000-4000-8000-000000000009';
+  directory(t, { [sub]: [TRACK_ADMIN] });
+  t.mock.timers.enable({ apis: ['Date'], now: 5_000_000 });
+  const caller = token(sub, 'limited09@idir');
+  const first = await Promise.all(Array.from({ length: 30 }, () => call(listUsers, caller)));
+  assert.deepStrictEqual([...new Set(first.map(res => res.statusCode))], [200]);
+  assert.strictEqual((await call(listUsers, caller)).statusCode, 429);
+  t.mock.timers.tick(60_000);
+  assert.strictEqual((await call(listUsers, caller)).statusCode, 200);
+});
+
 test('the user list holds only @idir usernames, each row with its Keycloak id', async (t) => {
   directory(t, { [ADMIN.id]: [TRACK_ADMIN] });
   const res = await call(listUsers, token(ADMIN.id, ADMIN.username));

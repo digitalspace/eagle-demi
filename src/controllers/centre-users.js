@@ -15,6 +15,9 @@ const { auditEvent } = require('../utils/audit');
 const { logger } = require('../utils/logger');
 
 const SEARCH_MAX = 100;
+// Search-as-you-type waits for 3 letters and a 300 ms pause, so a person stays well under this.
+const LIST_LIMIT = 30;
+const LIST_WINDOW_MS = 60 * 1000;
 const GROUPED_APPS = APPS.filter(app => app.group);
 
 function refuse(req, res, route, reason, error) {
@@ -30,7 +33,7 @@ const userNotFound = res => res.status(404).json({ error: 'User not found.' });
 /** Keycloak mints lower-case ids; folding case keeps an upper-case copy of the caller's own id from passing as someone else. */
 function userIdParam(req) {
   const id = req.params && req.params.userId;
-  return typeof id === 'string' && kcManage.KEYCLOAK_ID.test(id) ? id.toLowerCase() : null;
+  return typeof id === 'string' && kc.KEYCLOAK_ID.test(id) ? id.toLowerCase() : null;
 }
 
 const isSelf = (req, userId) => userId === String(req.user.sub).toLowerCase();
@@ -95,6 +98,26 @@ function failed(res, err, context) {
   return res.status(500).json({ error: 'Internal server error.' });
 }
 
+/**
+ * Per-`sub` fixed window over the list, which fans out to Keycloak once per subgroup.
+ * ponytail: per instance, so scale-out multiplies it; APIM rate-limit-by-key needs a higher tier.
+ */
+const listWindows = new Map();
+
+function overListLimit(sub) {
+  const now = Date.now();
+  if (listWindows.size > 1000) {
+    for (const [key, window] of listWindows) if (now - window.start >= LIST_WINDOW_MS) listWindows.delete(key);
+  }
+  const window = listWindows.get(sub);
+  if (!window || now - window.start >= LIST_WINDOW_MS) {
+    listWindows.set(sub, { start: now, count: 1 });
+    return false;
+  }
+  window.count += 1;
+  return window.count > LIST_LIMIT;
+}
+
 /** GET /centre/users?search= */
 exports.listUsers = async (req, res) => {
   try {
@@ -104,6 +127,11 @@ exports.listUsers = async (req, res) => {
     if (unknown) return res.status(400).json({ error: `unknown parameter: ${unknown}` });
     if (typeof search !== 'string' || search.length > SEARCH_MAX) {
       return res.status(400).json({ error: `search must be one value of at most ${SEARCH_MAX} characters.` });
+    }
+    if (overListLimit(String(req.user.sub))) {
+      logger.warn(`[demi-api] centre users limited sub=${req.user.sub}`);
+      res.setHeader('Retry-After', String(LIST_WINDOW_MS / 1000));
+      return res.status(429).json({ error: 'Too many user searches. Try again in a minute.' });
     }
     const apps = managedApps(await kc.userGroups(req.user.sub));
     if (!apps.length) return refuse(req, res, 'users', 'not-admin', NOT_ADMIN);
