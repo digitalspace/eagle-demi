@@ -243,5 +243,5 @@ async function syncKey(ctx, key, known = {}) {
 }
 
 module.exports = {
-  syncKey, azureSource, writeRecord, recordFrom, azureStat, nrsStat, isSkipped, timed, NRS_TIMEOUT_MS
+  syncKey, azureSource, writeRecord, recordFrom, azureStat, nrsStat, isSkipped, timed, withTimeout, NRS_TIMEOUT_MS
 };

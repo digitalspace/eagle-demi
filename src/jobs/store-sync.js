@@ -118,6 +118,15 @@ function defaultStores() {
   };
 }
 
+/** What `syncKey` reads; `deps` stores replace the configured ones. */
+function contextFor(deps = {}) {
+  const stores = deps.docs ? { docs: deps.docs, state: deps.state, nrs: deps.nrs } : defaultStores();
+  return {
+    ...stores, backend: deps.backend || config.storageBackend, bucket: config.minioBucket,
+    timeoutMs: deps.timeoutMs || sync.NRS_TIMEOUT_MS
+  };
+}
+
 /** The alert parses `failed=` from this line and counts its absence as a failure, so it ends in `failed`. */
 function summaryLine(s) {
   const fields = ['rows', 'keys', 'nrsObjects', 'nrsBytes', 'azureObjects', 'azureBytes', ...COUNTERS];
@@ -157,11 +166,7 @@ async function run({ full = false } = {}, deps = {}) {
   const pass = full ? 'full' : 'recent';
   const now = deps.now || (() => new Date());
   const readRows = deps.readRows || (spec => fetchAll(documents.CONTAINER, spec));
-  const stores = deps.docs ? { docs: deps.docs, state: deps.state, nrs: deps.nrs } : defaultStores();
-  const ctx = {
-    ...stores, backend: deps.backend || config.storageBackend, bucket: config.minioBucket,
-    timeoutMs: deps.timeoutMs || sync.NRS_TIMEOUT_MS
-  };
+  const ctx = contextFor(deps);
   const summary = { pass, rows: 0, keys: 0, nrsObjects: 0, nrsBytes: 0, azureObjects: 0, azureBytes: 0 };
   for (const counter of COUNTERS) summary[counter] = 0;
   const env = {
@@ -189,4 +194,4 @@ async function run({ full = false } = {}, deps = {}) {
   return summary;
 }
 
-module.exports = { run, summaryLine };
+module.exports = { run, summaryLine, contextFor };

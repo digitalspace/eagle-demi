@@ -1,13 +1,17 @@
 'use strict';
 
-// Fake eagle-api, Keycloak and sync-out queue for the sync-out consumer suites.
+// Fake eagle-api, Keycloak, sync-out queue and NRS for the sync-out consumer suites.
 
 const assert = require('node:assert');
 const queues = require('../../src/jobs/queue-client');
 const config = require('../../src/config');
+const minio = require('../../src/storage/minio');
+const storeSync = require('../../src/jobs/store-sync');
+const { world } = require('../jobs/store-sync-harness');
 
 const API = 'https://eagle.example/api';
 const ISSUER = config.keycloakIssuer;
+const { contextFor } = storeSync;
 
 /** Set `env` for one test, restoring each value after it. */
 function useEnv(t, env) {
@@ -55,4 +59,12 @@ function wireEagle(t, routes) {
 
 const keys = calls => calls.map(c => c.key);
 
-module.exports = { API, useEnv, wireQueue, wireEagle, keys };
+/** In-memory NRS and Azure behind a document create's NRS stat and its sync copy. */
+function wireNrs(t) {
+  const w = world();
+  t.mock.method(minio, 'statObject', key => w.nrs.statObject(key));
+  t.mock.method(storeSync, 'contextFor', () => contextFor({ docs: w.docs, state: w.state, nrs: w.nrs, timeoutMs: 50 }));
+  return w;
+}
+
+module.exports = { API, useEnv, wireQueue, wireEagle, wireNrs, keys };

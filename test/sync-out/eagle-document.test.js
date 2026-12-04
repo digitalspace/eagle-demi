@@ -21,7 +21,7 @@ const documentController = require('../../src/controllers/nosql/document');
 const aiSearch = require('../../src/search/ai-search');
 const { mirrorStore } = require('../helpers/mirror-store');
 const { mockRes, STAFF, PROJECT_EAGLE_ID, storedEagleProject } = require('../helpers/eagle-mirror-fixtures');
-const { API, useEnv, wireQueue, wireEagle, keys } = require('../helpers/sync-out-eagle');
+const { API, useEnv, wireQueue, wireEagle, wireNrs, keys } = require('../helpers/sync-out-eagle');
 
 const EAGLE_ID = '5cf00c03a266b7e1877504dd';
 const ROW_ID = '7d1e2f40-0000-4000-8000-0000000000d1';
@@ -99,6 +99,9 @@ const sentRow = (published, overrides = {}) =>
 
 const SYNC_REPO = kindOf(DOCUMENT).repo;
 
+const NATIVE_KEY = 'p/abc.pdf';
+const BYTES = Buffer.from('%PDF-1.7 report bytes');
+
 /**
  * One row in Cosmos, whose replace honours IfMatch as Cosmos does: no etag, no check. `update` is the
  * engine's own etag-guarded write through the real repository.
@@ -142,6 +145,7 @@ test('sync-out of documents to Eagle', async (t) => {
     useEnv(tt, ENV);
     eagle.clearToken();
     for (const level of ['info', 'warn', 'error']) tt.mock.method(logger, level, () => {});
+    wireNrs(tt).nrs.set(NATIVE_KEY, BYTES);
   });
 
   await t.test('a first send PUTs the DEMI fields and publishes when Eagle\'s copy is not public', async (tt) => {
@@ -619,6 +623,68 @@ test('sync-out of documents to Eagle', async (t) => {
 
       assert.deepStrictEqual(keys(calls), [POST], JSON.stringify(sendRecord));
     }
+  });
+
+  await t.test('a create whose key only Azure holds copies it to NRS before the POST', async (tt) => {
+    useEnv(tt, NATIVE_ENV);
+    const w = wireNrs(tt);
+    w.docs.put(NATIVE_KEY, BYTES);
+    const store = wireStore(tt, nativeRow());
+    wireParent(tt);
+    let inNrs = null;
+    const calls = wireEagle(tt, {
+      [POST]: (body) => {
+        inNrs = w.nrs.objects.get(NATIVE_KEY)?.body;
+        return acceptEchoed(store)(body);
+      }
+    });
+
+    await consumer.send(store.row, { update: store.update });
+
+    assert.deepStrictEqual(keys(calls), [POST]);
+    assert.deepStrictEqual(inNrs, BYTES, 'NRS held the bytes when eagle-api checked');
+  });
+
+  await t.test('a create whose copy to NRS fails throws for a retry and POSTs nothing', async (tt) => {
+    useEnv(tt, NATIVE_ENV);
+    const w = wireNrs(tt);
+    w.docs.put(NATIVE_KEY, BYTES);
+    w.nrs.putObjectStream = async () => { throw new Error('NRS refused the write'); };
+    const store = wireStore(tt, nativeRow());
+    wireParent(tt);
+    const calls = wireEagle(tt, {});
+
+    await assert.rejects(consumer.send(store.row, { update: store.update }), /NRS refused the write/);
+
+    assert.deepStrictEqual(calls, []);
+    assert.strictEqual(store.writes, 0, 'no claim or id written');
+  });
+
+  await t.test('a create whose key neither store holds throws and POSTs nothing', async (tt) => {
+    useEnv(tt, NATIVE_ENV);
+    wireNrs(tt);
+    const store = wireStore(tt, nativeRow());
+    wireParent(tt);
+    const calls = wireEagle(tt, {});
+
+    await assert.rejects(consumer.send(store.row, { update: store.update }), /p\/abc\.pdf not in NRS: sync ended none/);
+
+    assert.deepStrictEqual(calls, []);
+  });
+
+  await t.test('a create whose key NRS already holds POSTs with no copy', async (tt) => {
+    useEnv(tt, NATIVE_ENV);
+    const w = wireNrs(tt);
+    w.nrs.set(NATIVE_KEY, BYTES);
+    w.docs.put(NATIVE_KEY, Buffer.from('%PDF-1.7 newer Azure bytes'));
+    const store = wireStore(tt, nativeRow());
+    wireParent(tt);
+    const calls = wireEagle(tt, { [POST]: acceptEchoed(store) });
+
+    await consumer.send(store.row, { update: store.update });
+
+    assert.deepStrictEqual(keys(calls), [POST]);
+    assert.deepStrictEqual(w.nrs.writes, [], 'nothing written to NRS');
   });
 
   await t.test('a row with no s3Key, or no type in fileExt or s3Key, POSTs nothing and ends failed', async (tt) => {

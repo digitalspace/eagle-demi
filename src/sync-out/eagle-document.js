@@ -13,6 +13,9 @@ const notifications = require('../repositories/notifications');
 const { ownedOutsideEagle } = require('../ownership/document');
 const { isNativeProject, isMintedNative } = require('../merge/project');
 const { resolveObjectKey } = require('../storage/objectKey');
+const minio = require('../storage/minio');
+const sync = require('../storage/store-sync');
+const storeSync = require('../jobs/store-sync');
 const { DOCUMENT } = require('./kinds');
 const {
   requireSettings, putRecord, call, failure, claimHeld, refreshClaim, endClaim, createMinted, refuseStray, setPublished, isPublic, refsFor
@@ -192,6 +195,21 @@ async function readyParentEagleId(row, logFields) {
   return String(parent.eagleId);
 }
 
+/**
+ * eagle-api's `/document/stored` answers 400 unless NRS holds the key, so a key only in Azure is
+ * copied there first. A failed copy throws, and the message retries.
+ */
+async function ensureInNrs(key, logFields) {
+  if (await sync.withTimeout(minio.statObject(key), sync.NRS_TIMEOUT_MS, 'NRS stat')) return;
+  // NRS was just read as missing, so the sync can only copy to NRS or write nothing.
+  const { outcome } = await sync.syncKey(storeSync.contextFor(), key, { nrs: null });
+  if (outcome !== 'toNrs') {
+    logger.error(`[sync-out eagle] ${key} is not in NRS and was not copied there: sync ended ${outcome}`, logFields);
+    throw new Error(`${key} not in NRS: sync ended ${outcome}`);
+  }
+  logger.info(`[sync-out eagle] copied ${key} to NRS before the create`, logFields);
+}
+
 /** Move a just-created record to the row's level and feature state, from the echo, else Eagle's own answer. */
 async function stateAfterCreate(s, row, eagleId, logFields) {
   const stored = await documents.readForWrite(row.id, row.projectId);
@@ -210,6 +228,7 @@ async function create(s, row, update) {
     throw new Error(`document ${row.id} has ${reason}`);
   }
   const body = storedBodyFor(row, await readyParentEagleId(row, logFields));
+  await ensureInNrs(row.s3Key, logFields);
   return createMinted(s, row, body, update, logFields, {
     kind: DOCUMENT,
     path: '/document/stored',
