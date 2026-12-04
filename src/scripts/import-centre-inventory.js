@@ -256,7 +256,7 @@ async function writeAll(rows, tally, write) {
   }
 }
 
-// ponytail: whole partition per kind; page it once the inventory passes a few thousand rows.
+// Reads the whole partition: the inventory is a few hundred rows, so one query per kind is enough.
 async function storedRows(kind) {
   const { items } = await cosmos.query(CONTAINER, { query: 'SELECT * FROM c', parameters: [] }, { partitionKey: kind });
   return items;
