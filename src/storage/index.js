@@ -67,7 +67,8 @@ function backupKeyFor(key) {
 
 /**
  * A short-lived URL that writes one exact object, never under `zips/` or `pdf-title-backup/`.
- * MinIO signs `contentMd5`; neither backend can bind Content-Type.
+ * MinIO signs `contentMd5`; Azure checks the Content-MD5 header sent. Neither binds Content-Type.
+ * The PUT must also send `uploadHeaders()`.
  *
  * @param {string} key  the recorded key, before any environment prefix
  * @param {object} [opts]
@@ -89,6 +90,11 @@ async function getUploadUrl(key, { expirySeconds = MAX_UPLOAD_EXPIRY_SECONDS, co
   // Never log the URL itself: its signature is a write credential until it expires.
   logger.info('[storage] upload URL issued', { key, expirySeconds, md5Bound: Boolean(contentMd5) });
   return url;
+}
+
+/** Headers a PUT to an upload URL must send on this backend, as a new object to merge into. */
+function uploadHeaders() {
+  return backend.uploadHeaders();
 }
 
 /**
@@ -118,8 +124,9 @@ async function copyObject(src, dest, { ifSourceEtag } = {}) {
 /**
  * Size, type and etag of a stored object, without reading it.
  * @param {string} key
- * @returns {Promise<{size: number, contentType: string|null, etag: string|null, versionId: string|null, lastModified: Date|null}|null>}
- *   null when absent; the etag is opaque, pass it back to copyObject on the same backend
+ * @returns {Promise<{size: number, contentType: string|null, etag: string|null, contentMd5: string|null, versionId: string|null, lastModified: Date|null}|null>}
+ *   null when absent; the etag is opaque, pass it back to copyObject on the same backend. contentMd5
+ *   is hex, null when the store holds none (a multipart NRS object)
  */
 function statObject(key) {
   return backend.statObject(key);
@@ -239,6 +246,6 @@ function removeObject(key, { versionId } = {}) {
 }
 
 module.exports = {
-  getDownloadUrl, getUploadUrl, copyObject, statObject, putFile, getObjectStream, putObjectStream,
+  getDownloadUrl, getUploadUrl, uploadHeaders, copyObject, statObject, putFile, getObjectStream, putObjectStream,
   removeObject, backupKeyFor, readRange, MAX_RANGE_BYTES
 };

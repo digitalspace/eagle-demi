@@ -5,6 +5,8 @@
  * prefix. Containers come from Bicep, never created here, so a config typo fails loudly.
  */
 
+const crypto = require('crypto');
+const fs = require('fs');
 const {
   BlobServiceClient,
   BlobSASPermissions,
@@ -14,12 +16,19 @@ const {
 const { createCredential } = require('../utils/azure-credential');
 
 const config = require('../config');
+const { logger } = require('../utils/logger');
 const { contentDisposition } = require('./content-disposition');
 
 /** Cached well short of the 7-day maximum: an expired key yields SAS URLs that fail auth quietly.
  *  ponytail: fixed 30 min; tune only if delegation-key calls show up in latency. */
 const DELEGATION_KEY_TTL_MS = 30 * 60 * 1000;
 const CLOCK_SKEW_MS = 5 * 60 * 1000;
+const BLOCK_SIZE = 4 * 1024 * 1024;
+const BLOCKS_IN_FLIGHT = 5;
+const UPLOAD_HEADERS = { 'x-ms-blob-type': 'BlockBlob' };
+
+const blockId = (i) => Buffer.from(String(i).padStart(6, '0')).toString('base64');
+const md5Of = (buf) => crypto.createHash('md5').update(buf).digest();
 
 /** ContainerNotFound is a config fault and must surface; only a missing blob reads as absent. */
 function isBlobNotFound(err) {
@@ -40,6 +49,77 @@ function requireConfig() {
       '[storage] AZURE_STORAGE_CONTAINER is required when STORAGE_BACKEND=azure'
     );
   }
+}
+
+/**
+ * Stage `source` in 4 MiB blocks, 5 in flight, and commit them with the md5 of every byte, so
+ * the blob carries a Content-MD5 that other copies can be compared against.
+ */
+async function commitBlocks(client, source, contentType) {
+  const md5 = crypto.createHash('md5');
+  const ids = [];
+  const inFlight = new Set();
+  let parts = [];
+  let length = 0;
+
+  const stage = async () => {
+    const block = Buffer.concat(parts, length);
+    parts = [];
+    length = 0;
+    const id = blockId(ids.length);
+    ids.push(id);
+    const staged = client.stageBlock(id, block, block.length, { transactionalContentMD5: md5Of(block) });
+    inFlight.add(staged);
+    staged.then(() => inFlight.delete(staged), () => {});
+    if (inFlight.size >= BLOCKS_IN_FLIGHT) await Promise.race(inFlight);
+  };
+
+  try {
+    for await (const chunk of source) {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      md5.update(buf);
+      for (let off = 0; off < buf.length;) {
+        const take = Math.min(BLOCK_SIZE - length, buf.length - off);
+        parts.push(buf.subarray(off, off + take));
+        length += take;
+        off += take;
+        if (length === BLOCK_SIZE) await stage();
+      }
+    }
+    if (length) await stage();
+    await Promise.all(inFlight);
+  } catch (err) {
+    await Promise.allSettled(inFlight);
+    throw err;
+  }
+  await client.commitBlockList(ids, {
+    blobHTTPHeaders: { blobContentType: contentType || undefined, blobContentMD5: md5.digest() }
+  });
+}
+
+/**
+ * Delete one version of a blob, given its stat. The current version cannot be deleted by id, so
+ * the base blob goes first, at the etag just read; the version then needs deleteBlobVersion.
+ */
+async function removeVersion(client, versionId, current) {
+  if (!current || current.versionId !== versionId) {
+    await client.withVersion(versionId).deleteIfExists();
+    return;
+  }
+  await client.deleteIfExists({ conditions: { ifMatch: current.etag } });
+  try {
+    await client.withVersion(versionId).deleteIfExists();
+  } catch (err) {
+    if (err.statusCode !== 403) throw err;
+    // The blob is already gone; lifecycle removes the leftover version within 60 days.
+    logger.warn('[storage] version delete refused, left for lifecycle',
+      { key: client.name, versionId, error: err.message });
+  }
+}
+
+/** A Put Blob through a SAS is refused without the blob type. */
+function uploadHeaders() {
+  return { ...UPLOAD_HEADERS };
 }
 
 /**
@@ -138,11 +218,12 @@ function makeBlobStore({ account, container, credential, check }) {
     return signedUrl(key, 'r', opts.expirySeconds || 300, opts.now || Date.now(), extra);
   }
 
-  /** Write-only SAS for one blob. The facade checks the key and sets the expiry. */
-  async function getUploadUrl(key, { expirySeconds, contentMd5, now } = {}) {
+  /**
+   * Write-only SAS for one blob. The facade checks the key and sets the expiry. A SAS cannot bind
+   * `contentMd5`; the service checks a Content-MD5 header the writer sends.
+   */
+  async function getUploadUrl(key, { expirySeconds, now } = {}) {
     if (!(expirySeconds > 0)) throw new Error('[storage] an upload URL needs an expiry');
-    // A SAS has no field that binds request headers, so a digest would be silently unenforced.
-    if (contentMd5) throw new Error('[storage] an Azure upload URL cannot bind Content-MD5');
     // `w` alone: create or overwrite this blob, no read, no delete.
     return signedUrl(key, 'w', expirySeconds, now || Date.now());
   }
@@ -165,27 +246,23 @@ function makeBlobStore({ account, container, credential, check }) {
   }
 
   async function putFile(key, filePath, contentType) {
-    const blobClient = getBlobClient(key);
-    await blobClient.uploadFile(filePath, {
-      blobHTTPHeaders: contentType ? { blobContentType: contentType } : undefined
-    });
+    await commitBlocks(getBlobClient(key), fs.createReadStream(filePath), contentType);
     return key;
   }
 
-  /** Store a readable stream of unknown length: 4 MiB blocks, 5 uploaded concurrently. */
+  /** Store a readable stream of unknown length. */
   async function putObjectStream(key, stream, contentType) {
-    await getBlobClient(key).uploadStream(stream, 4 * 1024 * 1024, 5, {
-      blobHTTPHeaders: contentType ? { blobContentType: contentType } : undefined
-    });
+    await commitBlocks(getBlobClient(key), stream, contentType);
     return key;
   }
 
-  /** Size, type and last-modified Date of a stored blob, or null when it is not there. */
+  /** Size, type, hex Content-MD5 and last-modified Date of a stored blob, or null when it is not there. */
   async function statObject(key) {
     try {
       const props = await getBlobClient(key).getProperties();
       return {
         size: props.contentLength, contentType: props.contentType || null, etag: props.etag || null,
+        contentMd5: props.contentMD5 ? Buffer.from(props.contentMD5).toString('hex') : null,
         versionId: props.versionId || null, lastModified: props.lastModified || null
       };
     } catch (err) {
@@ -207,7 +284,8 @@ function makeBlobStore({ account, container, credential, check }) {
   /** Delete an object or one version. `deleteIfExists` swallows the 404, as a re-running sweep needs. */
   async function removeObject(key, { versionId } = {}) {
     const client = getBlobClient(key);
-    await (versionId ? client.withVersion(versionId) : client).deleteIfExists();
+    if (!versionId) return void await client.deleteIfExists();
+    await removeVersion(client, versionId, await statObject(key));
   }
 
   function describe() {
@@ -269,6 +347,7 @@ function createBlobClientFor(accountName, { container, credential } = {}) {
 
 module.exports = {
   ...defaultStore,
+  uploadHeaders,
   createBlobClientFor,
   DELEGATION_KEY_TTL_MS
 };
