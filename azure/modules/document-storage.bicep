@@ -26,10 +26,6 @@ param apiPrincipalId string
 @description('Optional principal id (user or group) granted read access for operators')
 param readerPrincipalId string = ''
 
-@description('Replication. ZRS for test and prod, where this account is the primary document store.')
-@allowed(['LRS', 'ZRS'])
-param redundancy string = 'ZRS'
-
 @description('Malware scanning cap in GB per month. Scanning stops for the rest of the month when it is reached.')
 @minValue(1)
 param capGBPerMonth int = 10000
@@ -64,7 +60,7 @@ resource documentStorage 'Microsoft.Storage/storageAccounts@2023-05-01' = {
   location: location
   tags: tags
   sku: {
-    name: 'Standard_${redundancy}'
+    name: 'Standard_ZRS'
   }
   kind: 'StorageV2'
   properties: {
@@ -149,34 +145,6 @@ resource syncStateContainer 'Microsoft.Storage/storageAccounts/blobServices/cont
   name: syncStateContainerName
   properties: {
     publicAccess: 'None'
-  }
-}
-
-resource lifecycle 'Microsoft.Storage/storageAccounts/managementPolicies@2023-05-01' = {
-  parent: documentStorage
-  name: 'default'
-  properties: {
-    policy: {
-      rules: [
-        {
-          name: 'previous-version-expiry'
-          enabled: true
-          type: 'Lifecycle'
-          definition: {
-            filters: {
-              blobTypes: ['blockBlob']
-            }
-            actions: {
-              version: {
-                delete: {
-                  daysAfterCreationGreaterThan: 60
-                }
-              }
-            }
-          }
-        }
-      ]
-    }
   }
 }
 

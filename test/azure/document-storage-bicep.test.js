@@ -55,18 +55,13 @@ test('Defender scans every upload and tags the result', async (t) => {
   });
 });
 
-test('the account is ZRS by default and Hot', () => {
-  assert.match(MODULE, /^param redundancy string = 'ZRS'$/m);
-  assert.match(ACCOUNT, /sku: \{\n {4}name: 'Standard_\$\{redundancy\}'\n/);
+test('the account is ZRS and Hot', () => {
+  assert.match(ACCOUNT, /sku: \{\n {4}name: 'Standard_ZRS'\n/);
   assert.match(ACCOUNT, /accessTier: 'Hot'\n/);
 });
 
-test('versioning is on and previous versions expire after 60 days', () => {
+test('versioning is on', () => {
   assert.match(resourceBlock(MODULE, 'blobService'), /isVersioningEnabled: true\n/);
-  assert.match(
-    resourceBlock(MODULE, 'lifecycle'),
-    /version: \{\n {16}delete: \{\n {18}daysAfterCreationGreaterThan: 60\n/
-  );
 });
 
 test('SAS links reach the public endpoint with no key and no anonymous read', () => {
