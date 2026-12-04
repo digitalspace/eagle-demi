@@ -128,7 +128,7 @@ param centreClients string = ''
 @description('Comma-separated extra token audiences for centre ingest; sets DEMI_CENTRE_AUDIENCES.')
 param centreAudiences string = ''
 
-@description('Comma-separated realm-local usernames for the centre; sets DEMI_CENTRE_LOCAL_USERS.')
+@description('Comma-separated Keycloak user ids (token sub) of realm-local test users for the centre; sets DEMI_CENTRE_LOCAL_USERS.')
 param centreLocalUsers string = ''
 
 @description('Storage account holding the Archive backup the PDF title writes are checked against. Empty keeps the gate closed.')

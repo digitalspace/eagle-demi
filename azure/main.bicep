@@ -101,7 +101,7 @@ param centreClients string = ''
 @description('Comma-separated extra token audiences for centre ingest; sets DEMI_CENTRE_AUDIENCES.')
 param centreAudiences string = ''
 
-@description('Comma-separated realm-local usernames for the centre; sets DEMI_CENTRE_LOCAL_USERS.')
+@description('Comma-separated Keycloak user ids (token sub) of realm-local test users for the centre; sets DEMI_CENTRE_LOCAL_USERS.')
 param centreLocalUsers string = ''
 
 // Empty keeps the API's backup gate closed, so every PDF title lease is refused. Set it only where
