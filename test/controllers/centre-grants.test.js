@@ -1,0 +1,332 @@
+'use strict';
+
+process.env.NODE_ENV = 'test';
+
+const test = require('node:test');
+const assert = require('node:assert');
+const keycloakAdmin = require('../../src/centre/keycloak-admin');
+const keycloakManage = require('../../src/centre/keycloak-manage');
+const mail = require('../../src/centre/mail');
+const accessRequests = require('../../src/repositories/access-requests');
+const audit = require('../../src/utils/audit');
+const { logger } = require('../../src/utils/logger');
+const { mockRes } = require('../helpers/mock-res');
+const { captureFetch } = require('../helpers/capture-fetch');
+const { useEnv } = require('../helpers/sync-out-eagle');
+const { grantAccess, revokeAccess, listAccessRequests, rejectAccessRequest } = require('../../src/controllers/centre-grants');
+
+const TRACK_ADMIN = '00000000-0000-4000-8000-0000000000a1';
+const PUBLIC_ADMIN = '00000000-0000-4000-8000-0000000000a2';
+const DST_ADMIN = '00000000-0000-4000-8000-0000000000a3';
+const STAFF = '00000000-0000-4000-8000-0000000000b1';
+const OTHER_STAFF = '00000000-0000-4000-8000-0000000000b2';
+const SUBMIT_URL = 'https://submit.example.test';
+
+const group = (id, path, attributes = {}) => ({
+  id,
+  name: path.split('/').pop(),
+  path: `/${path}`,
+  attributes: Object.fromEntries(Object.entries(attributes).map(([k, v]) => [k, [v]]))
+});
+
+const G = {
+  track: group('10000000-0000-4000-8000-000000000001', 'TRACK'),
+  trackViewer: group('10000000-0000-4000-8000-000000000002', 'TRACK/VIEWER', { level: '1', display_name: 'Viewer' }),
+  trackEditor: group('10000000-0000-4000-8000-000000000003', 'TRACK/EDITOR', { level: '2', display_name: 'Editor' }),
+  trackHidden: group('10000000-0000-4000-8000-000000000004', 'TRACK/SYSTEM', { level: '9', display_name: 'System', hide_in_centre: 'true' }),
+  trackAdmin: group('10000000-0000-4000-8000-000000000005', 'TRACK/INSTANCE_ADMIN', { level: '5', display_name: 'Admin' }),
+  submitStaff: group('10000000-0000-4000-8000-000000000006', 'SUBMIT/STAFF', { level: '1', display_name: 'Staff' }),
+  complianceViewer: group('10000000-0000-4000-8000-000000000007', 'COMPLIANCE/VIEWER', { level: '1', display_name: 'Viewer' }),
+  publicAdmin: group('10000000-0000-4000-8000-000000000008', 'PUBLIC/INSTANCE_ADMIN'),
+  publicViewer: group('10000000-0000-4000-8000-000000000009', 'PUBLIC/VIEWER', { level: '1', display_name: 'Viewer' }),
+  dst: group('10000000-0000-4000-8000-00000000000a', 'CENTRE/SUPER_USER')
+};
+const APP_GROUPS = {
+  TRACK: { id: G.track.id, subGroups: [G.trackViewer, G.trackEditor, G.trackHidden, G.trackAdmin] },
+  SUBMIT: { id: 'g-submit', subGroups: [G.submitStaff] },
+  COMPLIANCE: { id: 'g-compliance', subGroups: [G.complianceViewer] },
+  PUBLIC: { id: 'g-public', subGroups: [G.publicAdmin, G.publicViewer] }
+};
+const ALL_GROUPS = Object.values(G);
+
+const request = (appName, userId, createdAt, fields = {}) =>
+  ({ id: `pending:${appName}:${userId}`, appName, userId, username: `${userId.slice(-2)}guid@idir`, status: 'PENDING', createdAt, ...fields });
+
+/**
+ * Keycloak and the accessRequests repository as in-memory state. `members` maps user id to the
+ * groups they hold; the manage calls change it.
+ */
+function setup(t, { env = {}, staffGroups = [G.track, G.trackViewer, G.publicViewer], requests = [], submit = () => ({ status: 200 }) } = {}) {
+  useEnv(t, {
+    DEMI_CENTRE_KC_READ_CLIENT_ID: 'demi-centre-read',
+    DEMI_CENTRE_KC_MANAGE_CLIENT_ID: 'demi-centre-manage',
+    DEMI_CENTRE_SUBMIT_API_URL: SUBMIT_URL,
+    DEMI_CENTRE_MAIL: 'true',
+    ...env
+  });
+  const members = new Map([
+    [TRACK_ADMIN, [G.track, G.trackAdmin]],
+    [PUBLIC_ADMIN, [G.publicAdmin]],
+    [DST_ADMIN, [G.dst]],
+    [STAFF, [...staffGroups]],
+    [OTHER_STAFF, [G.track, G.trackViewer]]
+  ]);
+  const users = {
+    [STAFF]: { id: STAFF, username: 'b1guid@idir', firstName: 'Sam', lastName: 'Staff', email: 'staff@example.test' },
+    [OTHER_STAFF]: { id: OTHER_STAFF, username: 'b2guid@idir', email: 'other@example.test' }
+  };
+  const store = new Map(requests.map(row => [row.id, row]));
+
+  const writes = [];
+  const targetReads = [];
+  t.mock.method(keycloakAdmin, 'userGroups', async (sub) => {
+    if (sub === STAFF || sub === OTHER_STAFF) targetReads.push(`groups ${sub}`);
+    return members.get(sub) || [];
+  });
+  t.mock.method(keycloakAdmin, 'appGroup', async (name) => APP_GROUPS[name]);
+  t.mock.method(keycloakAdmin, 'getUser', async (id) => { targetReads.push(`user ${id}`); return users[id] || null; });
+  t.mock.method(keycloakAdmin, 'clientToken', async (kind) => `${kind}-token`);
+  t.mock.method(keycloakManage, 'removeUserFromGroup', async (userId, groupId) => {
+    writes.push(`remove ${groupId}`);
+    members.set(userId, members.get(userId).filter(held => held.id !== groupId));
+  });
+  t.mock.method(keycloakManage, 'addUserToGroup', async (userId, groupId) => {
+    writes.push(`add ${groupId}`);
+    members.set(userId, [...members.get(userId), ALL_GROUPS.find(candidate => candidate.id === groupId)]);
+  });
+
+  t.mock.method(accessRequests, 'findById', async (id, appName) => {
+    targetReads.push(`request ${id}`);
+    const row = store.get(id);
+    return row && (!appName || row.appName === appName) ? row : null;
+  });
+  t.mock.method(accessRequests, 'list', async ({ appName, status, userId }) => [...store.values()]
+    .filter(row => (!appName || row.appName === appName) && (!status || row.status === status) && (!userId || row.userId === userId))
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt)));
+  t.mock.method(accessRequests, 'decide', async (pending, { status, decidedBy }) => {
+    if (!store.has(pending.id)) throw Object.assign(new Error('gone'), { statusCode: 404 });
+    store.delete(pending.id);
+    const decided = { ...pending, id: `decided-${store.size}-${pending.userId}`, status, decidedAt: '2026-12-04T00:00:00.000Z', decidedBy };
+    store.set(decided.id, decided);
+    return decided;
+  });
+
+  const audits = [];
+  t.mock.method(audit, 'auditEvent', (req, event) => { audits.push(event); });
+  const sent = [];
+  t.mock.method(mail, 'sendMail', async (templateId, to, data) => { sent.push({ templateId, to, data }); return 'sent'; });
+  const warnings = [];
+  t.mock.method(logger, 'warn', (line) => { warnings.push(line); });
+  t.mock.method(logger, 'error', () => {});
+  t.mock.method(logger, 'info', () => {});
+
+  const submitCalls = captureFetch(t, submit);
+
+  const held = userId => members.get(userId).map(g => g.path).sort();
+  return { held, writes, targetReads, audits, sent, warnings, store, submitCalls };
+}
+
+const caller = sub => ({ sub, preferred_username: 'First', azp: 'eagle-admin-console' });
+const BEARER = { authorization: 'Bearer caller-token' };
+
+async function grant(callerSub, userId, body) {
+  const res = mockRes();
+  await grantAccess({ user: caller(callerSub), headers: BEARER, params: { userId }, body }, res);
+  return res;
+}
+
+async function revoke(callerSub, userId, appName) {
+  const res = mockRes();
+  await revokeAccess({ user: caller(callerSub), headers: BEARER, params: { userId, appName } }, res);
+  return res;
+}
+
+async function list(callerSub, query = {}) {
+  const res = mockRes();
+  await listAccessRequests({ user: caller(callerSub), query }, res);
+  return res;
+}
+
+async function reject(callerSub, id) {
+  const res = mockRes();
+  await rejectAccessRequest({ user: caller(callerSub), params: { id } }, res);
+  return res;
+}
+
+test('a grant leaves the user in only the chosen subgroup of that app and keeps the app group and other apps', async (t) => {
+  const { held, writes, audits } = setup(t);
+
+  const res = await grant(TRACK_ADMIN, STAFF, { appName: 'epic_track', groupName: 'EDITOR' });
+
+  assert.strictEqual(res.statusCode, 204);
+  assert.deepStrictEqual(held(STAFF), ['/PUBLIC/VIEWER', '/TRACK', '/TRACK/EDITOR']);
+  assert.deepStrictEqual(writes, [`remove ${G.trackViewer.id}`, `add ${G.trackEditor.id}`]);
+  assert.deepStrictEqual(audits.map(event => [event.action, event.targetId]), [['centre.access.grant', STAFF]]);
+});
+
+test('the DST admin cannot grant epic_compliance', async (t) => {
+  const { writes, targetReads, warnings } = setup(t);
+
+  const res = await grant(DST_ADMIN, STAFF, { appName: 'epic_compliance', groupName: 'VIEWER' });
+
+  assert.strictEqual(res.statusCode, 403);
+  assert.deepStrictEqual(writes, []);
+  assert.deepStrictEqual(targetReads, []);
+  assert.ok(warnings.includes(`[demi-api] centre grant refused sub=${DST_ADMIN} reason=dst-compliance`));
+});
+
+test('an admin of one app can neither grant nor revoke another, and the target is not read', async (t) => {
+  const { writes, targetReads, audits } = setup(t);
+
+  const granted = await grant(PUBLIC_ADMIN, STAFF, { appName: 'epic_track', groupName: 'EDITOR' });
+  const revoked = await revoke(PUBLIC_ADMIN, STAFF, 'epic_track');
+
+  assert.strictEqual(granted.statusCode, 403);
+  assert.strictEqual(revoked.statusCode, 403);
+  assert.deepStrictEqual(writes, []);
+  assert.deepStrictEqual(targetReads, []);
+  assert.deepStrictEqual(audits, []);
+});
+
+test('a hidden subgroup is not grantable', async (t) => {
+  const { writes } = setup(t);
+
+  const res = await grant(TRACK_ADMIN, STAFF, { appName: 'epic_track', groupName: 'SYSTEM' });
+
+  assert.strictEqual(res.statusCode, 403);
+  assert.deepStrictEqual(writes, []);
+});
+
+test('revoke removes every subgroup of the app and keeps the app group mapping', async (t) => {
+  const { held, audits } = setup(t, { staffGroups: [G.track, G.trackViewer, G.trackAdmin, G.publicViewer] });
+
+  const res = await revoke(TRACK_ADMIN, STAFF, 'epic_track');
+
+  assert.strictEqual(res.statusCode, 204);
+  assert.deepStrictEqual(held(STAFF), ['/PUBLIC/VIEWER', '/TRACK']);
+  assert.deepStrictEqual(audits.map(event => [event.action, event.targetId]), [['centre.access.revoke', STAFF]]);
+});
+
+test('a Track revoke asks Submit to drop the staff work of the target username with the manage token', async (t) => {
+  const { submitCalls: calls } = setup(t);
+
+  await revoke(TRACK_ADMIN, STAFF, 'epic_track');
+
+  assert.strictEqual(calls.length, 1);
+  assert.strictEqual(calls[0].url, `${SUBMIT_URL}/api/staff-user-works/user/b1guid%40idir`);
+  assert.strictEqual(calls[0].init.method, 'DELETE');
+  assert.strictEqual(calls[0].init.headers.Authorization, 'Bearer manage-token');
+});
+
+test('a Submit grant creates the Submit staff user with the manage token', async (t) => {
+  const { submitCalls: calls } = setup(t, { submit: () => ({ status: 201 }) });
+
+  const res = await grant(DST_ADMIN, STAFF, { appName: 'epic_submit', groupName: 'STAFF' });
+
+  assert.strictEqual(res.statusCode, 204);
+  assert.strictEqual(calls[0].url, `${SUBMIT_URL}/api/staff/staff-user/`);
+  assert.deepStrictEqual(calls[0].body, { email: 'staff@example.test', group_name: 'SUBMIT/STAFF' });
+  assert.strictEqual(calls[0].init.headers.Authorization, 'Bearer manage-token');
+});
+
+test('a failing Submit call does not fail the revoke', async (t) => {
+  const { held, warnings } = setup(t, { submit: () => ({ ok: false, status: 503 }) });
+
+  const res = await revoke(TRACK_ADMIN, STAFF, 'epic_track');
+
+  assert.strictEqual(res.statusCode, 204);
+  assert.deepStrictEqual(held(STAFF), ['/PUBLIC/VIEWER', '/TRACK']);
+  assert.ok(warnings.includes('[demi-api] centre submit failed op=remove-staff-work status=503'));
+});
+
+test('with no Submit URL the grant succeeds, sends nothing to Submit and logs the skip', async (t) => {
+  const { held, warnings, submitCalls: calls } = setup(t, { env: { DEMI_CENTRE_SUBMIT_API_URL: '' } });
+
+  const res = await grant(DST_ADMIN, STAFF, { appName: 'epic_submit', groupName: 'STAFF' });
+
+  assert.strictEqual(res.statusCode, 204);
+  assert.ok(held(STAFF).includes('/SUBMIT/STAFF'));
+  assert.strictEqual(calls.length, 0);
+  assert.ok(warnings.includes('[demi-api] centre submit skipped reason=submit-off op=create-staff-user'));
+});
+
+test('a grant with a pending request for that user approves it and mails the grant', async (t) => {
+  const { store, sent, audits } = setup(t, { requests: [request('epic_track', STAFF, '2026-12-01T00:00:00.000Z')] });
+
+  const res = await grant(TRACK_ADMIN, STAFF, { appName: 'epic_track', groupName: 'EDITOR', accessRequestId: `pending:epic_track:${STAFF}` });
+
+  assert.strictEqual(res.statusCode, 204);
+  assert.deepStrictEqual([...store.values()].map(row => [row.status, row.decidedBy]), [['APPROVED', TRACK_ADMIN]]);
+  assert.deepStrictEqual(sent.map(m => [m.templateId, m.to, m.data.accessLevel]), [['centre-access-granted', 'staff@example.test', 'Editor']]);
+  assert.strictEqual(audits.length, 1);
+});
+
+test('a grant naming another user\'s or another app\'s request changes nothing', async (t) => {
+  const { store, writes } = setup(t, {
+    requests: [request('epic_track', OTHER_STAFF, '2026-12-01T00:00:00.000Z'), request('epic_public', STAFF, '2026-12-01T00:00:00.000Z')]
+  });
+
+  const otherUser = await grant(TRACK_ADMIN, STAFF, { appName: 'epic_track', groupName: 'EDITOR', accessRequestId: `pending:epic_track:${OTHER_STAFF}` });
+  const otherApp = await grant(TRACK_ADMIN, STAFF, { appName: 'epic_track', groupName: 'EDITOR', accessRequestId: `pending:epic_public:${STAFF}` });
+
+  assert.strictEqual(otherUser.statusCode, 400);
+  assert.strictEqual(otherApp.statusCode, 404);
+  assert.deepStrictEqual(writes, []);
+  assert.deepStrictEqual([...store.values()].map(row => row.status), ['PENDING', 'PENDING']);
+});
+
+test('a grant naming a decided request changes nothing', async (t) => {
+  const decided = request('epic_track', STAFF, '2026-12-01T00:00:00.000Z', { id: 'r-1', status: 'REJECTED', decidedAt: '2026-12-02T00:00:00.000Z' });
+  const { writes, sent } = setup(t, { requests: [decided] });
+
+  const res = await grant(TRACK_ADMIN, STAFF, { appName: 'epic_track', groupName: 'EDITOR', accessRequestId: 'r-1' });
+
+  assert.strictEqual(res.statusCode, 409);
+  assert.deepStrictEqual(writes, []);
+  assert.deepStrictEqual(sent, []);
+});
+
+test('reject decides a pending request, writes one audit row and mails the requester', async (t) => {
+  const { store, audits, sent } = setup(t, { requests: [request('epic_track', STAFF, '2026-12-01T00:00:00.000Z')] });
+
+  const res = await reject(TRACK_ADMIN, `pending:epic_track:${STAFF}`);
+
+  assert.strictEqual(res.statusCode, 200);
+  assert.strictEqual(res.body.status, 'REJECTED');
+  assert.strictEqual(res.body.decidedBy, TRACK_ADMIN);
+  assert.deepStrictEqual([...store.values()].map(row => row.status), ['REJECTED']);
+  assert.deepStrictEqual(audits.map(event => event.action), ['centre.access-request.reject']);
+  assert.deepStrictEqual(sent.map(m => [m.templateId, m.to]), [['centre-access-denied', 'staff@example.test']]);
+});
+
+test('reject refuses a decided request and a request of an app the caller does not administer', async (t) => {
+  const decided = request('epic_track', STAFF, '2026-12-01T00:00:00.000Z', { id: 'r-1', status: 'APPROVED' });
+  const { store, audits } = setup(t, { requests: [decided, request('epic_track', OTHER_STAFF, '2026-12-02T00:00:00.000Z')] });
+
+  const again = await reject(TRACK_ADMIN, 'r-1');
+  const otherApp = await reject(PUBLIC_ADMIN, `pending:epic_track:${OTHER_STAFF}`);
+
+  assert.strictEqual(again.statusCode, 409);
+  assert.strictEqual(otherApp.statusCode, 403);
+  assert.deepStrictEqual([...store.values()].map(row => row.status), ['APPROVED', 'PENDING']);
+  assert.deepStrictEqual(audits, []);
+});
+
+test('the request list holds only the apps the caller administers, all of them for the DST admin', async (t) => {
+  setup(t, {
+    requests: [
+      request('epic_track', STAFF, '2026-12-01T00:00:00.000Z'),
+      request('epic_public', STAFF, '2026-12-03T00:00:00.000Z'),
+      request('epic_compliance', OTHER_STAFF, '2026-12-02T00:00:00.000Z')
+    ]
+  });
+
+  const trackAdmin = await list(TRACK_ADMIN);
+  const dstAdmin = await list(DST_ADMIN);
+  const staff = await list(STAFF);
+
+  assert.deepStrictEqual(trackAdmin.body.map(row => row.appName), ['epic_track']);
+  assert.deepStrictEqual(dstAdmin.body.map(row => row.appName), ['epic_public', 'epic_compliance', 'epic_track']);
+  assert.deepStrictEqual(Object.keys(trackAdmin.body[0]).sort(), ['appName', 'createdAt', 'id', 'status', 'userId', 'username']);
+  assert.strictEqual(staff.statusCode, 403);
+});
