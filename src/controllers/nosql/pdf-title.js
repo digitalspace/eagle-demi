@@ -56,16 +56,15 @@ const LIST_FIELDS = [
   'mimeType', 'fileExt', 'fileSize', 'eaglePushedAt', 'pdfTitle'
 ];
 
-function nowIso() {
-  return new Date().toISOString();
-}
+const nowIso = () => new Date().toISOString();
+const bareEtag = (etag) => String(etag || '').replace(/"/g, '').trim().toLowerCase();
+const md5Hex = (b64) => Buffer.from(b64, 'base64').toString('hex');
+const sourceOf = (lease) => ({ size: lease.sourceSize, etag: lease.sourceEtag, contentMd5: lease.sourceMd5 || null });
 
-function bareEtag(etag) {
-  return String(etag || '').replace(/"/g, '').trim().toLowerCase();
-}
-
-function md5Hex(b64) {
-  return Buffer.from(b64, 'base64').toString('hex');
+/** Same bytes by size and Content-MD5. An Azure copy gets a new etag; NRS multipart has no MD5, so etags decide. */
+function sameContent(a, b) {
+  if (!a || !b || a.size !== b.size) return false;
+  return a.contentMd5 && b.contentMd5 ? a.contentMd5 === b.contentMd5 : bareEtag(a.etag) === bareEtag(b.etag);
 }
 
 function recordOf(row) {
@@ -79,7 +78,7 @@ function originalFor(row) {
       !record.originalSha256) {
     return null;
   }
-  return { length: record.originalLength, sha256: record.originalSha256, etag: record.originalEtag || null };
+  return { length: record.originalLength, sha256: record.originalSha256, etag: record.originalEtag || null, md5: record.originalMd5 || null };
 }
 
 /** What the store must hold now for a file with a recorded original: the titled file, or the original. */
@@ -296,7 +295,7 @@ async function park(row, reason, restored, overwritten, fields) {
 async function inspect(row) {
   const { lease, inFlight } = recordOf(row);
   const stat = await storage.statObject(row.s3Key);
-  if (stat && stat.size === inFlight.newLength && bareEtag(stat.etag) === md5Hex(inFlight.newMd5)) {
+  if (stat && stat.size === inFlight.newLength && (stat.contentMd5 || bareEtag(stat.etag)) === md5Hex(inFlight.newMd5)) {
     if ((stat.contentType || null) !== (lease.contentType || null)) return { kind: 'bad', reason: 'content-type-changed' };
     const original = originalFor(row);
     const check = await hashObject(row.s3Key, { prefixLength: original.length, tailMax: MAX_GROWTH });
@@ -310,9 +309,8 @@ async function inspect(row) {
     return { kind: 'good' };
   }
   if (stat) {
-    const same = (other) => Boolean(other) && stat.size === other.size && bareEtag(stat.etag) === bareEtag(other.etag);
-    // The backup's own ETag counts too: a copy back may not reproduce a multipart source ETag.
-    if (same({ size: lease.sourceSize, etag: lease.sourceEtag }) || same(await storage.statObject(inFlight.backupKey))) {
+    // The backup counts too: a copy back may not reproduce a multipart source ETag.
+    if (sameContent(stat, sourceOf(lease)) || sameContent(stat, await storage.statObject(inFlight.backupKey))) {
       return { kind: 'source' };
     }
   }
@@ -592,10 +590,9 @@ async function lease(req, res) {
     if ((await sharedKeys([row.s3Key])).has(row.s3Key)) return skip('shared-key');
 
     // The archive holds the original: the live object on first titling, the recorded one after.
-    const gate = original
-      ? (original.etag ? await backupCheck.assertBackedUp(row.s3Key, { size: original.length, etag: original.etag })
-        : { ok: false, reason: 'no-backup' })
-      : await backupCheck.assertBackedUp(row.s3Key, { size: stat.size, etag: stat.etag });
+    const archived = original ? { size: original.length, etag: original.etag, contentMd5: original.md5 }
+      : { size: stat.size, etag: stat.etag, contentMd5: stat.contentMd5 };
+    const gate = archived.etag ? await backupCheck.assertBackedUp(row.s3Key, archived) : { ok: false, reason: 'no-backup' };
     if (!gate.ok) return refuseRecorded(res, row, gate.reason);
 
     // The wanted title rides on the lease: the record's own title names what the file holds.
@@ -607,6 +604,7 @@ async function lease(req, res) {
       principal: principalOf(req),
       expiresAt: new Date(Date.now() + LEASE_MS).toISOString(),
       sourceEtag: stat.etag,
+      sourceMd5: stat.contentMd5,
       sourceSize: stat.size,
       contentType: stat.contentType || 'application/pdf'
     };
@@ -635,7 +633,7 @@ async function backupAndAnswer(req, res, row, leaseRecord, original, title) {
       if (err.code !== 'BACKUP_EXISTS') throw err;
       // A backup left by a run that died. Deleting it loses nothing only if it holds the live bytes.
       const orphan = await storage.statObject(backupKey);
-      if (orphan && (orphan.size !== leaseRecord.sourceSize || bareEtag(orphan.etag) !== bareEtag(leaseRecord.sourceEtag))) {
+      if (orphan && !sameContent(orphan, sourceOf(leaseRecord))) {
         logger.error('[pdf-title] orphan backup differs from the live object; needs review', fields);
         await release(row, { status: 'needs-review', reason: 'orphan-backup-differs' });
         return refuse(res, 409, 'orphan-backup-differs');
@@ -796,7 +794,8 @@ async function commit(req, res) {
 
     if (!original) {
       row = await save(row, {
-        ...record, originalLength: stat.size, originalSha256: hashed.sha256, originalEtag: bareEtag(stat.etag)
+        ...record, originalLength: stat.size, originalSha256: hashed.sha256, originalEtag: bareEtag(stat.etag),
+        originalMd5: stat.contentMd5
       });
       original = originalFor(row);
       logger.info('pdf-title.original', { id: row.id, s3Key: row.s3Key, length: original.length, sha256: original.sha256 });
@@ -823,12 +822,9 @@ async function commit(req, res) {
       uploadUrl,
       expiresIn: PUT_SECONDS,
       putExpiresAt,
-      // Content-MD5 is signed into the link. No If-Match: the NRS store answers 412 to it on
+      // The store refuses bytes that miss Content-MD5. No If-Match: the NRS store answers 412 to it on
       // objects stored years ago even when the ETag matches. The report checks the stored result.
-      headers: {
-        'Content-Type': held.contentType,
-        'Content-MD5': body.newMd5
-      }
+      headers: { ...storage.uploadHeaders(), 'Content-Type': held.contentType, 'Content-MD5': body.newMd5 }
     });
   } catch (err) {
     if (isPreconditionFailed(err)) return refuse(res, 412, 'lease-race');

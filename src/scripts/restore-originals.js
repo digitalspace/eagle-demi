@@ -114,6 +114,7 @@ function groupByKey(docs) {
 /** Why the bucket object differs from its backup, or null when it is the backed-up bytes. */
 function difference(stat, entry) {
   if (stat.size !== entry.size) return 'size-differs';
+  if (stat.contentMd5) return stat.contentMd5 === entry.md5 ? null : 'md5-differs';
   const etag = stripQuotes(stat.etag).toLowerCase();
   if (isMd5Etag(etag)) return etag === entry.md5 ? null : 'md5-differs';
   // A multipart ETag is not the content MD5: only the ETag recorded at backup time proves a match.
@@ -253,6 +254,7 @@ async function writeOne(row, ctx) {
     const now = await ctx.storage.statObject(row.key);
     if (!now || stripQuotes(now.etag || '') !== row.etag) return { outcome: 'changed', reason: 'object changed since plan' };
     const status = await ctx.put(url, file, {
+      ...ctx.storage.uploadHeaders(),
       'Content-Length': String(got.size),
       'Content-MD5': contentMd5,
       'Content-Type': row.contentType || 'application/octet-stream'
@@ -297,10 +299,8 @@ async function run(argv, deps = {}) {
     ...deps
   };
   if (!d.storage) {
-    // Blob names are the recorded s3Key, so a backend that prefixes or moves keys would miss them.
-    if (config.storageBackend !== 'minio' || config.minioKeyPrefix) {
-      throw new Error(`${TAG} needs STORAGE_BACKEND=minio and an empty MINIO_KEY_PREFIX`);
-    }
+    // Blob names are the recorded s3Key, so a key prefix would miss them; Azure has none.
+    if (config.storageBackend === 'minio' && config.minioKeyPrefix) throw new Error(`${TAG} needs an empty MINIO_KEY_PREFIX`);
     d.storage = require('../storage');
   }
   if (!d.containerFor && args.account) d.containerFor = defaultContainers(args.account);
