@@ -89,6 +89,26 @@ test('a Put Blob rewrite on Azure reaches NRS', async (t) => {
   await settles(w, [ROW]);
 });
 
+test('a copy to NRS whose stored etag differs from the bytes sent writes no record', async (t) => {
+  logs(t);
+  const w = world();
+  await synced(w);
+  w.docs.put(KEY, TITLED);
+  const put = w.nrs.putObjectStream;
+  // Same length, one byte changed on the way in: only the etag shows it.
+  w.nrs.putObjectStream = async (key, stream) => {
+    await put(key, stream);
+    const stored = Buffer.from(w.nrs.objects.get(key).body);
+    stored[0] ^= 1;
+    w.nrs.set(key, stored);
+  };
+  const recordBefore = record(w, KEY);
+  const summary = await pass(w, { rows: [ROW] });
+
+  assert.deepStrictEqual([summary.toNrs, summary.failed], [0, 1]);
+  assert.deepStrictEqual(record(w, KEY), recordBefore);
+});
+
 /** Title on azure: backup by Copy Blob, then the worker's Put Blob of the titled bytes. */
 function title(w) {
   w.docs.copy(KEY, BACKUP);
@@ -212,6 +232,26 @@ test('a recorded backup key gone from NRS is deleted in Azure with its record', 
   await settles(w, [TITLED_ROW]);
 });
 
+test('a backup made again after the full pass listing survives the delete', async (t) => {
+  logs(t);
+  const w = world();
+  await synced(w);
+  w.docs.copy(KEY, BACKUP);
+  await pass(w, { rows: [TITLED_ROW] });
+  w.nrs.objects.delete(BACKUP);
+  // The records are listed after the documents, so this rewrite lands between listing and delete.
+  const listRecords = w.state.listBlobsFlat;
+  w.state.listBlobsFlat = (opts) => { w.docs.copy(KEY, BACKUP); return listRecords(opts); };
+  const summary = await run({ full: true }, {
+    readRows: async () => [TITLED_ROW], docs: w.docs, state: w.state, nrs: w.nrs, backend: w.backend,
+    now: () => NOW, sleep: async () => {}, timeoutMs: 50
+  });
+
+  assert.deepStrictEqual([summary.azureRemoved, summary.failed], [0, 1]);
+  assert.ok(w.docs.blobs.has(BACKUP));
+  assert.ok(w.state.blobs.has(BACKUP), 'the record stays for the next pass');
+});
+
 test('an origin=demi key or a backup key gone from Azure is removed from NRS after its record', async (t) => {
   logs(t);
   const w = world();
@@ -330,4 +370,17 @@ test('the full pass summary line carries every reconciliation counter and ends i
     assert.match(line, new RegExp(` ${name}=\\d+`), name);
   }
   assert.match(line, / failed=0$/);
+});
+
+test('the recent pass reads only rows changed in the last 2 hours, the full pass every row', async (t) => {
+  logs(t);
+  const specs = {};
+  for (const full of [false, true]) {
+    await pass(world(), { full, readRows: async (spec) => { specs[full ? 'full' : 'recent'] = spec; return []; } });
+  }
+
+  assert.match(specs.recent.query, /c\._ts >= @since/);
+  assert.deepStrictEqual(specs.recent.parameters.find(p => p.name === '@since'),
+    { name: '@since', value: Math.floor(NOW.getTime() / 1000) - 2 * 60 * 60 });
+  assert.doesNotMatch(specs.full.query, /_ts/);
 });
