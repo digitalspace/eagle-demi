@@ -318,6 +318,14 @@ param analyticsBrowserOrigins = [
   'https://eagle-centre-test-cubshzbydzescra2.a02.azurefd.net'
   'http://localhost:4200'
 ]
+// Submit; Compliance, Conditions and Track on the shared host; Track's own host; Engage (two hosts).
+param centreIngestOrigins = [
+  'https://test.submit.eao.gov.bc.ca'
+  'https://eao-test.apps.gold.devops.gov.bc.ca'
+  'https://epictrack-web-c8b80a-test.apps.gold.devops.gov.bc.ca'
+  'https://epic-engage-web-test.apps.gold.devops.gov.bc.ca'
+  'https://test.engage.eao.gov.bc.ca'
+]
 // The two header values are not parameters: APIM reads them from `demi-kv-test` as
 // analytics-shared-header and analytics-audit-header. eagle-analytics reads the same two secrets as
 // APIM_SHARED_HEADER_VALUE and AUDIT_SHARED_HEADER_VALUE, so a rotation is one new secret version

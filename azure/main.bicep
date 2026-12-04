@@ -485,6 +485,9 @@ param analyticsWorkspaceCustomerId string = ''
 @description('Browser origins, scheme included, allowed on the analytics bearer routes (query, dashboards). Never localhost in prod. Empty deploys no CORS policy on those routes, so every browser is refused.')
 param analyticsBrowserOrigins array = []
 
+@description('Browser origins, scheme included, of the other EPIC apps that POST their app-login event to /api/eao-analytics. Named, never `*`, and not added to frontendHostNames. Empty deploys no ingest operation or CORS policy.')
+param centreIngestOrigins array = []
+
 // The dev-access VM. Off by default: it is a per-environment opt-in, and an environment without the
 // subnet gets nothing rather than a half-built one.
 @description('Deploy the dev-access VM that replaces the App Service SSH tunnel.')
@@ -1062,6 +1065,7 @@ module apim './modules/apim.bicep' = if (deployFoundation && deployApim && !empt
     analyticsSharedHeaderSecretUri: keyVault!.outputs.analyticsSharedHeaderSecretUri
     analyticsAuditHeaderSecretUri: keyVault!.outputs.analyticsAuditHeaderSecretUri
     analyticsBrowserOrigins: analyticsBrowserOrigins
+    centreIngestOrigins: centreIngestOrigins
   }
 }
 
