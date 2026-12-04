@@ -12,6 +12,7 @@ const { centreSession, centreIngest } = require('../../src/middleware/centre-aut
 const centre = require('../../src/controllers/centre');
 const launchpad = require('../../src/controllers/centre-launchpad');
 const requests = require('../../src/controllers/centre-requests');
+const inventory = require('../../src/controllers/centre-inventory');
 const eaoAnalytics = require('../../src/controllers/eao-analytics');
 const { withServer } = require('../helpers/with-server');
 
@@ -25,7 +26,14 @@ const CENTRE_ROUTES = [
   ['put', '/centre/launchpad/order', '/api/centre/launchpad/order'],
   ['put', '/centre/launchpad/bookmarks/:app', '/api/centre/launchpad/bookmarks/epic_track'],
   ['get', '/centre/request-catalog', '/api/centre/request-catalog'],
-  ['post', '/centre/applications/:app/access-requests', '/api/centre/applications/epic_track/access-requests']
+  ['post', '/centre/applications/:app/access-requests', '/api/centre/applications/epic_track/access-requests'],
+  ['get', '/centre/application-urls', '/api/centre/application-urls'],
+  ['post', '/centre/application-urls', '/api/centre/application-urls'],
+  ['put', '/centre/application-urls/:id', '/api/centre/application-urls/url%3A1'],
+  ['delete', '/centre/application-urls/:id', '/api/centre/application-urls/url%3A1'],
+  ['get', '/centre/ssl-certificates', '/api/centre/ssl-certificates'],
+  ['patch', '/centre/ssl-certificates/:id', '/api/centre/ssl-certificates/cert%3Aexample.ca%3A443'],
+  ['post', '/centre/ssl-certificates/:id/check', '/api/centre/ssl-certificates/cert%3Aexample.ca%3A443/check']
 ];
 const CENTRE_PATHS = CENTRE_ROUTES.map(([, path]) => path);
 
@@ -83,4 +91,18 @@ test('when enabled each centre route carries its guard and handler', () => {
   assert.equal(find('get', '/centre/request-catalog').load(), requests.requestCatalog);
   assert.deepEqual(find('post', '/centre/applications/:app/access-requests').guards, [centreSession]);
   assert.equal(find('post', '/centre/applications/:app/access-requests').load(), requests.createAccessRequest);
+
+  const handlers = [
+    ['get', '/centre/application-urls', inventory.listUrls],
+    ['post', '/centre/application-urls', inventory.createUrl],
+    ['put', '/centre/application-urls/:id', inventory.updateUrl],
+    ['delete', '/centre/application-urls/:id', inventory.deleteUrl],
+    ['get', '/centre/ssl-certificates', inventory.listCertificates],
+    ['patch', '/centre/ssl-certificates/:id', inventory.updateRenewal],
+    ['post', '/centre/ssl-certificates/:id/check', inventory.checkCertificate]
+  ];
+  for (const [method, path, handler] of handlers) {
+    assert.deepEqual(find(method, path).guards, [centreSession], `${method} ${path}`);
+    assert.equal(find(method, path).load(), handler, `${method} ${path}`);
+  }
 });
