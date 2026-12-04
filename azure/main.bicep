@@ -104,6 +104,32 @@ param centreAudiences string = ''
 @description('Comma-separated Keycloak user ids (token sub) of realm-local test users for the centre; sets DEMI_CENTRE_LOCAL_USERS.')
 param centreLocalUsers string = ''
 
+// Set only once the client exists and Key Vault holds `centre-kc-read-secret`: the id turns the reference on.
+@description('Keycloak client id the centre reads groups and users with. Empty is off.')
+param centreKcReadClientId string = ''
+
+// Set only once the client exists and Key Vault holds `centre-kc-manage-secret`.
+@description('Keycloak client id the centre changes group membership and users with. Empty is off.')
+param centreKcManageClientId string = ''
+
+@description('Centre mail switch; sets DEMI_CENTRE_MAIL.')
+param centreMail bool = false
+
+@description('Address of the team that gets every centre access request. Empty skips that mail.')
+param centreDstEmail string = ''
+
+@description('Base URL of the eagle-centre site, linked from centre mail.')
+param centreWebUrl string = ''
+
+@description('Base URL of the Submit API the centre updates on grant and revoke. Empty skips those calls.')
+param centreSubmitApiUrl string = ''
+
+@description('NCRONTAB schedule for the centre TLS check. Empty registers no timer.')
+param centreSslCheckSchedule string = ''
+
+@description('Comma-separated addresses for certificate notices. Empty sends none.')
+param centreSslRecipients string = ''
+
 // Empty keeps the API's backup gate closed, so every PDF title lease is refused. Set it only where
 // the document-backup account exists and holds the originals in Archive tier.
 @description('Backup storage account the PDF title writes are checked against. Empty keeps the gate closed.')
@@ -254,7 +280,7 @@ param enrichmentSources string = ''
 @description('Declare the Cosmos enrichment containers: wildfires, mines, regulatoryRecords.')
 param deployEnrichment bool = true
 
-@description('Declare the Cosmos `appLogins` container for the centre.')
+@description('Declare the Cosmos centre containers `appLogins`, `accessRequests` and `serviceInventory`.')
 param deployCentreData bool = false
 
 // Prod's search service is deployed from azure/ai-search.prod.bicepparam, not here; a re-PUT from
@@ -615,6 +641,8 @@ var syncOutEagleClientSecretUri = contains(optionalSecretNames, 'eagle-sync-out-
 var edgeBanPolicySecretUri = contains(optionalSecretNames, 'edge-ban-policy')
   ? '${secretUriBase}edge-ban-policy'
   : ''
+var centreKcReadSecretUri = empty(centreKcReadClientId) ? '' : '${secretUriBase}centre-kc-read-secret'
+var centreKcManageSecretUri = empty(centreKcManageClientId) ? '' : '${secretUriBase}centre-kc-manage-secret'
 // Plain URI, not a reference: the checker reads it and its -standby twin from the vault itself.
 var apimGatewaySecretUri = deployApim ? '${secretUriBase}${apimGatewaySecretName}' : ''
 
@@ -902,6 +930,16 @@ module apiFunctionFlex './modules/api-function-flex.bicep' = if (!empty(apiFlexS
     centreClients: centreClients
     centreAudiences: centreAudiences
     centreLocalUsers: centreLocalUsers
+    centreKcReadClientId: centreKcReadClientId
+    centreKcReadSecretUri: centreKcReadSecretUri
+    centreKcManageClientId: centreKcManageClientId
+    centreKcManageSecretUri: centreKcManageSecretUri
+    centreMail: centreMail
+    centreDstEmail: centreDstEmail
+    centreWebUrl: centreWebUrl
+    centreSubmitApiUrl: centreSubmitApiUrl
+    centreSslCheckSchedule: centreSslCheckSchedule
+    centreSslRecipients: centreSslRecipients
     backupAccountName: backupAccountName
     backupContainerName: backupContainerName
     backupSweepIdentityId: backupSweepIdentityId

@@ -27,7 +27,7 @@ param auditWorkspaceId string = ''
 @description('Declare the enrichment containers: wildfires, mines, regulatoryRecords. False leaves the environment without them.')
 param deployEnrichment bool = true
 
-@description('Declare the `appLogins` container for the centre. False leaves the environment without it.')
+@description('Declare the centre containers `appLogins`, `accessRequests` and `serviceInventory`. False leaves the environment without them.')
 param deployCentreData bool = false
 
 var accountName = 'demi-cosmos-${environmentName}'
@@ -1232,6 +1232,80 @@ resource appLoginsContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/
           }
           {
             path: '/lastLoginTime/?'
+          }
+        ]
+        excludedPaths: noIndex
+      }
+    }
+  }
+}
+
+// A pending row's id is `pending:<sub>`, so the partition holds at most one per user and app.
+resource accessRequestsContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers@2024-11-15' = if (deployCentreData) {
+  parent: database
+  name: 'accessRequests'
+  properties: {
+    resource: {
+      id: 'accessRequests'
+      conflictResolutionPolicy: lastWriterWins
+      partitionKey: {
+        paths: [
+          '/appName'
+        ]
+        kind: 'Hash'
+      }
+      indexingPolicy: {
+        indexingMode: 'consistent'
+        automatic: true
+        includedPaths: [
+          {
+            path: '/status/?'
+          }
+          {
+            path: '/userId/?'
+          }
+          {
+            path: '/username/?'
+          }
+          {
+            path: '/createdAt/?'
+          }
+          {
+            path: '/decidedAt/?'
+          }
+          {
+            path: '/decidedBy/?'
+          }
+        ]
+        excludedPaths: noIndex
+      }
+    }
+  }
+}
+
+// Kinds `url`, `cert`, `notice` and `lease`. A notice id is deterministic, so a 409 on create means already sent.
+resource serviceInventoryContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers@2024-11-15' = if (deployCentreData) {
+  parent: database
+  name: 'serviceInventory'
+  properties: {
+    resource: {
+      id: 'serviceInventory'
+      conflictResolutionPolicy: lastWriterWins
+      partitionKey: {
+        paths: [
+          '/kind'
+        ]
+        kind: 'Hash'
+      }
+      indexingPolicy: {
+        indexingMode: 'consistent'
+        automatic: true
+        includedPaths: [
+          {
+            path: '/holder/?'
+          }
+          {
+            path: '/expiresAt/?'
           }
         ]
         excludedPaths: noIndex
