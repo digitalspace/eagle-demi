@@ -4,6 +4,7 @@ process.env.NODE_ENV = 'test';
 
 const test = require('node:test');
 const assert = require('node:assert');
+const config = require('../../src/config');
 const cosmos = require('../../src/db/cosmos-nosql');
 const { mockRes } = require('../helpers/mock-res');
 const { applications, me } = require('../../src/controllers/centre');
@@ -42,6 +43,19 @@ test('each user writes and reads only their own login rows; inactive apps are no
   assert.ok(forB.epic_engage.lastAccessed);
   assert.strictEqual(forB.epic_track.lastAccessed, null, 'A\'s row is not B\'s');
   assert.strictEqual(forA.epic_track.access, 'unknown');
+});
+
+test('on test every listed app launches at an https URL', async (t) => {
+  t.mock.method(cosmos, 'query', async () => ({ items: [] }));
+  const previous = config.environmentName;
+  config.environmentName = 'test';
+  t.after(() => { config.environmentName = previous; });
+  const res = mockRes();
+  await applications({ user: A }, res);
+  assert.ok(res.body.length > 0);
+  for (const app of res.body) {
+    assert.strictEqual(new URL(app.launchUrl).protocol, 'https:', app.name);
+  }
 });
 
 test('GET /centre/me derives capabilities from realm roles only', () => {
