@@ -10,10 +10,6 @@
 // prod storage, which is exactly how prod documents get deleted by accident. A container named
 // for its environment, reachable only by that environment's identity, makes the mistake
 // impossible rather than merely discouraged.
-//
-// Deletion is deliberately NOT granted away: no request path in the application deletes a blob
-// (see MIGRATION.md). Soft delete and versioning here are the second line of defence for when
-// that assumption eventually breaks.
 
 @description('Location for the storage account')
 param location string = resourceGroup().location
@@ -30,11 +26,15 @@ param apiPrincipalId string
 @description('Optional principal id (user or group) granted read access for operators')
 param readerPrincipalId string = ''
 
-@description('Access tier. Documents are written once and read occasionally.')
-@allowed(['Hot', 'Cool'])
-param accessTier string = 'Cool'
+@description('Replication. ZRS for test and prod, where this account is the primary document store.')
+@allowed(['LRS', 'ZRS'])
+param redundancy string = 'ZRS'
 
-@description('Days to retain soft-deleted blobs and previous versions')
+@description('Malware scanning cap in GB per month. Scanning stops for the rest of the month when it is reached.')
+@minValue(1)
+param capGBPerMonth int = 10000
+
+@description('Days to retain soft-deleted blobs and containers')
 @minValue(1)
 @maxValue(365)
 param retentionDays int = 30
@@ -45,6 +45,7 @@ param peSubnetId string = ''
 // Storage account names are 3-24 chars, lowercase alphanumeric only.
 var storageAccountName = take('demidocs${environmentName}${uniqueString(resourceGroup().id)}', 24)
 var containerName = 'documents-${environmentName}'
+var syncStateContainerName = 'sync-state-${environmentName}'
 var privateEndpointName = 'demi-docs-pe-${environmentName}'
 
 // Built-in role definition ids. Data-plane roles for blob storage are NOT usable through the
@@ -63,13 +64,11 @@ resource documentStorage 'Microsoft.Storage/storageAccounts@2023-05-01' = {
   location: location
   tags: tags
   sku: {
-    // LRS is sufficient: these blobs are a copy of records that also exist in MinIO, and the
-    // upstream sources can reproduce the metadata. Revisit if DEMI becomes the only copy.
-    name: 'Standard_LRS'
+    name: 'Standard_${redundancy}'
   }
   kind: 'StorageV2'
   properties: {
-    accessTier: accessTier
+    accessTier: 'Hot'
     supportsHttpsTrafficOnly: true
     minimumTlsVersion: 'TLS1_2'
     allowBlobPublicAccess: false
@@ -77,21 +76,37 @@ resource documentStorage 'Microsoft.Storage/storageAccounts@2023-05-01' = {
     // from a config file or rotate before go-live. This is what forces the user-delegation-SAS
     // path in src/storage/azureBlob.js.
     allowSharedKeyAccess: false
-    publicNetworkAccess: empty(peSubnetId) ? 'Enabled' : 'Disabled'
+    // Browsers, the extraction host and the pdf-title worker follow SAS links to the public endpoint;
+    // the API app reaches the private endpoint.
+    publicNetworkAccess: 'Enabled'
     networkAcls: {
       bypass: 'AzureServices'
-      defaultAction: empty(peSubnetId) ? 'Allow' : 'Deny'
+      defaultAction: 'Allow'
     }
   }
 }
 
-// Opt out: new accounts inherit the subscription Defender for Storage plan (about 0.63 CAD a day each). Set isEnabled true to turn it back on for this account.
 resource defenderForStorage 'Microsoft.Security/defenderForStorageSettings@2025-06-01' = {
   name: 'current'
   scope: documentStorage
   properties: {
-    isEnabled: false
+    isEnabled: true
     overrideSubscriptionLevelSettings: true
+    malwareScanning: {
+      onUpload: {
+        isEnabled: true
+        capGBPerMonth: capGBPerMonth
+        filters: {
+          // Zero-byte sync records only; a container name with no `/` excludes the whole container.
+          excludeBlobsWithPrefix: [ syncStateContainerName ]
+        }
+      }
+      // Cased as the service returns it, so what-if shows no difference.
+      blobScanResultsOptions: 'BlobIndexTags'
+    }
+    sensitiveDataDiscovery: {
+      isEnabled: false
+    }
   }
 }
 
@@ -99,8 +114,6 @@ resource blobService 'Microsoft.Storage/storageAccounts/blobServices@2023-05-01'
   parent: documentStorage
   name: 'default'
   properties: {
-    // A deleted blob is recoverable for `retentionDays`. The application never deletes one, so
-    // anything this catches is either an operator mistake or a future bug.
     deleteRetentionPolicy: {
       enabled: true
       days: retentionDays
@@ -129,6 +142,44 @@ resource documentsContainer 'Microsoft.Storage/storageAccounts/blobServices/cont
   }
 }
 
+// One zero-byte blob per document key; store-sync keeps its records here so they never add a
+// version or change an etag on a document blob.
+resource syncStateContainer 'Microsoft.Storage/storageAccounts/blobServices/containers@2023-05-01' = {
+  parent: blobService
+  name: syncStateContainerName
+  properties: {
+    publicAccess: 'None'
+  }
+}
+
+resource lifecycle 'Microsoft.Storage/storageAccounts/managementPolicies@2023-05-01' = {
+  parent: documentStorage
+  name: 'default'
+  properties: {
+    policy: {
+      rules: [
+        {
+          name: 'previous-version-expiry'
+          enabled: true
+          type: 'Lifecycle'
+          definition: {
+            filters: {
+              blobTypes: ['blockBlob']
+            }
+            actions: {
+              version: {
+                delete: {
+                  daysAfterCreationGreaterThan: 60
+                }
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}
+
 // ── Data-plane RBAC ──────────────────────────────────────────────────────────
 // Scoped to the CONTAINER, not the account, so a future analytics or export identity can be
 // granted one container without reaching the others.
@@ -136,6 +187,18 @@ resource documentsContainer 'Microsoft.Storage/storageAccounts/blobServices/cont
 resource apiBlobContributor 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
   scope: documentsContainer
   name: guid(documentsContainer.id, apiPrincipalId, blobDataContributorRoleId)
+  properties: {
+    roleDefinitionId: subscriptionResourceId(
+      'Microsoft.Authorization/roleDefinitions', blobDataContributorRoleId
+    )
+    principalId: apiPrincipalId
+    principalType: 'ServicePrincipal'
+  }
+}
+
+resource apiSyncStateContributor 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
+  scope: syncStateContainer
+  name: guid(syncStateContainer.id, apiPrincipalId, blobDataContributorRoleId)
   properties: {
     roleDefinitionId: subscriptionResourceId(
       'Microsoft.Authorization/roleDefinitions', blobDataContributorRoleId
@@ -172,24 +235,8 @@ resource humanBlobReader 'Microsoft.Authorization/roleAssignments@2022-04-01' = 
   }
 }
 
-// ── Private networking ───────────────────────────────────────────────────────
-// groupIds is 'blob'.
-//
-// **NO private DNS zone, VNet link or DNS zone group is created here — deliberately.**
-//
-// Verified against the deployed environment 2026-07-30: the existing `demi-mongo-pe` carries a
-// DNS zone group named **`deployedByPolicy`** whose zone lives in a *different subscription*
-// (`bcgov-managed-lz-live-dns`). BC Gov's managed landing zone attaches private DNS through an
-// Azure Policy deploy-if-not-exists, using centrally-managed zones.
-//
-// Creating our own would have broken the deployment three ways:
-//   1. the VNet is in `c4b0a8-dev-networking`, a resource group this workload identity cannot even
-//      list — so `virtualNetworkLinks` would fail on authorization;
-//   2. it would produce a second zone for the same name, competing with the platform's;
-//   3. policy adds its own zone group to every new private endpoint regardless.
-//
-// Create the endpoint and let policy wire the DNS, exactly as the Mongo endpoint already does.
-// The `vnetId` parameter and zone-name variable are gone with the resources that used them.
+// No private DNS zone here: landing-zone policy adds a zone group from its own subscription to
+// every new private endpoint, and this identity cannot link the networking VNet.
 
 resource privateEndpoint 'Microsoft.Network/privateEndpoints@2023-09-01' = if (!empty(peSubnetId)) {
   name: privateEndpointName
@@ -215,4 +262,5 @@ resource privateEndpoint 'Microsoft.Network/privateEndpoints@2023-09-01' = if (!
 // module boundary is what the Cosmos module was corrected for.
 output storageAccountName string = documentStorage.name
 output containerName string = documentsContainer.name
+output syncStateContainerName string = syncStateContainer.name
 output blobEndpoint string = documentStorage.properties.primaryEndpoints.blob
