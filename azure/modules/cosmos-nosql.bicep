@@ -1240,7 +1240,7 @@ resource appLoginsContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/
   }
 }
 
-// A pending row's id is `pending:<sub>`, so the partition holds at most one per user and app.
+// A pending row's id is `pending:<app>:<sub>`, so the partition holds at most one per user and app.
 resource accessRequestsContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers@2024-11-15' = if (deployCentreData) {
   parent: database
   name: 'accessRequests'

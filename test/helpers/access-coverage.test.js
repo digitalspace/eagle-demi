@@ -92,6 +92,10 @@ const UNGATED = {
     'Staff inventory of application URLs and their certificates, not application data: rows carry ' +
     'no read[]. Every handler in controllers/centre-inventory.js first requires the caller\'s ' +
     'epic-centre ssl-view or ssl-edit role, and the routes sit behind centreSession.',
+  'access-requests.js':
+    'Requests to join a Keycloak app group, not application data: rows carry no read[]. The ' +
+    'requester routes read and write only rows under the caller\'s own sub. Reads of other users\' ' +
+    'rows serve the centre admin routes, which check app admin from Keycloak groups in the handler.',
   'works.js':
     'Never a response source. Rows are read only to build or derive a project field after the ' +
     'caller holds that project\'s row: a canRead-gated read on the response path, or a ' +
