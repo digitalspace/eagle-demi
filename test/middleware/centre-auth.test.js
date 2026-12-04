@@ -6,7 +6,6 @@ const test = require('node:test');
 const assert = require('node:assert');
 const crypto = require('node:crypto');
 const jwt = require('jsonwebtoken');
-const { SUITE_KEY } = require('../helpers/suite-key');
 const { mockRes } = require('../helpers/mock-res');
 const config = require('../../src/config');
 const { logger } = require('../../src/utils/logger');
@@ -116,9 +115,14 @@ test('centre guards', async (t) => {
     assert.strictEqual(out.passed, true);
   });
 
-  await t.test('the break-glass key is not an IDIR login, even when its name is listed', async () => {
-    config.centreLocalUsers = ['internal-service'];
-    const out = await run(centreSession, { 'X-Api-Key': SUITE_KEY });
+  await t.test('a listed local sub without an issuer is refused as not-idir', async () => {
+    // Keycloak off takes claims unverified, the one way a sub without iss reaches the guard.
+    config.keycloakEnabled = false;
+    config.centreLocalUsers = [LOCAL.sub];
+    const noIss = jwt.sign({ ...LOCAL, realm_access: { roles: [] } }, privateKey, { algorithm: 'RS256', keyid: 'k1' });
+    const out = await run(centreSession, bearer(noIss));
     assert.strictEqual(out.status, 403);
+    assert.deepStrictEqual(warnings,
+      [`[demi-api] centre centreSession refused Automated sub=${LOCAL.sub} reason=not-idir azp=epic-submit`]);
   });
 });
