@@ -75,20 +75,12 @@ test('pdf title lease API', async (t) => {
     assert.equal((await lease()).body.reason, 'current');
   });
 
-  await t.test('every route refuses on a store without ETag and version semantics', async (t) => {
-    const w = world(t);
-    useConfig(t, { storageBackend: 'azure' });
-    for (const handler of [controller.listPending, controller.sweep, controller.lease, controller.commit, controller.report]) {
-      const res = await call(handler, { body: {} });
-      assert.equal(res.status, 503);
-      assert.equal(res.body.reason, 'backend-unsupported');
-    }
-    assert.equal(w.calls.copies.length, 0);
-  });
-
   await t.test('Azure blobs: a copy gets a new opaque ETag and keeps Content-MD5', async (t) => {
-    await t.test('titles, then retitles past the backup gate, the PUT carrying the block blob header', async (t) => {
+    useConfig(t, { storageBackend: 'azure' });
+
+    await t.test('lists, titles, then retitles past the backup gate, the PUT carrying the block blob header', async (t) => {
       const w = world(t, { azure: true, gate: archiveGate(ORIGINAL) });
+      assert.deepEqual((await pending()).map(i => i.id), [ID]);
       const first = await titleOnce(w, TITLED);
       assert.equal(first.committed.body.headers['x-ms-blob-type'], 'BlockBlob');
       assert.equal(first.putStatus, 200);
@@ -101,6 +93,7 @@ test('pdf title lease API', async (t) => {
       w.closePutWindow();
       assert.equal((await report({ leaseId: second.leaseId })).body.outcome, 'titled');
       assert.deepEqual(w.calls.gate.map(g => g.contentMd5), [md5Hex(ORIGINAL), md5Hex(ORIGINAL)]);
+      assert.equal((await call(controller.sweep)).status, 200);
     });
 
     await t.test('a shape refused inside the PUT window is copied back, then is the source: skipped', async (t) => {

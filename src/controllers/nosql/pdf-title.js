@@ -6,7 +6,6 @@
  */
 
 const crypto = require('crypto');
-const config = require('../../config');
 const documents = require('../../repositories/documents');
 const cosmos = require('../../db/cosmos-nosql');
 const storage = require('../../storage');
@@ -236,12 +235,6 @@ function refuse(res, status, reason, extra = {}) {
   return res.status(status).json({ error: reason, reason, ...extra });
 }
 
-/** Version and ETag semantics this flow relies on exist on the NRS (S3) store only. */
-function unsupportedBackend(res) {
-  if (config.storageBackend === 'minio') return null;
-  return refuse(res, 503, 'backend-unsupported');
-}
-
 function principalOf(req) {
   const user = req.user || {};
   return typeof user.keyId === 'string' ? user.keyId : null;
@@ -452,7 +445,6 @@ async function workOf(rows) {
  * budget returns no items with a continuation: follow it until it is null.
  */
 async function listPending(req, res) {
-  if (unsupportedBackend(res)) return undefined;
   try {
     const started = Date.now();
     const limit = pageLimit(req.query && req.query.limit, PAGE_DEFAULT, PAGE_MAX);
@@ -483,7 +475,6 @@ async function listPending(req, res) {
  * every page reads the same query and rows that keep failing never hold the others back.
  */
 async function sweep(req, res) {
-  if (unsupportedBackend(res)) return undefined;
   try {
     const limit = pageLimit(req.query && req.query.limit, SWEEP_DEFAULT, SWEEP_MAX);
     const given = req.query && req.query.before;
@@ -553,7 +544,6 @@ async function refuseRecorded(res, row, reason) {
  * GET link. 409 with a reason when the row may not be leased, 412 when another worker won the race.
  */
 async function lease(req, res) {
-  if (unsupportedBackend(res)) return undefined;
   try {
     const requested = (req.query && req.query.mode) || (req.body && req.body.mode) || undefined;
     if (requested !== undefined && requested !== 'restore') return refuse(res, 400, 'mode must be restore');
@@ -737,7 +727,6 @@ function invalidCommit(body, lease, original) {
  * once, mark the write in flight, and sign a PUT for exactly the leased key.
  */
 async function commit(req, res) {
-  if (unsupportedBackend(res)) return undefined;
   const body = req.body || {};
   try {
     const stored = await readOne(req);
@@ -837,7 +826,6 @@ async function commit(req, res) {
  * 409 `put-window-open` while the PUT link may still land.
  */
 async function report(req, res) {
-  if (unsupportedBackend(res)) return undefined;
   const body = req.body || {};
   try {
     const row = await readOne(req);

@@ -4427,8 +4427,6 @@ paths:
           description: Unauthorized.
         '403':
           description: Not the PDF title worker principal.
-        '503':
-          description: The object store has no ETag and version semantics (`backend-unsupported`).
 
   /api/documents/pdf-title/sweep:
     post:
@@ -4575,8 +4573,8 @@ paths:
         '503':
           description: >-
             The backup copy failed and the lease was released (`backup-failed`; once failures in
-            a row reach the limit the answer is 409), the lease could not be completed
-            (`lease-failed`), or an unsupported store (`backend-unsupported`).
+            a row reach the limit the answer is 409), or the lease could not be completed
+            (`lease-failed`).
 
   /api/documents/{id}/pdf-title/commit:
     post:
@@ -4670,7 +4668,7 @@ paths:
         way, and only once the PUT link is dead: until `putExpiresAt` plus 30 s every report answers
         409 `put-window-open`, nothing is released or recorded, and the backup is kept. A write
         that fails a check inside that window is copied back from the backup at once. A new
-        object is verified by size, ETag, Content-Type, whole sha256, original-prefix
+        object is verified by size, Content-MD5 or ETag, Content-Type, whole sha256, original-prefix
         sha256, and an increment that holds only what the titler writes (Info dictionary with only
         /Title changed, to the lease's title; an XMP metadata stream under a new number, strict
         XML whose dc:title is the lease's title and whose other text is inert, with the Catalog
