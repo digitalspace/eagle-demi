@@ -1,38 +1,86 @@
 'use strict';
 
-/** The eagle-centre launchpad reads, behind centreSession: any IDIR user, no realm role needed. */
+/**
+ * The eagle-centre launchpad reads, behind centreSession: any IDIR user, no realm role needed.
+ * Everything per user keys on the token `sub`; centreSession refuses a token without one.
+ */
 
 const config = require('../config');
 const { APPS } = require('../centre/catalog');
+const kc = require('../centre/keycloak-admin');
+const model = require('../centre/access-model');
 const appLogins = require('../repositories/app-logins');
+const launchpadPrefs = require('../repositories/launchpad-prefs');
 const { canAdmin } = require('../helpers/access-sql');
 const { serverError } = require('../helpers/response');
 
+// keycloak-admin logs its own failures and gives each a numeric status; anything else is a fault here.
+const keycloakFailed = (res, err, context) => (typeof err.status === 'number'
+  ? res.status(502).json({ error: 'Access levels could not be read from Keycloak.' })
+  : serverError(res, err, context));
+
+/** Every active app when the read client is off (phase 2's list), else the user's tiles (C2). */
+async function tiles(sub) {
+  if (!kc.isConfigured('read')) return APPS.filter(app => app.active).map(app => ({ app, access: 'unknown', level: null }));
+  const levels = model.appLevels(await kc.userGroups(sub));
+  return model.tileApps(levels).map(app => ({
+    app,
+    access: app.isPublic ? 'public' : 'granted',
+    level: (levels[app.name] && levels[app.name].displayName) || null
+  }));
+}
+
 exports.applications = async (req, res) => {
+  const sub = String(req.user.sub);
+  let list;
   try {
-    // centreSession refuses a token without sub, the key the rows are stored under.
-    const rows = await appLogins.listForUser(String(req.user.sub));
+    list = await tiles(sub);
+  } catch (err) {
+    return keycloakFailed(res, err, '[demi-api] centre applications failed');
+  }
+  try {
+    const [rows, prefs] = await Promise.all([appLogins.listForUser(sub), launchpadPrefs.get(sub)]);
     const lastLogin = new Map(rows.map(row => [row.appName, row.lastLoginTime]));
-    return res.json(APPS.filter(app => app.active).map(app => ({
-      name: app.name,
-      title: app.title,
-      description: app.description,
-      launchUrl: app.launchUrls[config.environmentName] || null,
-      lastAccessed: lastLogin.get(app.name) || null,
-      // No group lookup yet, so nobody's access level is known.
-      access: 'unknown'
-    })));
+    const env = config.environmentName;
+    return res.json(list.map(({ app, access, level }) => {
+      const place = prefs.order.indexOf(app.name);
+      return {
+        name: app.name,
+        title: app.title,
+        description: app.description,
+        launchUrl: app.launchUrls[env] || null,
+        isPublic: app.isPublic,
+        accessLevel: level,
+        access,
+        lastAccessed: lastLogin.get(app.name) || null,
+        sortOrder: place === -1 ? null : place,
+        bookmarks: prefs.bookmarks[app.name] || [],
+        userManagementUrl: app.userManagementUrls[env] || null
+      };
+    }));
   } catch (err) {
     return serverError(res, err, '[demi-api] centre applications failed');
   }
 };
 
-exports.me = (req, res) => {
+exports.me = async (req, res) => {
   const user = req.user;
   const roles = (user.realm_access && user.realm_access.roles) || [];
   const capabilities = [];
   if (canAdmin(roles)) capabilities.push('ops');
   if (roles.includes('sysadmin')) capabilities.push('eagle-admin');
+  let adminApps = [];
+  if (kc.isConfigured('read')) {
+    try {
+      const sub = String(user.sub);
+      const [groups, clientRoles] = await Promise.all([kc.userGroups(sub), kc.userClientRoles(sub)]);
+      capabilities.push(...model.capabilities(groups, clientRoles));
+      // canAdminApp counts the DST admin as admin of every app, which adminApps() alone does not.
+      adminApps = APPS.filter(app => model.canAdminApp(groups, app.name)).map(app => app.name);
+    } catch (err) {
+      return keycloakFailed(res, err, '[demi-api] centre me failed');
+    }
+  }
   const username = String(user.preferred_username || '').toLowerCase();
-  return res.json({ username, name: user.name || null, email: user.email || null, capabilities });
+  return res.json({ username, name: user.name || null, email: user.email || null, capabilities, adminApps });
 };
