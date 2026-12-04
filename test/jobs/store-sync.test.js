@@ -66,6 +66,22 @@ test('a key only in Azure with no record is copied to NRS and recorded as origin
   await settles(w, [ROW]);
 });
 
+test('a key both stores held with no record is recorded as origin nrs and, once gone from Azure, stays in NRS', async (t) => {
+  logs(t);
+  const w = world();
+  w.docs.put(KEY, ORIGINAL);
+  w.nrs.set(KEY, ORIGINAL);
+  assert.strictEqual((await pass(w, { rows: [ROW] })).present, 1);
+  assert.deepStrictEqual(record(w, KEY), { azuremd5: md5(ORIGINAL), nrsetag: md5(ORIGINAL), origin: 'nrs' });
+  w.docs.blobs.delete(KEY);
+  const summary = await pass(w, { rows: [ROW] });
+
+  assert.deepStrictEqual([summary.nrsRemoved, summary.toAzure], [0, 1]);
+  assert.ok(body(w.nrs, KEY).equals(ORIGINAL));
+  assert.ok(body(w.docs, KEY).equals(ORIGINAL), 'copied back to Azure');
+  await settles(w, [ROW]);
+});
+
 test('NRS bytes changed while Azure is in step with the record reach Azure', async (t) => {
   logs(t);
   const w = world();
