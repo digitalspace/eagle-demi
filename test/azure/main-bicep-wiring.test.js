@@ -496,7 +496,10 @@ test('the eao-analytics ingest operations and CORS exist only for a named origin
     assert.match(APIM_MODULE, new RegExp(`^resource ${name} [^\\n]*: if \\(!empty\\(centreIngestOrigins\\)\\) \\{$`, 'm'),
       `${name} must deploy only when centreIngestOrigins is not empty`);
   }
-  assert.match(APIM_MODULE, /'__ORIGINS__', originElements\(centreIngestOrigins\)\)$/m);
+  assert.match(APIM_MODULE, /^var centreIngestMethods = \[\n\s+'OPTIONS'\n\s+'POST'\n\]$/m,
+    'the preflight needs its own OPTIONS operation, or it lands on /* with no CORS policy');
+  assert.match(APIM_MODULE, /<method>POST<\/method>\n\s+<method>OPTIONS<\/method>[^']*''', '__ORIGINS__', originElements\(centreIngestOrigins\)\)$/m,
+    'the ingest CORS policy must allow POST and OPTIONS');
   for (const params of [TEST_PARAMS, PROD_PARAMS]) {
     for (const origin of /^param centreIngestOrigins = \[([^\]]*)\]$/m.exec(params)?.[1].match(/'[^']*'/g) ?? []) {
       assert.match(origin, /^'https:\/\/[a-z0-9.-]+'$/, `ingest origin ${origin} must be one named https host`);
@@ -1558,9 +1561,8 @@ test('the search definition queue is declared where the worker will look for it'
     'prod stays explicitly off until test has rehearsed the route');
 });
 
-// One identity, two spellings: search-existing.bicep grants Cosmos Data Reader to the PRINCIPAL,
-// and a data source names the same identity by RESOURCE ID. They are set in different files, so
-// nothing but this stops prod granting one identity and PUTting another.
+// One identity, two spellings in two files: search-existing.bicep grants Cosmos Data Reader to the
+// PRINCIPAL, and a data source names the same identity by RESOURCE ID.
 test('the prod data source identity is the identity demi-search-prod runs indexers as', () => {
   const owner = /^param identityId = '([^']+)'$/m.exec(AI_SEARCH_PROD_PARAMS);
   const used = /^param existingSearchIndexerIdentityId = '([^']+)'$/m.exec(PROD_PARAMS);
@@ -1654,10 +1656,8 @@ test('the application modules read the lookup vars, not foundation module output
     'the assignment must name the identity through the lookup var like every other app-side use');
 });
 
-// A lookup at the wrong name reads another resource; at the wrong apiVersion it can read another
-// PROPERTY SHAPE for the same one, and both land in app settings without failing a deploy. The
-// owning module is the source of truth for both, so this compares the two files rather than
-// restating what the lookup should be.
+// A lookup at the wrong name reads another resource; at the wrong apiVersion another PROPERTY SHAPE.
+// Both land in app settings without failing a deploy, so this compares against the owning module.
 const LOOKUPS = [
   ['identityExisting', 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31', 'identity.bicep'],
   ['vaultExisting', 'Microsoft.KeyVault/vaults@2023-07-01', 'key-vault.bicep'],
