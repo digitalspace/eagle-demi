@@ -79,8 +79,13 @@ async function getUploadUrl(key, { expirySeconds = MAX_UPLOAD_EXPIRY_SECONDS, co
   }
   const url = await backend.getUploadUrl(key, { expirySeconds, contentMd5 });
   // Never log the URL itself: its signature is a write credential until it expires.
-  logger.info('[storage] upload URL issued', { key, expirySeconds, md5Bound: Boolean(contentMd5) && backendName !== 'azure' });
+  logger.info('[storage] upload URL issued', { key, expirySeconds, md5Bound: Boolean(contentMd5) && !writerSetsContentMd5() });
   return url;
+}
+
+/** Azure keeps any Content-MD5 a writer with the PUT link sends, so there it proves no bytes. */
+function writerSetsContentMd5() {
+  return backendName === 'azure';
 }
 
 /** Headers a PUT to an upload URL must send on this backend, as a new object to merge into. */
@@ -233,5 +238,5 @@ function removeObject(key, { versionId } = {}) {
 
 module.exports = {
   getDownloadUrl, getUploadUrl, uploadHeaders, copyObject, statObject, putFile, getObjectStream, putObjectStream,
-  removeObject, backupKeyFor, readRange, MAX_RANGE_BYTES
+  removeObject, backupKeyFor, readRange, writerSetsContentMd5, MAX_RANGE_BYTES
 };

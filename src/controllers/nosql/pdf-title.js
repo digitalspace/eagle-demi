@@ -6,7 +6,6 @@
  */
 
 const crypto = require('crypto');
-const config = require('../../config');
 const documents = require('../../repositories/documents');
 const cosmos = require('../../db/cosmos-nosql');
 const storage = require('../../storage');
@@ -56,16 +55,15 @@ const LIST_FIELDS = [
   'mimeType', 'fileExt', 'fileSize', 'eaglePushedAt', 'pdfTitle'
 ];
 
-function nowIso() {
-  return new Date().toISOString();
-}
+const nowIso = () => new Date().toISOString();
+const bareEtag = (etag) => String(etag || '').replace(/"/g, '').trim().toLowerCase();
+const md5Hex = (b64) => Buffer.from(b64, 'base64').toString('hex');
+const sourceOf = (lease) => ({ size: lease.sourceSize, etag: lease.sourceEtag, contentMd5: lease.sourceMd5 || null });
 
-function bareEtag(etag) {
-  return String(etag || '').replace(/"/g, '').trim().toLowerCase();
-}
-
-function md5Hex(b64) {
-  return Buffer.from(b64, 'base64').toString('hex');
+/** Same bytes by size and Content-MD5. An Azure copy gets a new etag; NRS multipart has no MD5, so etags decide. */
+function sameContent(a, b) {
+  if (!a || !b || a.size !== b.size) return false;
+  return a.contentMd5 && b.contentMd5 ? a.contentMd5 === b.contentMd5 : bareEtag(a.etag) === bareEtag(b.etag);
 }
 
 function recordOf(row) {
@@ -79,7 +77,7 @@ function originalFor(row) {
       !record.originalSha256) {
     return null;
   }
-  return { length: record.originalLength, sha256: record.originalSha256, etag: record.originalEtag || null };
+  return { length: record.originalLength, sha256: record.originalSha256, etag: record.originalEtag || null, md5: record.originalMd5 || null };
 }
 
 /** What the store must hold now for a file with a recorded original: the titled file, or the original. */
@@ -167,6 +165,13 @@ async function hashObject(key, { prefixLength, tailMax = 0 } = {}) {
   };
 }
 
+/** Where a writer can set Content-MD5, a `sameContent` match holds only if the two keys hash alike. */
+async function bytesAgree(key, otherKey) {
+  if (!storage.writerSetsContentMd5()) return true;
+  const [a, b] = await Promise.all([hashObject(key), hashObject(otherKey)]);
+  return a.length === b.length && a.sha256 === b.sha256;
+}
+
 /**
  * The first `length` bytes of one backup version, read in ranges, for `readOriginal`. No read
  * reaches past `length` or leaves the version, whatever the reader asks for.
@@ -237,10 +242,8 @@ function refuse(res, status, reason, extra = {}) {
   return res.status(status).json({ error: reason, reason, ...extra });
 }
 
-/** Version and ETag semantics this flow relies on exist on the NRS (S3) store only. */
-function unsupportedBackend(res) {
-  if (config.storageBackend === 'minio') return null;
-  return refuse(res, 503, 'backend-unsupported');
+function auditDocument(req, row, action, detail) {
+  auditEvent(req, { action, targetType: 'document', targetId: row.id, projectId: row.projectId, detail });
 }
 
 function principalOf(req) {
@@ -296,7 +299,7 @@ async function park(row, reason, restored, overwritten, fields) {
 async function inspect(row) {
   const { lease, inFlight } = recordOf(row);
   const stat = await storage.statObject(row.s3Key);
-  if (stat && stat.size === inFlight.newLength && bareEtag(stat.etag) === md5Hex(inFlight.newMd5)) {
+  if (stat && stat.size === inFlight.newLength && (stat.contentMd5 || bareEtag(stat.etag)) === md5Hex(inFlight.newMd5)) {
     if ((stat.contentType || null) !== (lease.contentType || null)) return { kind: 'bad', reason: 'content-type-changed' };
     const original = originalFor(row);
     const check = await hashObject(row.s3Key, { prefixLength: original.length, tailMax: MAX_GROWTH });
@@ -310,9 +313,9 @@ async function inspect(row) {
     return { kind: 'good' };
   }
   if (stat) {
-    const same = (other) => Boolean(other) && stat.size === other.size && bareEtag(stat.etag) === bareEtag(other.etag);
-    // The backup's own ETag counts too: a copy back may not reproduce a multipart source ETag.
-    if (same({ size: lease.sourceSize, etag: lease.sourceEtag }) || same(await storage.statObject(inFlight.backupKey))) {
+    // The backup counts too: a copy back may not reproduce a multipart source ETag. An unmoved etag means no write.
+    const like = sameContent(stat, sourceOf(lease)) || sameContent(stat, await storage.statObject(inFlight.backupKey));
+    if (like && (bareEtag(stat.etag) === bareEtag(lease.sourceEtag) || await bytesAgree(row.s3Key, inFlight.backupKey))) {
       return { kind: 'source' };
     }
   }
@@ -454,7 +457,6 @@ async function workOf(rows) {
  * budget returns no items with a continuation: follow it until it is null.
  */
 async function listPending(req, res) {
-  if (unsupportedBackend(res)) return undefined;
   try {
     const started = Date.now();
     const limit = pageLimit(req.query && req.query.limit, PAGE_DEFAULT, PAGE_MAX);
@@ -485,7 +487,6 @@ async function listPending(req, res) {
  * every page reads the same query and rows that keep failing never hold the others back.
  */
 async function sweep(req, res) {
-  if (unsupportedBackend(res)) return undefined;
   try {
     const limit = pageLimit(req.query && req.query.limit, SWEEP_DEFAULT, SWEEP_MAX);
     const given = req.query && req.query.before;
@@ -555,7 +556,6 @@ async function refuseRecorded(res, row, reason) {
  * GET link. 409 with a reason when the row may not be leased, 412 when another worker won the race.
  */
 async function lease(req, res) {
-  if (unsupportedBackend(res)) return undefined;
   try {
     const requested = (req.query && req.query.mode) || (req.body && req.body.mode) || undefined;
     if (requested !== undefined && requested !== 'restore') return refuse(res, 400, 'mode must be restore');
@@ -592,10 +592,9 @@ async function lease(req, res) {
     if ((await sharedKeys([row.s3Key])).has(row.s3Key)) return skip('shared-key');
 
     // The archive holds the original: the live object on first titling, the recorded one after.
-    const gate = original
-      ? (original.etag ? await backupCheck.assertBackedUp(row.s3Key, { size: original.length, etag: original.etag })
-        : { ok: false, reason: 'no-backup' })
-      : await backupCheck.assertBackedUp(row.s3Key, { size: stat.size, etag: stat.etag });
+    const archived = original ? { size: original.length, etag: original.etag, contentMd5: original.md5 }
+      : { size: stat.size, etag: stat.etag, contentMd5: stat.contentMd5 };
+    const gate = archived.etag ? await backupCheck.assertBackedUp(row.s3Key, archived) : { ok: false, reason: 'no-backup' };
     if (!gate.ok) return refuseRecorded(res, row, gate.reason);
 
     // The wanted title rides on the lease: the record's own title names what the file holds.
@@ -607,6 +606,7 @@ async function lease(req, res) {
       principal: principalOf(req),
       expiresAt: new Date(Date.now() + LEASE_MS).toISOString(),
       sourceEtag: stat.etag,
+      sourceMd5: stat.contentMd5,
       sourceSize: stat.size,
       contentType: stat.contentType || 'application/pdf'
     };
@@ -635,7 +635,7 @@ async function backupAndAnswer(req, res, row, leaseRecord, original, title) {
       if (err.code !== 'BACKUP_EXISTS') throw err;
       // A backup left by a run that died. Deleting it loses nothing only if it holds the live bytes.
       const orphan = await storage.statObject(backupKey);
-      if (orphan && (orphan.size !== leaseRecord.sourceSize || bareEtag(orphan.etag) !== bareEtag(leaseRecord.sourceEtag))) {
+      if (orphan && !(sameContent(orphan, sourceOf(leaseRecord)) && await bytesAgree(row.s3Key, backupKey))) {
         logger.error('[pdf-title] orphan backup differs from the live object; needs review', fields);
         await release(row, { status: 'needs-review', reason: 'orphan-backup-differs' });
         return refuse(res, 409, 'orphan-backup-differs');
@@ -677,13 +677,8 @@ async function backupAndAnswer(req, res, row, leaseRecord, original, title) {
     row = await save(row, { ...record, lease: withBackup });
     const backupUrl = await storage.getDownloadUrl(backupKey, { expirySeconds: BACKUP_GET_SECONDS });
     logger.info('[pdf-title] lease issued', { ...fields, mode: leaseRecord.mode, size: leaseRecord.sourceSize });
-    auditEvent(req, {
-      action: 'pdfTitle.lease',
-      targetType: 'document',
-      targetId: row.id,
-      projectId: row.projectId,
-      detail: { leaseId: leaseRecord.leaseId, mode: leaseRecord.mode, s3Key: leaseRecord.key, sourceSize: leaseRecord.sourceSize }
-    });
+    auditDocument(req, row, 'pdfTitle.lease',
+      { leaseId: leaseRecord.leaseId, mode: leaseRecord.mode, s3Key: leaseRecord.key, sourceSize: leaseRecord.sourceSize });
     return res.status(201).json({
       leaseId: leaseRecord.leaseId,
       mode: leaseRecord.mode,
@@ -739,7 +734,6 @@ function invalidCommit(body, lease, original) {
  * once, mark the write in flight, and sign a PUT for exactly the leased key.
  */
 async function commit(req, res) {
-  if (unsupportedBackend(res)) return undefined;
   const body = req.body || {};
   try {
     const stored = await readOne(req);
@@ -796,7 +790,8 @@ async function commit(req, res) {
 
     if (!original) {
       row = await save(row, {
-        ...record, originalLength: stat.size, originalSha256: hashed.sha256, originalEtag: bareEtag(stat.etag)
+        ...record, originalLength: stat.size, originalSha256: hashed.sha256, originalEtag: bareEtag(stat.etag),
+        originalMd5: stat.contentMd5
       });
       original = originalFor(row);
       logger.info('pdf-title.original', { id: row.id, s3Key: row.s3Key, length: original.length, sha256: original.sha256 });
@@ -812,23 +807,15 @@ async function commit(req, res) {
     };
     row = await save(row, { ...recordOf(row), inFlight });
     logger.info('[pdf-title] write signed', { ...fields, newLength: body.newLength });
-    auditEvent(req, {
-      action: 'pdfTitle.commit',
-      targetType: 'document',
-      targetId: row.id,
-      projectId: row.projectId,
-      detail: { leaseId: held.leaseId, mode: held.mode, s3Key: row.s3Key, newLength: body.newLength, newSha256: body.newSha256 }
-    });
+    auditDocument(req, row, 'pdfTitle.commit',
+      { leaseId: held.leaseId, mode: held.mode, s3Key: row.s3Key, newLength: body.newLength, newSha256: body.newSha256 });
     return res.json({
       uploadUrl,
       expiresIn: PUT_SECONDS,
       putExpiresAt,
-      // Content-MD5 is signed into the link. No If-Match: the NRS store answers 412 to it on
+      // The store refuses bytes that miss Content-MD5. No If-Match: the NRS store answers 412 to it on
       // objects stored years ago even when the ETag matches. The report checks the stored result.
-      headers: {
-        'Content-Type': held.contentType,
-        'Content-MD5': body.newMd5
-      }
+      headers: { ...storage.uploadHeaders(), 'Content-Type': held.contentType, 'Content-MD5': body.newMd5 }
     });
   } catch (err) {
     if (isPreconditionFailed(err)) return refuse(res, 412, 'lease-race');
@@ -841,7 +828,6 @@ async function commit(req, res) {
  * 409 `put-window-open` while the PUT link may still land.
  */
 async function report(req, res) {
-  if (unsupportedBackend(res)) return undefined;
   const body = req.body || {};
   try {
     const row = await readOne(req);
@@ -855,13 +841,8 @@ async function report(req, res) {
     const { row: stored, outcome } = await settle(row, why ? { reason: why } : null, failure);
     if (outcome === 'waiting') return refuse(res, 409, 'put-window-open', { putExpiresAt: recordOf(row).inFlight.putExpiresAt });
     const record = recordOf(stored) || {};
-    auditEvent(req, {
-      action: 'pdfTitle.report',
-      targetType: 'document',
-      targetId: row.id,
-      projectId: row.projectId,
-      detail: { leaseId: body.leaseId, outcome, status: record.status || null, reason: record.reason || null }
-    });
+    auditDocument(req, row, 'pdfTitle.report',
+      { leaseId: body.leaseId, outcome, status: record.status || null, reason: record.reason || null });
     return res.json({ outcome, status: record.status || null, reason: record.reason || null });
   } catch (err) {
     if (isPreconditionFailed(err)) return refuse(res, 412, 'lease-race');
