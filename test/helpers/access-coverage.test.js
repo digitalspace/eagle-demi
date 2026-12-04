@@ -88,6 +88,10 @@ const UNGATED = {
     'One userdata row per centre user, partitioned by the token sub the centre controllers pass, ' +
     'never a body or path value, so another user\'s row is unreachable. It holds tile order and ' +
     'bookmarks, no read[], so there is nothing for visibilityFor or canRead to compose.',
+  'access-requests.js':
+    'Requests to join a Keycloak app group, not application data: rows carry no read[]. The ' +
+    'requester routes read and write only rows under the caller\'s own sub. Reads of other users\' ' +
+    'rows serve the centre admin routes, which check app admin from Keycloak groups in the handler.',
   'works.js':
     'Never a response source. Rows are read only to build or derive a project field after the ' +
     'caller holds that project\'s row: a canRead-gated read on the response path, or a ' +
