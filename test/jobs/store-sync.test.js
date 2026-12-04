@@ -18,6 +18,7 @@ const TITLED_ROW = { ...ROW, pdfTitle: { status: 'titled', sourceKey: KEY } };
 const ORIGINAL = Buffer.from('%PDF-1.7 original bytes');
 const TITLED = Buffer.from('%PDF-1.7 titled bytes, longer');
 const OTHER = Buffer.from('%PDF-1.7 other bytes');
+const SAME_SIZE = Buffer.from('%PDF-1.7 ORIGINAL BYTES');
 
 const pass = (w, opts) => passWith(run, w, opts);
 const settles = (w, rows) => settlesWith(run, w, rows);
@@ -204,6 +205,18 @@ test('backend minio: an Azure blob with no record gets the rewritten NRS bytes, 
   assert.ok(body(w.docs, KEY).equals(OTHER));
   assert.deepStrictEqual(w.nrs.writes, []);
   await settles(w, [ROW]);
+});
+
+test('backend minio: an Azure blob with no record and the same size but other bytes gets the NRS bytes', async (t) => {
+  logs(t);
+  const w = world({ backend: 'minio' });
+  w.docs.put(KEY, ORIGINAL);
+  w.nrs.set(KEY, SAME_SIZE);
+  const summary = await pass(w, { rows: [ROW] });
+
+  assert.strictEqual(summary.toAzure, 1);
+  assert.ok(body(w.docs, KEY).equals(SAME_SIZE));
+  assert.strictEqual(record(w, KEY).azuremd5, md5(SAME_SIZE));
 });
 
 test('backend minio: same bytes on a multipart NRS object write only the record', async (t) => {
