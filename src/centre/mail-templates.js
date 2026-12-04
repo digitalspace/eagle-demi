@@ -3,9 +3,7 @@
 // Wording follows EPIC.centre's mails (access mails from EPIC.common epic-cron, the SSL digest from
 // centre-api). Callers pass every value, links included; each is escaped on the way in.
 
-const { withoutControls } = require('../helpers/html-entities');
-
-const HTML_ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+const { escapeHtml, withoutControls } = require('../helpers/html-entities');
 
 class Markup {
   constructor(text) { this.text = text; }
@@ -14,7 +12,7 @@ class Markup {
 function escaped(value) {
   if (value instanceof Markup) return value.text;
   if (Array.isArray(value)) return value.map(escaped).join('');
-  return String(value ?? '').replace(/[&<>"']/g, ch => HTML_ESCAPES[ch]);
+  return escapeHtml(value ?? '');
 }
 
 /** Template literal tag: values are escaped unless they are markup built by this tag. */

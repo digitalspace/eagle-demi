@@ -11,7 +11,8 @@ const TIMEOUT_MS = 10000;
 const OUTCOME = Object.freeze({ SENT: 'sent', OFF: 'off', FAILED: 'failed' });
 
 function outcome(result, templateId, status, ...meta) {
-  logger.info(`[demi-api] centre mail ${result} template=${templateId} status=${status}`, ...meta);
+  const level = result === OUTCOME.FAILED ? 'warn' : 'info';
+  logger[level](`[demi-api] centre mail ${result} template=${templateId} status=${status}`, ...meta);
   return result;
 }
 
@@ -45,7 +46,7 @@ async function sendMail(templateId, to, data, { fetch: get = globalThis.fetch } 
     });
     return outcome(res.status === 202 ? OUTCOME.SENT : OUTCOME.FAILED, templateId, res.status);
   } catch (err) {
-    return outcome(OUTCOME.FAILED, templateId, 0, { error: err.message });
+    return outcome(OUTCOME.FAILED, templateId, 0, { error: err.message, stack: err.stack });
   }
 }
 

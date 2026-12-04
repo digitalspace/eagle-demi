@@ -2,8 +2,15 @@
 
 /**
  * HTML entities to characters and markup to plain text, for the federal registry reader, the
- * eagle-notify sender and the Updates mirror.
+ * eagle-notify sender and the Updates mirror; and text to HTML for search marks and centre mail.
  */
+
+const HTML_ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+
+/** Text safe inside HTML element content and quoted attributes. */
+function escapeHtml(text) {
+  return String(text).replace(/[&<>"']/g, ch => HTML_ESCAPES[ch]);
+}
 
 /** The punctuation entities that show up in registry markup and in editor-written Update content. */
 const NAMED_ENTITIES = {
@@ -104,4 +111,4 @@ function plainTextOf(html) {
     .trim();
 }
 
-module.exports = { decodeEntities, plainTextOf, replaceTags, withoutControls, withoutControlsOrNull };
+module.exports = { decodeEntities, escapeHtml, plainTextOf, replaceTags, withoutControls, withoutControlsOrNull };
