@@ -28,18 +28,25 @@ test('POST /eao-analytics', async (t) => {
     return res;
   };
 
-  await t.test('the caller\'s sub is accepted and the row is keyed on the lower-cased username', async () => {
+  await t.test('the caller\'s preferred_username is accepted and the row is keyed on sub', async () => {
     const debug = [];
     t.mock.method(logger, 'debug', (line) => { debug.push(line); });
 
-    const res = await post({ user_auth_guid: 'f3a1', app_name: 'epic_track' });
+    const res = await post({ user_auth_guid: 'ABC123@idir', app_name: 'epic_track' });
     assert.strictEqual(res.statusCode, 201);
     assert.strictEqual(written.length, 1);
     assert.strictEqual(written[0].container, 'appLogins');
     const { lastLoginTime, ...row } = written[0].item;
-    assert.deepStrictEqual(row, { id: 'epic_track', userId: 'abc123@idir', appName: 'epic_track' });
+    assert.deepStrictEqual(row, { id: 'epic_track', userId: 'f3a1', appName: 'epic_track' });
     assert.ok(!Number.isNaN(Date.parse(lastLoginTime)));
-    assert.deepStrictEqual(debug, ['[demi-api] centre login recorded abc123@idir app=epic_track']);
+    assert.deepStrictEqual(debug, ['[demi-api] centre login recorded f3a1 app=epic_track']);
+  });
+
+  await t.test('a token with sub and no preferred_username is recorded under its sub', async () => {
+    const res = mockRes();
+    await recordLogin({ user: { sub: 'f3a1', azp: 'epic-submit' }, body: { user_auth_guid: 'f3a1', app_name: 'epic_track' } }, res);
+    assert.strictEqual(res.statusCode, 201);
+    assert.deepStrictEqual(written.map(w => w.item.userId), ['f3a1']);
   });
 
   await t.test('another user in the body is refused and nothing is written', async () => {

@@ -13,8 +13,9 @@ const { logger } = require('../utils/logger');
 /** One warn line per refusal. Names and client id only, never token content. */
 function logRefusal(guard, claims, reason) {
   const user = (claims && claims.preferred_username) || 'unknown';
+  const sub = (claims && claims.sub) || 'unknown';
   const azp = (claims && (claims.azp || claims.client_id)) || 'unknown';
-  logger.warn(`[demi-api] centre ${guard} refused ${user} reason=${reason} azp=${azp}`);
+  logger.warn(`[demi-api] centre ${guard} refused ${user} sub=${sub} reason=${reason} azp=${azp}`);
 }
 
 function isIdir(user) {
@@ -22,9 +23,10 @@ function isIdir(user) {
   if (!user.iss) return false;
   const is = (claim) => String(claim || '').toLowerCase() === 'idir';
   const username = String(user.preferred_username || '').toLowerCase();
-  // loginSource first, as centre-api reads it.
+  // loginSource first, as centre-api reads it. Local users are listed by sub: eagle-admin-console
+  // puts the first name in preferred_username.
   return is(user.loginSource) || is(user.identity_provider) || Boolean(user.idir_user_guid) ||
-    username.endsWith('@idir') || config.centreLocalUsers.includes(username);
+    username.endsWith('@idir') || config.centreLocalUsers.includes(String(user.sub || '').toLowerCase());
 }
 
 function guard(name, opts) {
@@ -39,6 +41,11 @@ function guard(name, opts) {
         if (!isIdir(user)) {
           logRefusal(name, user, 'not-idir');
           return res.status(403).json({ error: 'Forbidden. An IDIR login is required.' });
+        }
+        // sub is the centre user key; without it a login cannot be told apart from another.
+        if (!user.sub) {
+          logRefusal(name, user, 'no-sub');
+          return res.status(403).json({ error: 'Forbidden. The token names no user id.' });
         }
         req.user = user;
         return next();

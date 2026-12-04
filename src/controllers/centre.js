@@ -8,13 +8,10 @@ const appLogins = require('../repositories/app-logins');
 const { canAdmin } = require('../helpers/access-sql');
 const { serverError } = require('../helpers/response');
 
-const userKey = (user) => String(user.preferred_username || '').toLowerCase();
-
 exports.applications = async (req, res) => {
-  const userId = userKey(req.user);
   try {
-    // A token with no username would read the shared '' partition, so it gets no history.
-    const rows = userId ? await appLogins.listForUser(userId) : [];
+    // centreSession refuses a token without sub, the key the rows are stored under.
+    const rows = await appLogins.listForUser(String(req.user.sub));
     const lastLogin = new Map(rows.map(row => [row.appName, row.lastLoginTime]));
     return res.json(APPS.filter(app => app.active).map(app => ({
       name: app.name,
@@ -36,5 +33,6 @@ exports.me = (req, res) => {
   const capabilities = [];
   if (canAdmin(roles)) capabilities.push('ops');
   if (roles.includes('sysadmin')) capabilities.push('eagle-admin');
-  return res.json({ username: userKey(user), name: user.name || null, email: user.email || null, capabilities });
+  const username = String(user.preferred_username || '').toLowerCase();
+  return res.json({ username, name: user.name || null, email: user.email || null, capabilities });
 };

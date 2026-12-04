@@ -22,7 +22,8 @@ function token(claims, aud = 'demi-api') {
 }
 
 const IDIR = { azp: 'epic-submit', preferred_username: 'abc123@idir', identity_provider: 'idir' };
-const LOCAL = { azp: 'epic-submit', preferred_username: 'eagle-agent-test-plain' };
+// Realm-local user: eagle-admin-console puts the first name in preferred_username, so only sub tells users apart.
+const LOCAL = { azp: 'epic-submit', preferred_username: 'Automated', sub: 'b60d1a25-6386-4a5c-bb3c-263a81ff95aa' };
 
 /** Resolves with `passed` true when the guard called next(), else with the answered status. */
 function run(guard, headers) {
@@ -65,7 +66,7 @@ test('centre guards', async (t) => {
     assert.strictEqual(out.passed, false);
     assert.strictEqual(out.status, 401);
     assert.deepStrictEqual(warnings,
-      ['[demi-api] centre centreIngest refused abc123@idir reason=azp-not-listed azp=eagle-admin-console']);
+      ['[demi-api] centre centreIngest refused abc123@idir sub=f3a1 reason=azp-not-listed azp=eagle-admin-console']);
   });
 
   await t.test('ingest refuses an audience that is not configured', async () => {
@@ -74,14 +75,23 @@ test('centre guards', async (t) => {
     assert.match(warnings.join('\n'), /reason=audience azp=epic-submit$/);
   });
 
-  await t.test('ingest refuses a non-IDIR token unless DEMI_CENTRE_LOCAL_USERS names it', async () => {
+  await t.test('ingest refuses a non-IDIR token unless DEMI_CENTRE_LOCAL_USERS lists its sub', async () => {
     const refused = await run(centreIngest, bearer(token(LOCAL)));
     assert.strictEqual(refused.status, 403);
     assert.deepStrictEqual(warnings,
-      ['[demi-api] centre centreIngest refused eagle-agent-test-plain reason=not-idir azp=epic-submit']);
+      [`[demi-api] centre centreIngest refused Automated sub=${LOCAL.sub} reason=not-idir azp=epic-submit`]);
 
-    config.centreLocalUsers = ['eagle-agent-test-plain'];
-    assert.strictEqual((await run(centreIngest, bearer(token(LOCAL)))).passed, true);
+    config.centreLocalUsers = ['automated'];
+    assert.strictEqual((await run(centreIngest, bearer(token(LOCAL)))).status, 403, 'a listed preferred_username is not enough');
+
+    config.centreLocalUsers = [LOCAL.sub];
+    assert.strictEqual((await run(centreIngest, bearer(token({ ...LOCAL, sub: LOCAL.sub.toUpperCase() })))).passed, true);
+  });
+
+  await t.test('an IDIR token without sub is refused', async () => {
+    const out = await run(centreSession, bearer(token({ ...IDIR, azp: 'eagle-admin-console', sub: undefined })));
+    assert.strictEqual(out.status, 403);
+    assert.match(warnings.join('\n'), /refused abc123@idir sub=unknown reason=no-sub/);
   });
 
   await t.test('loginSource IDIR alone counts as IDIR, in any case', async () => {

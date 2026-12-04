@@ -727,7 +727,7 @@ paths:
         Same body and status contract as centre-api's POST /api/eao-analytics. Keeps one row per
         user and app, overwritten on each call. Needs a Keycloak token from a client in
         DEMI_CENTRE_CLIENTS, with audience demi-api or one in DEMI_CENTRE_AUDIENCES, and an IDIR
-        login. The row is keyed on the lower-cased preferred_username.
+        login. The row is keyed on the token's sub.
       security:
         - BearerAuth: []
       requestBody:
@@ -756,7 +756,7 @@ paths:
         '401':
           description: No valid token, a client not in DEMI_CENTRE_CLIENTS, or an audience not accepted.
         '403':
-          description: Not an IDIR login, or user_auth_guid names another user.
+          description: Not an IDIR login, no sub in the token, or user_auth_guid names another user.
         '503':
           description: DEMI_CENTRE_CLIENTS is empty.
     get:
@@ -817,7 +817,7 @@ paths:
         '401':
           description: Unauthorized.
         '403':
-          description: Not an IDIR login.
+          description: Not an IDIR login, or no sub in the token.
 
   /api/centre/me:
     get:
@@ -852,7 +852,7 @@ paths:
         '401':
           description: Unauthorized.
         '403':
-          description: Not an IDIR login.
+          description: Not an IDIR login, or no sub in the token.
 
   # projects/counts: native list contract
   /api/counts:
@@ -10537,7 +10537,7 @@ components:
       properties:
         userId:
           type: string
-          description: Lower-cased preferred_username.
+          description: The caller's Keycloak sub.
         appName:
           type: string
         lastLoginTime:

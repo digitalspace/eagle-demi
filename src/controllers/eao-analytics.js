@@ -25,13 +25,13 @@ exports.recordLogin = async (req, res) => {
     logRefusal('centreIngest', user, 'user-mismatch');
     return sendError(res, 'user_auth_guid is required.', 400);
   }
-  // Either value, as centre-api accepts; the row is keyed on the username whichever was sent.
-  if (!user.preferred_username || (claimed !== user.preferred_username && claimed !== user.sub)) {
+  // Either value, as centre-api accepts; the row is keyed on sub whichever was sent.
+  if (!user.sub || (claimed !== user.sub && claimed !== user.preferred_username)) {
     logRefusal('centreIngest', user, 'user-mismatch');
     return sendError(res, 'user_auth_guid is not the signed-in user.', 403);
   }
 
-  const userId = String(user.preferred_username).toLowerCase();
+  const userId = String(user.sub);
   try {
     const saved = await appLogins.upsert(userId, appName);
     logger.debug(`[demi-api] centre login recorded ${userId} app=${appName}`);

@@ -47,7 +47,7 @@ function secretFromEnv(name) {
   return '';
 }
 
-/** A comma list (registry principals, clients, usernames). Unset takes `fallback`; set but empty is nobody. */
+/** A comma list (registry principals, clients, user ids). Unset takes `fallback`; set but empty is nobody. */
 function principalsFromEnv(name, fallback = '') {
   const raw = process.env[name];
   return (raw === undefined ? fallback : raw).split(',').map(s => s.trim()).filter(Boolean);

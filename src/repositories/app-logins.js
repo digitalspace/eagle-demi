@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Last login per user and app: partition `/userId` (lower-cased preferred_username), id = app name,
+ * Last login per user and app: partition `/userId` (the caller's Keycloak sub), id = app name,
  * so a repeat login overwrites its row instead of adding one.
  */
 
