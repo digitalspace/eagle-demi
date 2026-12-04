@@ -672,6 +672,20 @@ test('sync-out of documents to Eagle', async (t) => {
     assert.deepStrictEqual(calls, []);
   });
 
+  await t.test('a create whose key is missing from NRS with the store sync unset names the key and copies nothing', async (tt) => {
+    useEnv(tt, NATIVE_ENV);
+    const w = wireNrs(tt, { configured: false });
+    w.docs.put(NATIVE_KEY, BYTES);
+    const store = wireStore(tt, nativeRow());
+    wireParent(tt);
+    const calls = wireEagle(tt, {});
+
+    await assert.rejects(consumer.send(store.row, { update: store.update }), /p\/abc\.pdf not in NRS: sync ended unconfigured/);
+
+    assert.deepStrictEqual(calls, []);
+    assert.deepStrictEqual(w.nrs.writes, []);
+  });
+
   await t.test('a create whose key NRS already holds POSTs with no copy', async (tt) => {
     useEnv(tt, NATIVE_ENV);
     const w = wireNrs(tt);

@@ -60,9 +60,10 @@ function wireEagle(t, routes) {
 const keys = calls => calls.map(c => c.key);
 
 /** In-memory NRS and Azure behind a document create's NRS stat and its sync copy. */
-function wireNrs(t) {
+function wireNrs(t, { configured = true } = {}) {
   const w = world();
   t.mock.method(minio, 'statObject', key => w.nrs.statObject(key));
+  t.mock.method(storeSync, 'configured', () => configured);
   t.mock.method(storeSync, 'contextFor', () => contextFor({ docs: w.docs, state: w.state, nrs: w.nrs, timeoutMs: 50 }));
   return w;
 }

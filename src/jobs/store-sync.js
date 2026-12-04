@@ -104,10 +104,15 @@ function nrsStore() {
   return { ...minio, listObjects: () => lister.listObjectsV2(config.minioBucket, '', true) };
 }
 
+/** Whether the settings the sync needs are set. Blob names are the recorded s3Key, so NRS keys carry no prefix. */
+function configured() {
+  return Boolean(config.azureStorageAccount && config.azureStorageContainer && config.storeSyncStateContainer &&
+    !config.minioKeyPrefix);
+}
+
 function defaultStores() {
   const { azureStorageAccount: account, azureStorageContainer: container, storeSyncStateContainer: stateName } = config;
-  // Blob names are the recorded s3Key, so NRS keys must carry no prefix.
-  if (!account || !container || !stateName || config.minioKeyPrefix) {
+  if (!configured()) {
     throw new Error(`${TAG} needs AZURE_STORAGE_ACCOUNT, AZURE_STORAGE_CONTAINER, STORE_SYNC_STATE_CONTAINER ` +
       'and an empty MINIO_KEY_PREFIX');
   }
@@ -194,4 +199,4 @@ async function run({ full = false } = {}, deps = {}) {
   return summary;
 }
 
-module.exports = { run, summaryLine, contextFor };
+module.exports = { run, summaryLine, contextFor, configured };

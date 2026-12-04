@@ -6,7 +6,8 @@ const test = require('node:test');
 const assert = require('node:assert');
 
 // Job first: once the logger loads, its exception handler turns a failed require into a pass.
-const { run } = require('../../src/jobs/store-sync');
+const { run, configured } = require('../../src/jobs/store-sync');
+const config = require('../../src/config');
 const { logger } = require('../../src/utils/logger');
 const { NOW, md5, world, pass: passWith, settles: settlesWith } = require('./store-sync-harness');
 
@@ -398,4 +399,21 @@ test('the recent pass reads only rows changed in the last 2 hours, the full pass
   assert.deepStrictEqual(specs.recent.parameters.find(p => p.name === '@since'),
     { name: '@since', value: Math.floor(NOW.getTime() / 1000) - 2 * 60 * 60 });
   assert.doesNotMatch(specs.full.query, /_ts/);
+});
+
+test('configured needs the account, both containers and no NRS key prefix', (t) => {
+  const SET = {
+    azureStorageAccount: 'acct', azureStorageContainer: 'documents', storeSyncStateContainer: 'sync-state',
+    minioKeyPrefix: ''
+  };
+  const before = Object.fromEntries(Object.keys(SET).map(k => [k, config[k]]));
+  t.after(() => Object.assign(config, before));
+
+  Object.assign(config, SET);
+  assert.strictEqual(configured(), true);
+  for (const [name, value] of [['azureStorageAccount', ''], ['azureStorageContainer', ''],
+    ['storeSyncStateContainer', ''], ['minioKeyPrefix', 'eagle/']]) {
+    Object.assign(config, SET, { [name]: value });
+    assert.strictEqual(configured(), false, name);
+  }
 });

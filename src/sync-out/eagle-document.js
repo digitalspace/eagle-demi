@@ -201,8 +201,11 @@ async function readyParentEagleId(row, logFields) {
  */
 async function ensureInNrs(key, logFields) {
   if (await sync.withTimeout(minio.statObject(key), sync.NRS_TIMEOUT_MS, 'NRS stat')) return;
-  // NRS was just read as missing, so the sync can only copy to NRS or write nothing.
-  const { outcome } = await sync.syncKey(storeSync.contextFor(), key, { nrs: null });
+  // NRS was just read as missing, so the sync can only copy to NRS or write nothing. Unconfigured, it
+  // cannot run, and the error names the missing object rather than the missing settings.
+  const { outcome } = storeSync.configured()
+    ? await sync.syncKey(storeSync.contextFor(), key, { nrs: null })
+    : { outcome: 'unconfigured' };
   if (outcome !== 'toNrs') {
     logger.error(`[sync-out eagle] ${key} is not in NRS and was not copied there: sync ended ${outcome}`, logFields);
     throw new Error(`${key} not in NRS: sync ended ${outcome}`);
