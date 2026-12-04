@@ -127,6 +127,8 @@ const WIRED = [
     'the apim module call — without it no param file can publish the /analytics API'],
   ['analyticsBrowserOrigins', /^\s+analyticsBrowserOrigins: analyticsBrowserOrigins$/m,
     'the apim module call — without it every browser call to the analytics bearer routes is refused'],
+  ['centreIngestOrigins', /^\s+centreIngestOrigins: centreIngestOrigins$/m,
+    'the apim module call — without it other EPIC apps cannot post their app-login event'],
   // The analytics header values are vault secrets APIM reads by identifier, asserted below.
   ['optionalSecretNames', /^\s+optionalSecretNames: optionalSecretNames$/m,
     'the key-vault module call — without it no environment can declare the optional secrets it ' +
@@ -486,6 +488,20 @@ test('only the anonymous ingest route allows any browser origin', () => {
 test('the analytics bearer routes allow the Authorization header only for a named origin list', () => {
   assert.match(APIM_MODULE, /var analyticsBearerCorsPolicy = replace\('''[^']*<allowed-origins>\n(\w+)\n[^']*<header>Authorization<\/header>[^']*''', '\1', analyticsOriginElements\)$/m);
   assert.match(APIM_MODULE, /^resource analyticsBearerOperationPolicies [^\n]*: if \(analyticsDeployed && !empty\(analyticsBrowserOrigins\)\) \{$/m);
+});
+
+// An empty <allowed-origins> is invalid for APIM; a `*` origin would let any site write app-login rows.
+test('the eao-analytics ingest operations and CORS exist only for a named origin list', () => {
+  for (const name of ['centreIngestOperations', 'centreIngestOperationPolicies']) {
+    assert.match(APIM_MODULE, new RegExp(`^resource ${name} [^\\n]*: if \\(!empty\\(centreIngestOrigins\\)\\) \\{$`, 'm'),
+      `${name} must deploy only when centreIngestOrigins is not empty`);
+  }
+  assert.match(APIM_MODULE, /'__ORIGINS__', originElements\(centreIngestOrigins\)\)$/m);
+  for (const params of [TEST_PARAMS, PROD_PARAMS]) {
+    for (const origin of /^param centreIngestOrigins = \[([^\]]*)\]$/m.exec(params)?.[1].match(/'[^']*'/g) ?? []) {
+      assert.match(origin, /^'https:\/\/[a-z0-9.-]+'$/, `ingest origin ${origin} must be one named https host`);
+    }
+  }
 });
 
 // eagle-public is same-origin through Front Door, so prod has no browser origin. Declared explicitly
@@ -1349,9 +1365,8 @@ test('the search failure alert matches every search failure and nothing else', (
     'AppTraces, not traces — the classic table does not exist in this workspace, and a rule ' +
     'against it returns no rows rather than an error');
 
-  // The query is a disjunction of parenthesised conjunctions — one alternative per log tag it
-  // covers. Each clause is tested the way its operator means it, so swapping startswith for
-  // contains cannot pass by accident.
+  // One parenthesised alternative per log tag. Each clause is tested the way its operator means it,
+  // so swapping startswith for contains cannot pass by accident.
   const groups = [...query.matchAll(/\(([^()]*)\)/g)].map(m => m[1]);
   const alternatives = (groups.length ? groups : [query]).map(
     g => [...g.matchAll(/(startswith|contains) "([^"]+)"/g)].map(m => ({ op: m[1], needle: m[2] })));
@@ -1363,26 +1378,21 @@ test('the search failure alert matches every search failure and nothing else', (
     ({ op, needle }) => (op === 'startswith' ? line.startsWith(needle) : line.includes(needle)));
   const matches = (line) => alternatives.some(clauses => carries(line, clauses));
 
-  // EVERY error line the request path can write, not just search.js's: the tag namespace is shared,
-  // and a rule that pages on somebody else's tag is a rule people learn to ignore. Lines are
-  // concatenated across several string literals, so the pieces are joined before a clause is read
-  // against them.
+  // EVERY error line the request path can write, not just search.js's: the tag namespace is shared.
+  // Lines span several string literals, so the pieces are joined before a clause is read.
   const logged = logLines('error');
   assert.ok(logged.some(({ line }) => line.startsWith('[search]')),
     'search.js logs no [search] error lines at all any more');
 
-  // Every alternative, not just one: a disjunct whose literals match nothing anybody logs would
-  // pass unseen behind the others — and a rule that matches nothing keeps evaluating and keeps
-  // finding nothing, which reads exactly like a healthy service.
+  // Every alternative: a disjunct matching nothing anybody logs passes unseen behind the others,
+  // and a rule that matches nothing reads exactly like a healthy service.
   for (const clauses of alternatives) {
     assert.ok(logged.some(({ line }) => carries(line, clauses)),
       `nothing under src/controllers or src/search logs a line carrying every literal of ${JSON.stringify(clauses)}`);
   }
 
-  // The tags that mean a REQUEST WAS SERVED BADLY. `[search-schema]` is deliberately not one:
-  // GET /health/search-schema is anonymous and unthrottled, it serves no page, and its probe
-  // failures are a caller's business rather than an outage. An unclosed `[search` prefix swallows
-  // it, which is what this enumerates the whole tree to catch.
+  // Tags that mean a REQUEST WAS SERVED BADLY. `[search-schema]` is not one (an anonymous probe that
+  // serves no page); an unclosed `[search` prefix would swallow it, which this whole-tree scan catches.
   const SERVING_TAGS = new Set(['[search]', '[search/summary]', '[ai-search]', '[demi-api search]']);
   for (const { file, line } of logged) {
     if (!matches(line)) continue;
@@ -1507,11 +1517,8 @@ test('the availability probe matches on a key the search response still carries'
     'the match has to mean "present", not "absent"');
 });
 
-// The search definition apply needs four settings and a queue, and `az bicep build` compiles an app
-// that is missing any of them. Each one fails quietly in its own way: no queue name and the route
-// answers 503; no DS_* and put-search-datasources.js writes the literal string "undefined" into a
-// data source, which the service accepts and the indexer then fails on. Text-structural, with the
-// same limits as the guards above.
+// `az bicep build` compiles an app missing any of these. No queue name: the route answers 503; no
+// DS_*: put-search-datasources.js writes the literal "undefined" into a data source.
 test('the API app is given the search definition queue and the data source env', () => {
   const setting = (name, value) =>
     new RegExp(`name: '${name}'\\n\\s+value: ${value}$`, 'm');
@@ -1564,15 +1571,8 @@ test('the prod data source identity is the identity demi-search-prod runs indexe
 });
 
 // ── The foundation / application split ────────────────────────────────────────────────────────
-//
-// `deployFoundation = false` deploys the application layer alone and reads the rest of the estate
-// by name. `az bicep build` compiles every wrong version of that: a foundation module left ungated
-// is re-PUT on every application deploy, an app module still reading a module output takes a value
-// that only exists in the other mode, and a lookup pointed at the wrong name or apiVersion reads a
-// different resource — or a different property shape — and writes the difference into a
-// whole-collection appSettings PUT.
-//
-// Text-structural, with the same honest limits as the guards above.
+// `deployFoundation = false` deploys the app layer alone and reads the rest by name. `az bicep build`
+// compiles every wrong version of that: an ungated foundation module, a wrong lookup name or apiVersion.
 
 const FOUNDATION_MODULES = [
   ['identity', './modules/identity.bicep'],

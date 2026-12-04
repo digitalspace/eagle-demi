@@ -36,6 +36,9 @@ param analyticsAuditHeaderSecretUri string = ''
 @description('Browser origins, scheme included, allowed on the analytics read routes. Named rather than `*` because those requests carry a Keycloak bearer; ingest stays open to any origin. Empty deploys no CORS policy on those routes, so no browser reaches them at all — fail closed.')
 param analyticsBrowserOrigins array = []
 
+@description('Browser origins, scheme included, of the other EPIC apps that POST their app-login event to /api/eao-analytics. Named, never `*`. Empty deploys neither the two ingest operations nor their CORS policy.')
+param centreIngestOrigins array = []
+
 var backendUrl = 'https://${apiHostName}/api'
 var machineApiName = 'demi-machine'
 
@@ -149,6 +152,56 @@ resource apiOperations 'Microsoft.ApiManagement/service/apis/operations@2024-05-
     displayName: '${method} *'
     method: method
     urlTemplate: '/*'
+  }
+}]
+
+func originElements(origins array) string => join(map(origins, origin => '        <origin>${origin}</origin>'), '\n')
+
+// The preflight lands on an OPTIONS operation, so both methods get an explicit operation that
+// outranks the /* wildcards; the CORS policy then reaches this one path and no other route.
+var centreIngestMethods = [
+  'OPTIONS'
+  'POST'
+]
+
+resource centreIngestOperations 'Microsoft.ApiManagement/service/apis/operations@2024-05-01' = [for method in centreIngestMethods: if (!empty(centreIngestOrigins)) {
+  parent: api
+  name: 'eao-analytics-${toLower(method)}'
+  properties: {
+    displayName: '${method} /eao-analytics'
+    method: method
+    urlTemplate: '/eao-analytics'
+  }
+}]
+
+var centreIngestCorsPolicy = replace('''<policies>
+  <inbound>
+    <base />
+    <cors allow-credentials="false">
+      <allowed-origins>
+__ORIGINS__
+      </allowed-origins>
+      <allowed-methods>
+        <method>POST</method>
+        <method>OPTIONS</method>
+      </allowed-methods>
+      <allowed-headers>
+        <header>Authorization</header>
+        <header>Content-Type</header>
+      </allowed-headers>
+    </cors>
+  </inbound>
+  <backend><base /></backend>
+  <outbound><base /></outbound>
+  <on-error><base /></on-error>
+</policies>''', '__ORIGINS__', originElements(centreIngestOrigins))
+
+resource centreIngestOperationPolicies 'Microsoft.ApiManagement/service/apis/operations/policies@2024-05-01' = [for (method, index) in centreIngestMethods: if (!empty(centreIngestOrigins)) {
+  parent: centreIngestOperations[index]
+  name: 'policy'
+  properties: {
+    format: 'rawxml'
+    value: centreIngestCorsPolicy
   }
 }]
 
@@ -372,7 +425,7 @@ resource analyticsBearerOperationResources 'Microsoft.ApiManagement/service/apis
 }]
 
 // Bicep multi-line strings take no interpolation, hence the placeholder replaced below.
-var analyticsOriginElements = join(map(analyticsBrowserOrigins, origin => '        <origin>${origin}</origin>'), '\n')
+var analyticsOriginElements = originElements(analyticsBrowserOrigins)
 
 // CORS only: the shared header comes from API scope through <base />.
 var analyticsBearerCorsPolicy = replace('''<policies>
