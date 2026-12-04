@@ -4,6 +4,7 @@
 targetScope = 'resourceGroup'
 
 import { intakeContainers } from './modules/document-intake.bicep'
+import { documentStorageNames } from './modules/document-storage.bicep'
 
 @description('Target Azure region')
 param location string = 'canadacentral'
@@ -235,7 +236,21 @@ param apiFlexSubnetId string = ''
 @description('Deploy the Phase 3b document storage account. Off: dev still reads MinIO.')
 param deployDocumentStorage bool = false
 
-@description('Deploy the document intake staging account, the only account Defender for Storage scans.')
+@description('Defender malware scanning cap on the documents account, GB per month')
+@minValue(1)
+param documentCapGBPerMonth int = 10000
+
+@description('Object storage the API reads documents from: minio is the NRS object store, azure the documents account.')
+@allowed([ 'minio', 'azure' ])
+param storageBackend string = 'minio'
+
+@description('NCRONTAB schedule of the store sync between NRS and the documents account, e.g. `0 */5 * * * *`. Empty runs it never. Read only when deployDocumentStorage is true.')
+param storeSyncSchedule string = ''
+
+@description('NCRONTAB schedule of the daily full store sync, e.g. `0 30 2 * * *`. Empty runs it never. Read only when storeSyncSchedule is set.')
+param storeSyncFullSchedule string = ''
+
+@description('Deploy the document intake staging account, where uploads wait for a Defender for Storage scan.')
 param deployDocumentIntake bool = false
 
 @description('Defender malware scanning cap on the intake account, GB per month')
@@ -674,6 +689,9 @@ var intakeIdentityId = !deployDocumentIntake ? '' : (deployFoundation ? document
 var intakeIdentityClientId = !deployDocumentIntake ? '' : (deployFoundation ? documentIntake!.outputs.intakeIdentityClientId : intakeIdentityExisting!.properties.clientId)
 var backupSweepIdentityId = empty(backupSweepSchedule) ? '' : backupSweepIdentityExisting!.id
 var backupSweepIdentityClientId = empty(backupSweepSchedule) ? '' : backupSweepIdentityExisting!.properties.clientId
+var documentNames = documentStorageNames(environmentName, resourceGroup().id)
+// The sync needs the documents account, so a schedule without it runs nothing.
+var effectiveStoreSyncSchedule = deployDocumentStorage ? storeSyncSchedule : ''
 
 // 1. User-assigned identity, the principal for every data plane. It outlives the app, so a redeploy
 // keeps its role assignments, and the app names it with AZURE_CLIENT_ID.
@@ -761,6 +779,7 @@ module documentStorage './modules/document-storage.bicep' = if (deployFoundation
     peSubnetId: privateEndpointSubnetId
     apiPrincipalId: identityPrincipalId
     readerPrincipalId: readerPrincipalId
+    capGBPerMonth: documentCapGBPerMonth
   }
 }
 
@@ -802,6 +821,7 @@ module observability './modules/observability.bicep' = if (deployFoundation) {
     syncProjectsSchedule: syncProjectsSchedule
     syncTeamsSchedule: syncTeamsSchedule
     backupSweepSchedule: backupSweepSchedule
+    storeSyncSchedule: effectiveStoreSyncSchedule
   }
 }
 
@@ -946,6 +966,12 @@ module apiFunctionFlex './modules/api-function-flex.bicep' = if (!empty(apiFlexS
     backupSweepIdentityClientId: backupSweepIdentityClientId
     backupSweepSchedule: backupSweepSchedule
     backupSweepFullSchedule: empty(backupSweepSchedule) ? '' : backupSweepFullSchedule
+    storageBackend: storageBackend
+    documentStorageAccount: deployDocumentStorage ? documentNames.account : ''
+    documentStorageContainer: deployDocumentStorage ? documentNames.documents : ''
+    storeSyncStateContainer: deployDocumentStorage ? documentNames.syncState : ''
+    storeSyncSchedule: effectiveStoreSyncSchedule
+    storeSyncFullSchedule: empty(effectiveStoreSyncSchedule) ? '' : storeSyncFullSchedule
     ssoAudience: ssoAudience
     trustedProxyIps: trustedProxyIps
     edgeSecretUri: edgeSecretUri

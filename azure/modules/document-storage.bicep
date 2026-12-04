@@ -28,7 +28,7 @@ param readerPrincipalId string = ''
 
 @description('Malware scanning cap in GB per month. Scanning stops for the rest of the month when it is reached.')
 @minValue(1)
-param capGBPerMonth int = 10000
+param capGBPerMonth int
 
 @description('Days to retain soft-deleted blobs and containers')
 @minValue(1)
@@ -38,10 +38,19 @@ param retentionDays int = 30
 @description('Resource id of the subnet for the private endpoint. Empty disables it.')
 param peSubnetId string = ''
 
+// Exported so main.bicep can name them in the API app settings on runs that skip this module.
 // Storage account names are 3-24 chars, lowercase alphanumeric only.
-var storageAccountName = take('demidocs${environmentName}${uniqueString(resourceGroup().id)}', 24)
-var containerName = 'documents-${environmentName}'
-var syncStateContainerName = 'sync-state-${environmentName}'
+@export()
+func documentStorageNames(env string, resourceGroupId string) object => {
+  account: take('demidocs${env}${uniqueString(resourceGroupId)}', 24)
+  documents: 'documents-${env}'
+  syncState: 'sync-state-${env}'
+}
+
+var names = documentStorageNames(environmentName, resourceGroup().id)
+var storageAccountName = names.account
+var containerName = names.documents
+var syncStateContainerName = names.syncState
 var privateEndpointName = 'demi-docs-pe-${environmentName}'
 
 // Built-in role definition ids. Data-plane roles for blob storage are NOT usable through the

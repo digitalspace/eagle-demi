@@ -79,7 +79,8 @@ test('the API identity holds Delegator on the account, so download links can be 
 });
 
 test('sync-state-<env> exists and the API identity can write it', () => {
-  assert.strictEqual(moduleString('syncStateContainerName'), 'sync-state-${environmentName}');
+  assert.match(MODULE, /^ {2}syncState: 'sync-state-\$\{env\}'$/m);
+  assert.match(MODULE, /^var syncStateContainerName = names\.syncState$/m);
   const container = resourceBlock(MODULE, 'syncStateContainer');
   assert.match(container, /parent: blobService\n {2}name: syncStateContainerName\n/);
   assert.match(container, /publicAccess: 'None'/);

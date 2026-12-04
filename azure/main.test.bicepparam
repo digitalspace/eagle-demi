@@ -29,6 +29,15 @@ param intakeDevOrigins = [
   'http://localhost:4200'
 ]
 
+// ── Document storage ──────────────────────────────────────────────────────────────────────────
+// The documents account takes over from the NRS object store. The backend stays minio until the
+// store sync shows two clean full passes; the flip to azure is its own change.
+param deployDocumentStorage = true
+param documentCapGBPerMonth = 10000
+param storageBackend = 'minio'
+param storeSyncSchedule = '0 */5 * * * *'
+param storeSyncFullSchedule = '0 30 2 * * *'
+
 // ── Extraction job ────────────────────────────────────────────────────────────────────────────
 // snet-demi-extract-test (10.46.52.192/27) needs an NSG, delegation to Microsoft.App/environments
 // and the openshift-public-endpoint route table. The job deploys once the image digest is set and

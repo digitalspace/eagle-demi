@@ -20,6 +20,15 @@ param intakePrivateEndpointSubnetId = ''
 param intakeUploadOrigins = []
 param intakeDevOrigins = []
 
+// ── Document storage ──────────────────────────────────────────────────────────────────────────
+// The documents account takes over from the NRS object store. The backend stays minio until the
+// store sync shows two clean full passes; the flip to azure is its own change.
+param deployDocumentStorage = true
+param documentCapGBPerMonth = 10000
+param storageBackend = 'minio'
+param storeSyncSchedule = '0 */5 * * * *'
+param storeSyncFullSchedule = '0 30 2 * * *'
+
 // ── Extraction job ────────────────────────────────────────────────────────────────────────────
 // Off until the test rollout passes: no queue, no job, no extraction budget.
 param extractionQueue = ''
@@ -100,9 +109,6 @@ param searchIndexProjectNotifications = 'project-notifications'
 param deployFoundry = false
 param summaryEnabled = false
 param deployFoundryPrivateEndpoint = false
-
-// Phase 3b, never deployed anywhere. Prod reads MinIO like every other environment.
-param deployDocumentStorage = false
 
 // DEMI has no frontend in prod — eagle-public is the consumer — so there is no `$web` origin to
 // create and nothing would ever publish into it.
