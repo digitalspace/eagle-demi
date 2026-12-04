@@ -38,4 +38,4 @@ function createKeycloakManage({ admin = keycloakAdmin } = {}) {
   return { addUserToGroup, removeUserFromGroup, setUserEnabled };
 }
 
-module.exports = { createKeycloakManage, ...createKeycloakManage() };
+module.exports = { KEYCLOAK_ID, createKeycloakManage, ...createKeycloakManage() };

@@ -94,6 +94,6 @@ test('a missing user reads as null', async (t) => {
 });
 
 test('group members are read by group id', async (t) => {
-  const { kc } = fakeKeycloak(t, { '/groups/g-admin/members': () => json([{ id: 'u1', email: 'a@gov.bc.ca' }]) });
+  const { kc } = fakeKeycloak(t, { '/groups/g-admin/members?max=2000': () => json([{ id: 'u1', email: 'a@gov.bc.ca' }]) });
   assert.deepStrictEqual((await kc.groupMembers('g-admin')).map(u => u.email), ['a@gov.bc.ca']);
 });

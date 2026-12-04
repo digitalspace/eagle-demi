@@ -121,7 +121,8 @@ function createKeycloakAdmin({ fetch = (...args) => globalThis.fetch(...args), n
   /** One user by Keycloak id (the same value as their token `sub`), or null. */
   const getUser = id => read('user', `/users/${enc(id)}`, { allow404: true });
 
-  const groupMembers = groupId => read('group-members', `/groups/${enc(groupId)}/members`);
+  // Keycloak pages members 100 at a time unless asked for more.
+  const groupMembers = groupId => read('group-members', `/groups/${enc(groupId)}/members?max=${USER_SEARCH_MAX}`);
 
   return { clientToken, adminCall, userGroups, appGroup, searchUsers, getUser, groupMembers };
 }
