@@ -323,7 +323,7 @@ test('upload URLs and backup copies', async (t) => {
   const prev = {
     minioAccess: config.minioAccess, minioSecret: config.minioSecret, minioHost: config.minioHost,
     minioPort: config.minioPort, minioSsl: config.minioSsl, minioBucket: config.minioBucket,
-    minioKeyPrefix: config.minioKeyPrefix
+    minioKeyPrefix: config.minioKeyPrefix, storageBackend: config.storageBackend
   };
   const fresh = ['../../src/storage', '../../src/storage/minio'].map((p) => require.resolve(p));
   const KEY = 'etl/site-c/5f1e2d3c4b5a69788796a5b4.pdf';
@@ -419,6 +419,21 @@ test('upload URLs and backup copies', async (t) => {
     assert.ok(logged.some((line) => line.includes('upload URL refused')), 'refusal not logged');
     assert.ok(!logged.some((line) => line.includes(sig) || line.includes('X-Amz-')),
       'a signed URL in a log line is a write credential anyone with log access can use');
+  });
+
+  await t.test('the issue log says an MD5 is bound on minio but not on Azure', async (st) => {
+    // An Azure SAS signs no headers, so whoever holds it may PUT any body.
+    const issued = () => JSON.parse(logged.find((line) => line.includes('upload URL issued')))[1];
+    await storage.getUploadUrl(KEY, { contentMd5: MD5 });
+    assert.strictEqual(issued().md5Bound, true);
+
+    logged.length = 0;
+    st.mock.method(require('../../src/storage/azureBlob'), 'getUploadUrl',
+      async () => 'https://demidocsdev.blob.core.windows.net/documents-dev/x?sp=w');
+    config.storageBackend = 'azure';
+    for (const k of fresh) delete require.cache[k];
+    await require('../../src/storage').getUploadUrl(KEY, { contentMd5: MD5 });
+    assert.strictEqual(issued().md5Bound, false);
   });
 
   await t.test('the backend itself refuses a write link with no expiry', async () => {
