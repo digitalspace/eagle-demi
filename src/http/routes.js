@@ -371,7 +371,11 @@ if (config.centreEnabled) {
     // Every user's login times, so sysadmin only.
     { method: 'get', path: '/eao-analytics', guards: [authMiddleware, requireRole('sysadmin')], load: () => eaoAnalyticsController().listLogins },
     { method: 'get', path: '/centre/applications', guards: [centreSession], load: () => centreController().applications },
-    { method: 'get', path: '/centre/me', guards: [centreSession], load: () => centreController().me }
+    { method: 'get', path: '/centre/me', guards: [centreSession], load: () => centreController().me },
+    { method: 'put', path: '/centre/launchpad/order', guards: [centreSession], load: () => require('../controllers/centre-launchpad').saveOrder },
+    { method: 'put', path: '/centre/launchpad/bookmarks/:app', guards: [centreSession], load: () => require('../controllers/centre-launchpad').saveBookmarks },
+    { method: 'get', path: '/centre/request-catalog', guards: [centreSession], load: () => require('../controllers/centre-requests').requestCatalog },
+    { method: 'post', path: '/centre/applications/:app/access-requests', guards: [centreSession], load: () => require('../controllers/centre-requests').createAccessRequest }
   );
 }
 

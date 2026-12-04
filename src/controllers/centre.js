@@ -18,6 +18,7 @@ const { serverError } = require('../helpers/response');
 const keycloakFailed = (res, err, context) => (typeof err.status === 'number'
   ? res.status(502).json({ error: 'Access levels could not be read from Keycloak.' })
   : serverError(res, err, context));
+exports.keycloakFailed = keycloakFailed;
 
 /** Every active app when the read client is off (phase 2's list), else the user's tiles (C2). */
 async function tiles(sub) {

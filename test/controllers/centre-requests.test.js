@@ -86,6 +86,15 @@ test('the catalog leaves out unrequestable apps and marks each app accessed, pen
   assert.deepStrictEqual(Object.keys(res.body[0]), ['name', 'title', 'description', 'status']);
 });
 
+test('a Keycloak failure on the catalog answers 502', async (t) => {
+  setup(t);
+  t.mock.method(keycloakAdmin, 'userGroups', async () => { throw Object.assign(new Error('centre keycloak user-groups failed status=503'), { status: 503 }); });
+  const res = mockRes();
+  await requestCatalog({ user: CALLER }, res);
+  assert.strictEqual(res.statusCode, 502);
+  assert.ok(res.body.error);
+});
+
 test('epic_compliance, document_search and intranet take no request', async (t) => {
   const { store } = setup(t);
   const sent = recordMail(t);

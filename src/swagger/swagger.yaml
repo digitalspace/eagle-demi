@@ -897,6 +897,195 @@ paths:
         '502':
           description: Keycloak could not be read. Body `{error}`.
 
+  /api/centre/launchpad/order:
+    put:
+      summary: Save the caller's launchpad tile order
+      description: >-
+        Replaces the caller's saved order, keyed on the token's sub. Any IDIR login from an allowed
+        client.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [order]
+              additionalProperties: false
+              properties:
+                order:
+                  type: array
+                  uniqueItems: true
+                  description: Active app names from src/centre/catalog.js, each at most once.
+                  items:
+                    type: string
+      responses:
+        '200':
+          description: The saved order.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  order:
+                    type: array
+                    items:
+                      type: string
+        '400':
+          description: Another key in the body, an unknown app name, or a name listed twice. Body `{error}`.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Not an IDIR login, or no sub in the token.
+
+  /api/centre/launchpad/bookmarks/{app}:
+    put:
+      summary: Save the caller's bookmarks for one app
+      description: >-
+        Replaces the caller's bookmarks for the app, keyed on the token's sub. An empty list clears
+        them. Any IDIR login from an allowed client.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: app
+          in: path
+          required: true
+          description: An active app name from src/centre/catalog.js.
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [bookmarks]
+              additionalProperties: false
+              properties:
+                bookmarks:
+                  type: array
+                  maxItems: 3
+                  items:
+                    type: object
+                    required: [label, url]
+                    additionalProperties: false
+                    properties:
+                      label:
+                        type: string
+                        minLength: 1
+                        maxLength: 100
+                      url:
+                        type: string
+                        maxLength: 2048
+                        description: An absolute http or https address.
+      responses:
+        '200':
+          description: The saved bookmarks, labels trimmed.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  bookmarks:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        label:
+                          type: string
+                        url:
+                          type: string
+        '400':
+          description: More than 3 bookmarks, a blank or long label, or a url that is not http or https. Body `{error}`.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Not an IDIR login, or no sub in the token.
+        '404':
+          description: Not an active app name.
+
+  /api/centre/request-catalog:
+    get:
+      summary: Apps the caller can ask to join, with the state of each
+      description: >-
+        Every app that takes access requests, with the caller's status: accessed when they hold a
+        group with a level in it, pending when a request is open, else not_requested. Needs the
+        Keycloak read client.
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: The catalog.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    name:
+                      type: string
+                    title:
+                      type: string
+                    description:
+                      type: string
+                    status:
+                      type: string
+                      enum: [accessed, pending, not_requested]
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Not an IDIR login, or no sub in the token.
+        '500':
+          description: The request store could not be read. Body `{error}`.
+        '502':
+          description: Keycloak could not be read. Body `{error}`.
+        '503':
+          description: The Keycloak read client is not set.
+
+  /api/centre/applications/{app}/access-requests:
+    post:
+      summary: Ask for access to one app
+      description: >-
+        Opens a pending request for the caller, keyed on the token's sub, and mails the requester,
+        the DST address and the app's admins when mail is on. A second call while one is pending
+        returns that request and sends no mail. The body is ignored.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: app
+          in: path
+          required: true
+          description: An app name from the request catalog.
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The request already pending.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CentreAccessRequest'
+        '201':
+          description: The new pending request.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CentreAccessRequest'
+        '400':
+          description: The app does not take access requests. Body `{error}`.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Not an IDIR login, or no sub in the token.
+        '500':
+          description: >-
+            The request store failed. Body `{error}`. A Keycloak failure never fails the request: the
+            name and address fall back to the token, and the admins' copy of the mail is skipped.
+        '503':
+          description: The Keycloak read client is not set.
+
   # projects/counts: native list contract
   /api/counts:
     get:
@@ -10584,6 +10773,20 @@ components:
         appName:
           type: string
         lastLoginTime:
+          type: string
+          format: date-time
+    CentreAccessRequest:
+      type: object
+      properties:
+        id:
+          type: string
+          description: pending:<app>:<sub> while pending.
+        appName:
+          type: string
+        status:
+          type: string
+          enum: [PENDING, APPROVED, REJECTED]
+        createdAt:
           type: string
           format: date-time
     Me:

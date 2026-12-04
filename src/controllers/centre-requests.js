@@ -14,6 +14,7 @@ const accessRequests = require('../repositories/access-requests');
 const { pacificDay } = require('../domain/project-staff-fields');
 const audit = require('../utils/audit');
 const { sendError, serverError } = require('../helpers/response');
+const { keycloakFailed } = require('./centre');
 const { logger } = require('../utils/logger');
 
 const REQUESTABLE = APPS.filter(app => app.active && app.requestable);
@@ -38,7 +39,7 @@ exports.requestCatalog = async (req, res) => {
       status: levels[app.name] ? 'accessed' : (pendingApps.has(app.name) ? 'pending' : 'not_requested')
     })));
   } catch (err) {
-    return serverError(res, err, '[demi-api] centre request catalog failed');
+    return keycloakFailed(res, err, '[demi-api] centre request catalog failed');
   }
 };
 
