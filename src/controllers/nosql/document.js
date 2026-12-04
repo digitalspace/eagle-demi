@@ -56,8 +56,8 @@ const {
 // until it expires, so keep the window short.
 const DOWNLOAD_URL_TTL_SECONDS = 5 * 60;
 
-// How long HEAD waits on the store's stat. The SDKs wait far longer than a link checker will, and
-// past this HEAD answers from the record, as for any other outage.
+// How long one store stat attempt waits, for HEAD and the stream stat. The SDKs wait far longer than
+// a link checker will; past this HEAD answers from the record, as for any other outage.
 const STAT_TIMEOUT_MS = 3000;
 
 // Edge and browser lifetime of a streamed public file: the window an unpublish takes to reach a
@@ -466,6 +466,7 @@ function isMediaType(value) {
 const STORE_UNREACHABLE = new Set(['ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'ENOTFOUND',
   'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH', 'EPIPE', 'ECONNABORTED', 'REQUEST_SEND_ERROR',
   'SlowDown']);
+const STAT_RETRY = new Set(['ETIMEDOUT', 'ECONNRESET']);
 // MinIO refuses the name before sending; Azure answers 400 with one of these.
 const BAD_OBJECT_NAME = new Set(['InvalidObjectName', 'InvalidResourceName', 'InvalidUri']);
 
@@ -549,10 +550,8 @@ async function headDownload(req, res) {
   return res.send('');
 }
 
-/**
- * `?inline=1` without `redirect=1`: the bytes from this origin, so the link never expires and the
- * edge can cache it. An anonymous edge-stamped caller gets a 404 or 503 where others get the 302.
- */
+// `?inline=1` without `redirect=1`: the bytes from this origin, so the link never expires and the
+// edge can cache it. An anonymous edge-stamped caller gets a 404 or 503 where others get the 302.
 async function inlineDownload(req, res) {
   try {
     const found = await findStoredFile(req, req.params.id);
@@ -586,15 +585,16 @@ function refuse(res, reason, edge) {
   return res.set('Retry-After', '5').status(503).type('txt').send('Busy, reload in a few seconds.\n');
 }
 
-/** The store's stat when the object has both validators; null when it is missing; else false. */
-async function streamableStat(key) {
+/** The store's stat if it has both validators, asked again once on a stall or reset; null when missing; else false. */
+async function streamableStat(key, retried = false) {
   let stat;
   try {
     stat = await statBounded(key);
   } catch (err) {
     if (isBadObjectName(err)) return null;
-    logger.warn(`[Document Controller] stream stat failed: ${err.message}`);
-    return false;
+    const again = !retried && STAT_RETRY.has(storeErrorCode(err));
+    logger.warn(`[Document Controller] ${again ? 'stream stat retry' : 'stream stat failed'}: ${err.message}`);
+    return again ? streamableStat(key, true) : false;
   }
   // Front Door revalidates by Last-Modified only, so no date means no stream.
   return stat && (stat.lastModified && stat.etag ? stat : false);
