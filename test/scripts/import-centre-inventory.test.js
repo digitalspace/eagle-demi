@@ -40,9 +40,10 @@ async function importRun(argv) {
 }
 
 const EXPECTED = [
-  'application_urls source=7 written=4 skipped=3',
+  'application_urls source=9 written=4 skipped=5',
   'application_urls skipped reason=bad-url count=1',
   'application_urls skipped reason=column-count count=1',
+  'application_urls skipped reason=no-app-or-environment count=2',
   'application_urls skipped reason=duplicate-active count=1',
   'ssl_certificates source=7 written=3 skipped=4',
   'ssl_certificates skipped reason=bad-origin count=1',
@@ -84,7 +85,7 @@ test('an app and environment slot claimed after the plan was made counts the URL
   const { out } = await importRun(['--dir', FIXTURES, '--apply']);
 
   assert.equal(store.get('url', 'url:1'), undefined);
-  assert.ok(out.includes('application_urls source=7 written=3 skipped=4'));
+  assert.ok(out.includes('application_urls source=9 written=3 skipped=6'));
   assert.ok(out.includes('application_urls skipped reason=duplicate-active count=2'));
 });
 
@@ -136,7 +137,7 @@ test('a second apply writes nothing and reports every written row as existing', 
 
   assert.deepEqual(store.creates, []);
   assert.deepEqual(store.rows, before);
-  assert.ok(out.includes('application_urls source=7 written=0 skipped=7'));
+  assert.ok(out.includes('application_urls source=9 written=0 skipped=9'));
   assert.ok(out.includes('application_urls skipped reason=exists count=4'));
   assert.ok(out.includes('ssl_certificates skipped reason=exists count=3'));
   assert.ok(out.includes('ssl_notifications skipped reason=exists count=3'));

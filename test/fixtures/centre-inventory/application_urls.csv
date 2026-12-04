@@ -6,3 +6,5 @@ id,app_name,environment,url,is_active,created_date,updated_date,created_by,updat
 5,submit,TEST,https://old-submit.example.gov.bc.ca/,f,2024-06-01 00:00:00,,,,4
 6,condition,TEST,not a url,t,2025-01-05 00:00:00,,,,
 7,short
+8,  ,TEST,https://blank-app.example.gov.bc.ca/,t,2025-01-06 00:00:00,,,,
+9,audit,,https://audit.example.gov.bc.ca/,t,2025-01-06 00:00:00,,,,

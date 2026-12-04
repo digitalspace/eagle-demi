@@ -41,12 +41,14 @@ const BOOLEAN = { t: true, true: true, f: false, false: false, '': false };
 const refuse = (message) => { throw new Error(message); };
 const skip = reason => Object.assign(new Error(reason), { skipReason: reason });
 const sha256 = text => crypto.createHash('sha256').update(text).digest('hex');
-const blank = value => (value === undefined || value === '' ? null : value);
+/** The trimmed cell, or null when empty or only spaces, as the create and update routes read text. */
+const blank = value => (value === undefined ? null : value.trim() || null);
 
 /** psql writes `timestamp without time zone` as `YYYY-MM-DD hh:mm:ss[.ffffff]`; the values are UTC. */
 function utc(value) {
-  if (!blank(value)) return null;
-  const match = NAIVE_UTC.exec(value);
+  const text = blank(value);
+  if (!text) return null;
+  const match = NAIVE_UTC.exec(text);
   const at = match && new Date(`${match[1]}T${match[2]}${(match[3] || '').slice(0, 4)}Z`);
   if (!at || Number.isNaN(at.getTime())) throw skip('bad-timestamp');
   return at.toISOString();
@@ -93,13 +95,15 @@ function urlFields(row) {
   const id = `url:${sourceId(row)}`;
   const url = String(row.url || '').trim();
   if (!URL.canParse(url) || !/^https?:$/.test(new URL(url).protocol)) throw skip('bad-url');
-  if (!blank(row.app_name) || !blank(row.environment)) throw skip('no-app-or-environment');
+  const appName = blank(row.app_name);
+  const environment = blank(row.environment);
+  if (!appName || !environment) throw skip('no-app-or-environment');
   const active = String(row.is_active ?? '').toLowerCase();
   if (!Object.hasOwn(BOOLEAN, active)) throw skip('bad-is-active');
   return {
     id,
-    appName: row.app_name.trim(),
-    environment: row.environment.trim().toUpperCase(),
+    appName,
+    environment: environment.toUpperCase(),
     url,
     // EPIC.centre lists only `is_active IS TRUE`, so a null reads as inactive.
     isActive: BOOLEAN[active],
