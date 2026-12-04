@@ -1,0 +1,10 @@
+id,certificate_id,notice,occurrence,recipient,message_id,sent_at
+1,1,expires_within_30,2026-03-01,ops@example.gov.bc.ca,msg-1,2026-01-30 13:00:01
+2,1,expires_within_30,2026-03-01,OPS@example.gov.bc.ca,msg-2,2026-01-30 13:00:02
+3,3,check_failing,2026-01-10T08:00:00,ops@example.gov.bc.ca,msg-3,2026-01-11 13:00:00
+4,99,expired,2026-03-01,ops@example.gov.bc.ca,msg-4,2026-03-02 13:00:00
+5,1,renewed,2026-03-01,ops@example.gov.bc.ca,msg-5,2026-03-02 13:00:00
+6,1,expired,2026-03-01T00:00:00,ops@example.gov.bc.ca,msg-6,2026-03-02 13:00:00
+7,6,expired,2026-03-01,ops@example.gov.bc.ca,msg-7,2026-03-02 13:00:00
+8,1,expired,2026-03-01,,msg-8,2026-03-02 13:00:00
+9,5,expires_within_7,2026-03-01,ops@example.gov.bc.ca,,2026-02-22 13:00:00
