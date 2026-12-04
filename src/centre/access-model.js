@@ -81,9 +81,9 @@ function grantableLevels(appGroup) {
     .sort((a, b) => (a.level || 0) - (b.level || 0));
 }
 
-/** A grant may only target a non-hidden subgroup of the app group (C7). */
+/** A grant may only target a level `grantableLevels` lists, so a hand-built request cannot reach any other group. */
 function isGrantableGroup(appGroup, groupName) {
-  return (appGroup.subGroups || []).some(group => group.name === groupName && !isHidden(group));
+  return grantableLevels(appGroup).some(level => level.groupName === groupName);
 }
 
 /**

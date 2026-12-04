@@ -5,9 +5,10 @@
  * and refuses with 403 unless they administer the app, before it reads or writes the target.
  */
 
+const config = require('../config');
 const { APPS } = require('../centre/catalog');
 const { centre } = require('../centre/settings');
-const { canAdminApp, adminApps, isDstAdmin, isGrantableGroup } = require('../centre/access-model');
+const { canAdminApp, adminApps, isDstAdmin, isGrantableGroup, grantableLevels } = require('../centre/access-model');
 const keycloakAdmin = require('../centre/keycloak-admin');
 const keycloakManage = require('../centre/keycloak-manage');
 const submit = require('../centre/submit');
@@ -18,9 +19,9 @@ const { sendError, serverError } = require('../helpers/response');
 const { logger } = require('../utils/logger');
 
 const { STATUS } = accessRequests;
+const { KEYCLOAK_ID } = keycloakAdmin;
 // Apps with a Keycloak group and an admin group; the public apps have neither.
 const MANAGED_APPS = new Map(APPS.filter(app => app.group && app.adminPath).map(app => [app.name, app]));
-const KEYCLOAK_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MAX_REQUEST_ID = 200;
 const GRANT_FIELDS = new Set(['appName', 'groupName', 'accessRequestId']);
 const LIST_FILTERS = new Set(['status', 'userId']);
@@ -28,16 +29,22 @@ const LIST_FILTERS = new Set(['status', 'userId']);
 const UNAVAILABLE = 'Access administration is not available.';
 const REFUSED = 'You cannot manage access to this application.';
 const DECIDED = 'This access request has already been handled.';
+const NO_REQUEST = 'Access request not found.';
 
-const isKeycloakId = value => typeof value === 'string' && KEYCLOAK_ID.test(value);
+// Keycloak mints lower-case ids; folding case keeps two spellings of one id from acting as two users.
+const userIdOf = value => (typeof value === 'string' && KEYCLOAK_ID.test(value) ? value.toLowerCase() : null);
 const isRequestId = value => typeof value === 'string' && value.length > 0 && value.length <= MAX_REQUEST_ID;
 const isPlainObject = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
-const attr = (group, key) => (group.attributes && Array.isArray(group.attributes[key]) ? group.attributes[key][0] : undefined);
 // Keycloak paths start with '/'; any group below the app group is one of its subgroups, the app group itself is not.
 const inApp = (app, group) => String(group.path || '').replace(/^\//, '').startsWith(`${app.group}/`);
 
-function refuse(res, route, sub, reason) {
+/** One warn line per refusal, `sub` only: the eagle-admin-console token puts a first name in the username. */
+function logRefusal(route, sub, reason) {
   logger.warn(`[demi-api] centre ${route} refused sub=${sub} reason=${reason}`);
+}
+
+function refuse(res, route, sub, reason) {
+  logRefusal(route, sub, reason);
   return sendError(res, REFUSED, 403);
 }
 
@@ -48,10 +55,12 @@ function refusalReason(groups, appName, { grant = false } = {}) {
 
 const isAnyAdmin = groups => isDstAdmin(groups) || adminApps(groups).length > 0;
 
-/** The target account, or null when it is missing or not IDIR: the centre manages IDIR staff only. */
+/** The target account, or null unless it is a user centreSession admits: IDIR, or a listed local user. */
 async function targetUser(userId) {
   const user = await keycloakAdmin.getUser(userId);
-  return user && /@idir$/i.test(String(user.username || '')) ? user : null;
+  if (!user) return null;
+  const idir = String(user.username || '').toLowerCase().endsWith('@idir');
+  return idir || config.centreLocalUsers.includes(String(user.id).toLowerCase()) ? user : null;
 }
 
 const personName = user => [user.firstName, user.lastName].filter(Boolean).join(' ') || user.username || '';
@@ -76,9 +85,31 @@ async function decideOnce(request, status, decidedBy) {
   }
 }
 
+/** Reads the user's groups now and removes every subgroup of the app but `keepId`; returns the removed names. */
+async function removeAppGroups(userId, app, keepId = null) {
+  const held = (await keycloakAdmin.userGroups(userId)).filter(group => inApp(app, group) && group.id !== keepId);
+  for (const group of held) {
+    await keycloakManage.removeUserFromGroup(userId, group.id);
+    keycloakAdmin.forgetGroupMembers(group.id);
+  }
+  return held.map(group => group.name);
+}
+
+/** Runs the Keycloak writes and records one audit row, `outcome: 'failure'` when they throw. */
+async function audited(req, event, writes) {
+  try {
+    const detail = await writes();
+    audit.auditEvent(req, { ...event, detail: { ...event.detail, ...detail } });
+  } catch (err) {
+    audit.auditEvent(req, { ...event, outcome: 'failure', detail: { ...event.detail, status: err.status || err.statusCode || 0 } });
+    throw err;
+  }
+}
+
 /** The grant input, or `{ error }` for a 400. */
 function grantInput(params, body) {
-  if (!isKeycloakId(params.userId)) return { error: 'The user id is not valid.' };
+  const userId = userIdOf(params.userId);
+  if (!userId) return { error: 'The user id is not valid.' };
   if (!isPlainObject(body) || Object.keys(body).some(key => !GRANT_FIELDS.has(key))) {
     return { error: 'The body takes appName, groupName and accessRequestId only.' };
   }
@@ -87,14 +118,14 @@ function grantInput(params, body) {
   if (!app) return { error: 'Unknown application.' };
   if (typeof groupName !== 'string' || !groupName) return { error: 'groupName is required.' };
   if (accessRequestId !== undefined && !isRequestId(accessRequestId)) return { error: 'The access request id is not valid.' };
-  return { userId: params.userId, app, groupName, accessRequestId };
+  return { userId, app, groupName, accessRequestId };
 }
 
 /** The pending request this grant approves, or `{ status, error }` when it names any other. */
 async function approvedRequest(accessRequestId, app, userId) {
   // A point read in the app's partition: a request of another app is not found here.
   const request = await accessRequests.findById(accessRequestId, app.name);
-  if (!request) return { status: 404, error: 'Access request not found.' };
+  if (!request) return { status: 404, error: NO_REQUEST };
   if (request.appName !== app.name || request.userId !== userId) {
     return { status: 400, error: 'The access request does not match this grant.' };
   }
@@ -105,12 +136,12 @@ async function approvedRequest(accessRequestId, app, userId) {
 /** Best effort: the Submit staff user and the granted mail. Neither throws. */
 function afterGrant(app, user, level, request) {
   return Promise.all([
-    app.name === 'epic_submit' ? submit.createStaffUser({ email: user.email || '', groupPath: `${app.group}/${level.name}` }) : null,
+    app.name === 'epic_submit' ? submit.createStaffUser({ email: user.email || '', groupPath: `${app.group}/${level.groupName}` }) : null,
     request && user.email
       ? mail.sendMail('centre-access-granted', user.email, {
         userName: personName(user),
         applicationName: app.title,
-        accessLevel: attr(level, 'display_name') || level.name,
+        accessLevel: level.name,
         launchpadUrl: centre.webUrl
       })
       : null
@@ -135,9 +166,10 @@ exports.grantAccess = async (req, res) => {
     }
 
     const appGroup = await keycloakAdmin.appGroup(app.group);
-    const level = (appGroup.subGroups || []).find(group => group.name === groupName);
-    if (!level) return sendError(res, 'Unknown access level.', 400);
+    if (!(appGroup.subGroups || []).some(group => group.name === groupName)) return sendError(res, 'Unknown access level.', 400);
+    // Covers hidden and unnamed subgroups alike: anything the access-levels list leaves out.
     if (!isGrantableGroup(appGroup, groupName)) return refuse(res, 'grant', sub, 'hidden-group');
+    const level = grantableLevels(appGroup).find(candidate => candidate.groupName === groupName);
 
     const user = await targetUser(userId);
     if (!user) return sendError(res, 'User not found.', 404);
@@ -148,19 +180,23 @@ exports.grantAccess = async (req, res) => {
       if (found.error) return sendError(res, found.error, found.status);
       request = found.request;
     }
-
-    const others = (await keycloakAdmin.userGroups(userId)).filter(group => inApp(app, group) && group.id !== level.id);
     // Decided before Keycloak changes, so a concurrent reject of the same request cannot also win.
     if (request && !(await decideOnce(request, STATUS.APPROVED, sub))) return sendError(res, DECIDED, 409);
-    // Removals first: a failure part way leaves the user with less access than before, never more.
-    for (const group of others) await keycloakManage.removeUserFromGroup(userId, group.id);
-    await keycloakManage.addUserToGroup(userId, level.id);
 
-    audit.auditEvent(req, {
+    const event = {
       action: 'centre.access.grant',
       targetType: 'user',
       targetId: userId,
-      detail: { appName: app.name, groupName, removed: others.map(group => group.name), ...(request ? { accessRequestId: request.id } : {}) }
+      detail: { appName: app.name, groupName, ...(request ? { accessRequestId: request.id } : {}) }
+    };
+    await audited(req, event, async () => {
+      // Removals first: a failure part way leaves the user with less access than before, never more.
+      const removed = await removeAppGroups(userId, app, level.id);
+      await keycloakManage.addUserToGroup(userId, level.id);
+      keycloakAdmin.forgetGroupMembers(level.id);
+      // A second pass drops a group a concurrent grant added between the first read and the add.
+      removed.push(...await removeAppGroups(userId, app, level.id));
+      return { removed };
     });
 
     await afterGrant(app, user, level, request);
@@ -174,9 +210,9 @@ exports.grantAccess = async (req, res) => {
 exports.revokeAccess = async (req, res) => {
   if (!keycloakAdmin.isConfigured('read') || !keycloakAdmin.isConfigured('manage')) return sendError(res, UNAVAILABLE, 503);
   const sub = String(req.user.sub);
-  const { userId, appName } = req.params;
-  if (!isKeycloakId(userId)) return sendError(res, 'The user id is not valid.', 400);
-  const app = MANAGED_APPS.get(appName);
+  const userId = userIdOf(req.params.userId);
+  if (!userId) return sendError(res, 'The user id is not valid.', 400);
+  const app = MANAGED_APPS.get(req.params.appName);
   if (!app) return sendError(res, 'Unknown application.', 400);
 
   try {
@@ -186,14 +222,12 @@ exports.revokeAccess = async (req, res) => {
     const user = await targetUser(userId);
     if (!user) return sendError(res, 'User not found.', 404);
 
-    const held = (await keycloakAdmin.userGroups(userId)).filter(group => inApp(app, group));
-    for (const group of held) await keycloakManage.removeUserFromGroup(userId, group.id);
-
-    audit.auditEvent(req, {
-      action: 'centre.access.revoke',
-      targetType: 'user',
-      targetId: userId,
-      detail: { appName: app.name, removed: held.map(group => group.name) }
+    const event = { action: 'centre.access.revoke', targetType: 'user', targetId: userId, detail: { appName: app.name } };
+    await audited(req, event, async () => {
+      const removed = await removeAppGroups(userId, app);
+      // A second pass drops a group a concurrent grant added after the first read.
+      removed.push(...await removeAppGroups(userId, app));
+      return { removed };
     });
 
     if (app.name === 'epic_track') await submit.removeStaffWork(user.username);
@@ -209,9 +243,10 @@ exports.listAccessRequests = async (req, res) => {
   const sub = String(req.user.sub);
   const query = req.query || {};
   if (Object.keys(query).some(key => !LIST_FILTERS.has(key))) return sendError(res, 'Filters are status and userId only.', 400);
-  const { status, userId } = query;
+  const { status } = query;
   if (status !== undefined && !Object.values(STATUS).includes(status)) return sendError(res, 'Unknown status.', 400);
-  if (userId !== undefined && !isKeycloakId(userId)) return sendError(res, 'The user id is not valid.', 400);
+  const userId = query.userId === undefined ? undefined : userIdOf(query.userId);
+  if (userId === null) return sendError(res, 'The user id is not valid.', 400);
 
   try {
     const groups = await keycloakAdmin.userGroups(sub);
@@ -240,8 +275,12 @@ exports.rejectAccessRequest = async (req, res) => {
     if (!isAnyAdmin(groups)) return refuse(res, 'reject', sub, 'not-admin');
 
     const request = await accessRequests.findById(id);
-    if (!request) return sendError(res, 'Access request not found.', 404);
-    if (!canAdminApp(groups, request.appName)) return refuse(res, 'reject', sub, 'other-app');
+    if (!request) return sendError(res, NO_REQUEST, 404);
+    // Same answer as a missing id, so an admin of one app cannot probe another app's requests.
+    if (!canAdminApp(groups, request.appName)) {
+      logRefusal('reject', sub, 'other-app');
+      return sendError(res, NO_REQUEST, 404);
+    }
     if (request.status !== STATUS.PENDING) return sendError(res, DECIDED, 409);
 
     const decided = await decideOnce(request, STATUS.REJECTED, sub);
