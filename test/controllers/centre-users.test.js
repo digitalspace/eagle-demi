@@ -4,6 +4,7 @@ process.env.NODE_ENV = 'test';
 
 const test = require('node:test');
 const assert = require('node:assert');
+const config = require('../../src/config');
 const kc = require('../../src/centre/keycloak-admin');
 const kcManage = require('../../src/centre/keycloak-manage');
 const { logger } = require('../../src/utils/logger');
@@ -29,6 +30,7 @@ const APP_GROUPS = { TRACK: [TRACK_USER, TRACK_HIDDEN], SUBMIT: [SUBMIT_STAFF] }
 const ADMIN = { id: '0a0a0a0a-0000-4000-8000-000000000001', username: 'admin01@idir', enabled: true };
 const TARGET = { id: '0a0a0a0a-0000-4000-8000-000000000002', username: 'target02@idir', firstName: 'Test', enabled: true };
 const SERVICE = { id: '0a0a0a0a-0000-4000-8000-000000000003', username: 'service-account-demi', enabled: true };
+const LOCAL = { id: '0a0a0a0a-0000-4000-8000-000000000004', username: 'automated', enabled: true };
 
 const token = (sub, preferredUsername) => ({ sub, preferred_username: preferredUsername, iss: 'https://kc.test/realms/eao-epic' });
 
@@ -36,7 +38,7 @@ const token = (sub, preferredUsername) => ({ sub, preferred_username: preferredU
 function directory(t, memberships) {
   useEnv(t, { DEMI_CENTRE_KC_READ_CLIENT_ID: 'demi-centre-read', DEMI_CENTRE_KC_MANAGE_CLIENT_ID: 'demi-centre-manage' });
   t.mock.method(logger, 'warn', () => {});
-  const users = [ADMIN, TARGET, SERVICE];
+  const users = [ADMIN, TARGET, SERVICE, LOCAL];
   const groupsOf = id => memberships[id] || [];
   t.mock.method(kc, 'userGroups', async id => groupsOf(id));
   t.mock.method(kc, 'getUser', async id => users.find(user => user.id === id) || null);
@@ -101,6 +103,22 @@ test('a matching preferred_username with another sub does not read a user as sel
   directory(t, { [TARGET.id]: [TRACK_USER] });
   const res = await call(getUser, token(ADMIN.id, TARGET.username), { params: { userId: TARGET.id } });
   assert.strictEqual(res.statusCode, 403);
+});
+
+test('an app admin cannot read the detail of an account that is not a centre user', async (t) => {
+  directory(t, { [ADMIN.id]: [TRACK_ADMIN] });
+  const res = await call(getUser, token(ADMIN.id, ADMIN.username), { params: { userId: SERVICE.id } });
+  assert.strictEqual(res.statusCode, 404);
+});
+
+test('an app admin reads the detail of a local centre user, who has no @idir name', async (t) => {
+  directory(t, { [ADMIN.id]: [TRACK_ADMIN] });
+  const previous = config.centreLocalUsers;
+  config.centreLocalUsers = [LOCAL.id];
+  t.after(() => { config.centreLocalUsers = previous; });
+  const res = await call(getUser, token(ADMIN.id, ADMIN.username), { params: { userId: LOCAL.id } });
+  assert.strictEqual(res.statusCode, 200);
+  assert.strictEqual(res.body.id, LOCAL.id);
 });
 
 test('an app admin who is not the DST admin cannot turn an account off', async (t) => {
