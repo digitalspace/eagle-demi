@@ -65,20 +65,20 @@ test('centre guards', async (t) => {
     assert.strictEqual(out.passed, false);
     assert.strictEqual(out.status, 401);
     assert.deepStrictEqual(warnings,
-      ['[demi-api] centre centreIngest refused abc123@idir sub=f3a1 reason=azp-not-listed azp=eagle-admin-console']);
+      ['[demi-api] centre centreIngest refused sub=f3a1 reason=azp-not-listed']);
   });
 
   await t.test('ingest refuses an audience that is not configured', async () => {
     const out = await run(centreIngest, bearer(token(IDIR, 'epic-other')));
     assert.strictEqual(out.status, 401);
-    assert.match(warnings.join('\n'), /reason=audience azp=epic-submit$/);
+    assert.match(warnings.join('\n'), /reason=audience$/);
   });
 
   await t.test('ingest refuses a non-IDIR token unless DEMI_CENTRE_LOCAL_USERS lists its sub', async () => {
     const refused = await run(centreIngest, bearer(token(LOCAL)));
     assert.strictEqual(refused.status, 403);
     assert.deepStrictEqual(warnings,
-      [`[demi-api] centre centreIngest refused Automated sub=${LOCAL.sub} reason=not-idir azp=epic-submit`]);
+      [`[demi-api] centre centreIngest refused sub=${LOCAL.sub} reason=not-idir`]);
 
     config.centreLocalUsers = ['automated'];
     assert.strictEqual((await run(centreIngest, bearer(token(LOCAL)))).status, 403, 'a listed preferred_username is not enough');
@@ -90,7 +90,7 @@ test('centre guards', async (t) => {
   await t.test('an IDIR token without sub is refused', async () => {
     const out = await run(centreSession, bearer(token({ ...IDIR, azp: 'eagle-admin-console', sub: undefined })));
     assert.strictEqual(out.status, 403);
-    assert.match(warnings.join('\n'), /refused abc123@idir sub=unknown reason=no-sub/);
+    assert.match(warnings.join('\n'), /refused sub=unknown reason=no-sub$/);
   });
 
   await t.test('loginSource IDIR alone counts as IDIR, in any case', async () => {
@@ -115,6 +115,12 @@ test('centre guards', async (t) => {
     assert.strictEqual(out.passed, true);
   });
 
+  await t.test('session refuses a non-IDIR login whose first name ends in @idir, and logs no name', async () => {
+    const out = await run(centreSession, bearer(token({ ...LOCAL, azp: 'eagle-admin-console', preferred_username: 'Pat@idir' })));
+    assert.strictEqual(out.status, 403);
+    assert.deepStrictEqual(warnings, [`[demi-api] centre centreSession refused sub=${LOCAL.sub} reason=not-idir`]);
+  });
+
   await t.test('a listed local sub without an issuer is refused as not-idir', async () => {
     // Keycloak off takes claims unverified, the one way a sub without iss reaches the guard.
     config.keycloakEnabled = false;
@@ -123,6 +129,6 @@ test('centre guards', async (t) => {
     const out = await run(centreSession, bearer(noIss));
     assert.strictEqual(out.status, 403);
     assert.deepStrictEqual(warnings,
-      [`[demi-api] centre centreSession refused Automated sub=${LOCAL.sub} reason=not-idir azp=epic-submit`]);
+      [`[demi-api] centre centreSession refused sub=${LOCAL.sub} reason=not-idir`]);
   });
 });

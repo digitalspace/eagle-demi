@@ -10,23 +10,19 @@ const { authenticate } = require('../helpers/auth');
 const { sendError } = require('../helpers/response');
 const { logger } = require('../utils/logger');
 
-/** One warn line per refusal. Names and client id only, never token content. */
+/** One warn line per refusal. The user id only, never a name or other token content. */
 function logRefusal(guard, claims, reason) {
-  const user = (claims && claims.preferred_username) || 'unknown';
   const sub = (claims && claims.sub) || 'unknown';
-  const azp = (claims && (claims.azp || claims.client_id)) || 'unknown';
-  logger.warn(`[demi-api] centre ${guard} refused ${user} sub=${sub} reason=${reason} azp=${azp}`);
+  logger.warn(`[demi-api] centre ${guard} refused sub=${sub} reason=${reason}`);
 }
 
 function isIdir(user) {
   // API keys and the break-glass key have no issuer; only a Keycloak login can be IDIR.
   if (!user.iss) return false;
   const is = (claim) => String(claim || '').toLowerCase() === 'idir';
-  const username = String(user.preferred_username || '').toLowerCase();
-  // loginSource first, as centre-api reads it. Local users are listed by sub: eagle-admin-console
-  // puts the first name in preferred_username.
+  // Never preferred_username: eagle-admin-console puts the first name there, which the user sets.
   return is(user.loginSource) || is(user.identity_provider) || Boolean(user.idir_user_guid) ||
-    username.endsWith('@idir') || config.centreLocalUsers.includes(String(user.sub || '').toLowerCase());
+    config.centreLocalUsers.includes(String(user.sub || '').toLowerCase());
 }
 
 function guard(name, opts) {
