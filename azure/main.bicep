@@ -450,6 +450,9 @@ param trackPrincipals string = 'apim:track'
 @description('Deploy the log alert that fires when the nightly Track teams sync still finds project drift. Off until Track pushes its writes, because until then the nightly is the only writer and fires every night.')
 param deployTrackDriftAlert bool = false
 
+@description('Deploy the store sync alert. Off until the storeSync timers are deployed, because with no timer its absence half fires every hour.')
+param deployStoreSyncAlert bool = false
+
 @description('Deploy the log alert that fires when a bulk job fails.')
 param deployBulkDownloadPoisonAlert bool = false
 
@@ -822,6 +825,7 @@ module observability './modules/observability.bicep' = if (deployFoundation) {
     syncTeamsSchedule: syncTeamsSchedule
     backupSweepSchedule: backupSweepSchedule
     storeSyncSchedule: effectiveStoreSyncSchedule
+    deployStoreSyncAlert: deployStoreSyncAlert
   }
 }
 

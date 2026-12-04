@@ -119,8 +119,13 @@ const STORE_SYNC_QUERY = /query: '''\n([\s\S]+?)'''/.exec(STORE_SYNC_ALERT ?? ''
 
 test('the store sync alert deploys where the sync runs and fires on failed, conflict or no full pass', () => {
   assert.ok(STORE_SYNC_ALERT, 'no demi-store-sync rule in observability.bicep');
-  assert.match(STORE_SYNC_ALERT, /= if \(!empty\(storeSyncSchedule\)\) \{/);
+  assert.match(STORE_SYNC_ALERT, /= if \(deployStoreSyncAlert && !empty\(storeSyncSchedule\)\) \{/);
   assert.match(OBSERVABILITY_CALL, /^\s+storeSyncSchedule: effectiveStoreSyncSchedule$/m);
+  assert.match(OBSERVABILITY_CALL, /^\s+deployStoreSyncAlert: deployStoreSyncAlert$/m);
+  assert.strictEqual(/^let span = (\S+);$/m.exec(STORE_SYNC_QUERY)?.[1], '26h', 'one daily full pass plus slack for a late one');
+  assert.strictEqual(/^let recent = (\S+);$/m.exec(STORE_SYNC_QUERY)?.[1], '2h');
+  assert.match(STORE_SYNC_QUERY, /^let sync = AppTraces \| where TimeGenerated > ago\(span\) /m);
+  assert.match(STORE_SYNC_QUERY, /^let failing = sync \| where TimeGenerated > ago\(recent\) /m);
   const line = '[store-sync] pass=full present=9 toAzure=0 toNrs=0 conflict=2 held=0 deferred=0 failed=3';
   assert.ok(line.startsWith(/startswith "([^"]+)"/.exec(STORE_SYNC_QUERY)?.[1]));
   for (const [counter, value] of [['failed', '3'], ['conflict', '2']]) {
@@ -131,3 +136,12 @@ test('the store sync alert deploys where the sync runs and fires on failed, conf
   assert.match(STORE_SYNC_QUERY, /^let absent = sync \| where Message contains "pass=full" \| summarize n = count\(\) \| where n == 0 /m);
   assert.match(STORE_SYNC_QUERY, /^union absent, failing$/m);
 });
+
+// With no timer writing summary lines, the absence half fires every hour and never clears.
+const API_INDEX = readCode('api/index.js');
+for (const [envName, params] of [['test', TEST_PARAMS], ['prod', PROD_PARAMS]]) {
+  test(`${envName} turns the store sync alert on only once a timer runs the full pass`, () => {
+    if (!boolParam(params, 'deployStoreSyncAlert', false)) return;
+    assert.match(API_INDEX, /schedule: '%STORE_SYNC_FULL_SCHEDULE%'/, 'no storeSyncFull timer in api/index.js');
+  });
+}
