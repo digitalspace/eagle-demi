@@ -199,9 +199,10 @@ test('azure blob backend', async (t) => {
   });
 
   /** Records staged blocks and the commit; staging waits a tick so the in-flight count is real. */
-  const watchBlocks = () => {
-    const seen = { name: null, staged: new Map(), inFlight: 0, maxInFlight: 0, commit: null };
+  const watchBlocks = ({ failAt } = {}) => {
+    const seen = { name: null, staged: new Map(), inFlight: 0, maxInFlight: 0, commit: null, calls: 0 };
     t.mock.method(BlockBlobClient.prototype, 'stageBlock', async function (id, body, length, opts) {
+      if (seen.calls++ === failAt) throw new Error(`stage ${failAt} failed`);
       seen.inFlight++;
       seen.maxInFlight = Math.max(seen.maxInFlight, seen.inFlight);
       await new Promise((resolve) => setImmediate(resolve));
@@ -238,6 +239,16 @@ test('azure blob backend', async (t) => {
     });
     assert.strictEqual(seen.name, 'zips/abc.zip');
     assert.strictEqual(stored, 'zips/abc.zip');
+  });
+
+  await t.test('a failed block rejects the upload and nothing is committed', async () => {
+    // Committing anyway would surface only as the service's InvalidBlockList, not the real error.
+    const seen = watchBlocks({ failAt: 1 });
+
+    await assert.rejects(azure.putObjectStream('zips/abc.zip',
+      require('stream').Readable.from([crypto.randomBytes(13 * MiB)]), 'application/zip'), /stage 1 failed/);
+
+    assert.strictEqual(seen.commit, null);
   });
 
   await t.test('putFile commits the file under the key with its type and md5', async (st) => {
@@ -385,15 +396,19 @@ test('azure blob backend', async (t) => {
     }
   });
 
-  /**
-   * One blob on a versioned account: deleting the base blob keeps its versions; the current version
-   * cannot be deleted by id. `refuse` answers every version delete 403, as without deleteBlobVersion.
-   */
-  const versionedBlob = ({ refuse = false } = {}) => {
+  /** One blob on a versioned account: deleting the base blob keeps its versions; the current version
+   *  cannot be deleted by id. A version delete fails with `versionFails`, 403 = no deleteBlobVersion. */
+  const versionedBlob = ({ versionFails, rewriteAfterStat = false } = {}) => {
     const state = { current: 'v2', versions: new Set(['v1', 'v2']) };
     const getProperties = async () => {
       if (!state.current) throw headError(404, 'BlobNotFound');
-      return { contentLength: 1, etag: `"0x${state.current}"`, versionId: state.current };
+      const props = { contentLength: 1, etag: `"0x${state.current}"`, versionId: state.current };
+      if (rewriteAfterStat) {
+        rewriteAfterStat = false;
+        state.current = 'v3';
+        state.versions.add('v3');
+      }
+      return props;
     };
     // The base blob is a BlockBlobClient and withVersion hands back a BlobClient.
     for (const proto of [BlobClient.prototype, BlockBlobClient.prototype]) {
@@ -410,7 +425,7 @@ test('azure blob backend', async (t) => {
         state.current = null;
         return { succeeded: existed };
       }
-      if (refuse) throw headError(403, 'AuthorizationPermissionMismatch');
+      if (versionFails) throw headError(versionFails, 'VersionDeleteFailed');
       if (versionId === state.current) throw headError(403, 'OperationNotAllowedOnRootBlob');
       return { succeeded: state.versions.delete(versionId) };
     }
@@ -430,13 +445,35 @@ test('azure blob backend', async (t) => {
   await t.test('a refused version delete is logged, and the blob is still gone', async () => {
     const { logger } = require('../../src/utils/logger');
     const warned = t.mock.method(logger, 'warn', () => {});
-    const state = versionedBlob({ refuse: true });
+    const state = versionedBlob({ versionFails: 403 });
 
     await azure.removeObject('pdf-title-backup/etl/abc.pdf', { versionId: 'v2' });
 
     assert.strictEqual(await azure.statObject('pdf-title-backup/etl/abc.pdf'), null);
     assert.ok(state.versions.has('v2'));
     assert.strictEqual(warned.mock.callCount(), 1);
+  });
+
+  await t.test('a version delete that fails other than 403 is reported, not logged away', async () => {
+    const { logger } = require('../../src/utils/logger');
+    const warned = t.mock.method(logger, 'warn', () => {});
+    const state = versionedBlob({ versionFails: 500 });
+
+    await assert.rejects(azure.removeObject('pdf-title-backup/etl/abc.pdf', { versionId: 'v2' }),
+      { statusCode: 500 });
+
+    assert.ok(state.versions.has('v2'));
+    assert.strictEqual(warned.mock.callCount(), 0);
+  });
+
+  await t.test('a blob rewritten after the stat is not deleted with the old version', async () => {
+    const state = versionedBlob({ rewriteAfterStat: true });
+
+    await assert.rejects(azure.removeObject('pdf-title-backup/etl/abc.pdf', { versionId: 'v2' }),
+      { statusCode: 412 });
+
+    assert.strictEqual(state.current, 'v3');
+    assert.deepStrictEqual([...state.versions], ['v1', 'v2', 'v3']);
   });
 
   await t.test('deleting an older version leaves the current blob alone', async () => {

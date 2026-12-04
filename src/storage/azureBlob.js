@@ -111,8 +111,9 @@ async function removeVersion(client, versionId, current) {
     await client.withVersion(versionId).deleteIfExists();
   } catch (err) {
     if (err.statusCode !== 403) throw err;
-    // The blob is already gone; lifecycle removes the leftover version within 60 days.
-    logger.warn('[storage] version delete refused, left for lifecycle',
+    // The blob is already gone, but the account keeps previous versions and has no lifecycle
+    // policy, so this version stays until someone deletes it.
+    logger.warn('[storage] version delete refused, the version stays',
       { key: client.name, versionId, error: err.message });
   }
 }

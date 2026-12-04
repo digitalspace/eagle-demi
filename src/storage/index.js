@@ -88,7 +88,7 @@ async function getUploadUrl(key, { expirySeconds = MAX_UPLOAD_EXPIRY_SECONDS, co
   }
   const url = await backend.getUploadUrl(key, { expirySeconds, contentMd5 });
   // Never log the URL itself: its signature is a write credential until it expires.
-  logger.info('[storage] upload URL issued', { key, expirySeconds, md5Bound: Boolean(contentMd5) });
+  logger.info('[storage] upload URL issued', { key, expirySeconds, md5Bound: Boolean(contentMd5) && backendName !== 'azure' });
   return url;
 }
 
