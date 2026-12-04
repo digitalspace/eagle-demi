@@ -1086,6 +1086,292 @@ paths:
         '503':
           description: The Keycloak read client is not set.
 
+  /api/centre/application-urls:
+    get:
+      summary: Active application URLs
+      description: >-
+        Every active URL in the service inventory. Needs the epic-centre client role view_ssl_info
+        or edit_app_url (capability ssl-view), read from Keycloak.
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: The active URLs.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/CentreApplicationUrl'
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Not an IDIR login, no sub in the token, or no ssl-view.
+        '500':
+          description: The inventory could not be read. Body `{error}`.
+        '502':
+          description: Keycloak could not be read. Body `{error}`.
+        '503':
+          description: The Keycloak read client is not set.
+    post:
+      summary: Add an application URL
+      description: >-
+        Adds an active URL and, for https, its certificate row (one per host and port). The
+        environment is stored upper-cased. When the app already has URLs, the first stored spelling
+        of the app name is kept. Needs the epic-centre client role edit_app_url (capability
+        ssl-edit).
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [appName, environment, url]
+              properties:
+                appName:
+                  type: string
+                  maxLength: 100
+                environment:
+                  type: string
+                  maxLength: 50
+                  description: Such as DEV, TEST or PROD.
+                url:
+                  type: string
+                  maxLength: 500
+                  description: An absolute http or https address.
+      responses:
+        '201':
+          description: The new URL.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CentreApplicationUrl'
+        '400':
+          description: A field is missing or too long, or the url is not http or https. Body `{error}`.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Not an IDIR login, no sub in the token, or no ssl-edit.
+        '409':
+          description: >-
+            The app and environment already have an active URL, or a row changed during the write.
+            Body `{error}`.
+        '500':
+          description: The inventory could not be written. Body `{error}`.
+        '502':
+          description: Keycloak could not be read. Body `{error}`.
+        '503':
+          description: The Keycloak read client is not set.
+
+  /api/centre/application-urls/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: The URL row id, such as url:<uuid>; URL-encode the colon.
+        schema:
+          type: string
+    put:
+      summary: Change an application URL
+      description: >-
+        Replaces the address of an active URL and links it to the certificate of the new host and
+        port. Nothing else is editable. Needs capability ssl-edit.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [url]
+              properties:
+                url:
+                  type: string
+                  maxLength: 500
+                  description: An absolute http or https address.
+      responses:
+        '200':
+          description: The changed URL.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CentreApplicationUrl'
+        '400':
+          description: The url is missing, too long, or not http or https. Body `{error}`.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Not an IDIR login, no sub in the token, or no ssl-edit.
+        '404':
+          description: No active URL with this id.
+        '409':
+          description: The row changed during the write; reload and try again. Body `{error}`.
+        '500':
+          description: The inventory could not be written. Body `{error}`.
+        '502':
+          description: Keycloak could not be read. Body `{error}`.
+        '503':
+          description: The Keycloak read client is not set.
+    delete:
+      summary: Deactivate an application URL
+      description: >-
+        Soft delete: the row stays with isActive false and frees its app and environment for a new
+        URL. Needs capability ssl-edit.
+      security:
+        - BearerAuth: []
+      responses:
+        '204':
+          description: Deactivated.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Not an IDIR login, no sub in the token, or no ssl-edit.
+        '404':
+          description: No active URL with this id.
+        '409':
+          description: The row changed during the write; reload and try again. Body `{error}`.
+        '500':
+          description: The inventory could not be written. Body `{error}`.
+        '502':
+          description: Keycloak could not be read. Body `{error}`.
+        '503':
+          description: The Keycloak read client is not set.
+
+  /api/centre/ssl-certificates:
+    get:
+      summary: Certificates in use
+      description: >-
+        Every certificate some active URL uses, with its status computed at read time. Needs
+        capability ssl-view.
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: The certificates.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/CentreSslCertificate'
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Not an IDIR login, no sub in the token, or no ssl-view.
+        '500':
+          description: The inventory could not be read. Body `{error}`.
+        '502':
+          description: Keycloak could not be read. Body `{error}`.
+        '503':
+          description: The Keycloak read client is not set.
+
+  /api/centre/ssl-certificates/{id}:
+    patch:
+      summary: Set a certificate's renewal fields
+      description: >-
+        Changes only the fields sent; a blank or null text field is stored as null. Needs
+        capability ssl-edit.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The certificate id, cert:<host>:<port>; URL-encode the colons.
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                ticketReference:
+                  type: string
+                  nullable: true
+                  maxLength: 50
+                renewalStatus:
+                  type: string
+                  enum: [NONE, TICKET_CREATED, ORDERED, PLANNED]
+                renewalComments:
+                  type: string
+                  nullable: true
+                  maxLength: 2000
+      responses:
+        '200':
+          description: The changed certificate.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CentreSslCertificate'
+        '400':
+          description: >-
+            The body is not an object, a text field is not text or null, a field is too long, or
+            renewalStatus is not in the list. Body `{error}`.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Not an IDIR login, no sub in the token, or no ssl-edit.
+        '404':
+          description: No certificate with this id is used by an active URL.
+        '409':
+          description: The row changed during the write; reload and try again. Body `{error}`.
+        '500':
+          description: The inventory could not be written. Body `{error}`.
+        '502':
+          description: Keycloak could not be read. Body `{error}`.
+        '503':
+          description: The Keycloak read client is not set.
+
+  /api/centre/ssl-certificates/{id}/check:
+    post:
+      summary: Check a certificate now
+      description: >-
+        Opens a TLS connection to the host and port and records expiry, issuer or the error. Sends
+        no mail. At most 10 checks a minute per caller on each server instance. The body is
+        ignored. Needs capability ssl-edit.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The certificate id, cert:<host>:<port>; URL-encode the colons.
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The certificate after the check. A failed handshake is a 200 with checkError set.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CentreSslCertificate'
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Not an IDIR login, no sub in the token, or no ssl-edit.
+        '404':
+          description: No certificate with this id is used by an active URL.
+        '409':
+          description: The row changed during the write; reload and try again. Body `{error}`.
+        '429':
+          description: More than 10 checks in the last minute. Has a Retry-After header. Body `{error}`.
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait.
+        '500':
+          description: The check could not be recorded. Body `{error}`.
+        '502':
+          description: Keycloak could not be read. Body `{error}`.
+        '503':
+          description: The Keycloak read client is not set.
+
   # projects/counts: native list contract
   /api/counts:
     get:
@@ -10789,6 +11075,68 @@ components:
         createdAt:
           type: string
           format: date-time
+    CentreApplicationUrl:
+      type: object
+      properties:
+        id:
+          type: string
+          description: url:<id>.
+        appName:
+          type: string
+        environment:
+          type: string
+          description: Upper case, such as DEV, TEST or PROD.
+        url:
+          type: string
+        certificateId:
+          type: string
+          nullable: true
+          description: cert:<host>:<port> of the https origin; null for an http URL.
+        isActive:
+          type: boolean
+    CentreSslCertificate:
+      type: object
+      properties:
+        id:
+          type: string
+          description: cert:<host>:<port>.
+        origin:
+          type: string
+          description: https://<host>:<port>.
+        host:
+          type: string
+        port:
+          type: integer
+        status:
+          type: string
+          enum: [Unknown, Expired, Error, Expiring Soon, Valid]
+          description: Computed at read time from expiresAt, checkError and lastChecked.
+        expiresAt:
+          type: string
+          format: date-time
+          nullable: true
+        issuer:
+          type: string
+          nullable: true
+        checkError:
+          type: string
+          nullable: true
+        lastChecked:
+          type: string
+          format: date-time
+          nullable: true
+        isPlatformManaged:
+          type: boolean
+          description: True for hosts whose certificate the hosting platform renews.
+        ticketReference:
+          type: string
+          nullable: true
+        renewalStatus:
+          type: string
+          enum: [NONE, TICKET_CREATED, ORDERED, PLANNED]
+        renewalComments:
+          type: string
+          nullable: true
     Me:
       allOf:
         - $ref: '#/components/schemas/MeBase'

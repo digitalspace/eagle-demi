@@ -375,7 +375,14 @@ if (config.centreEnabled) {
     { method: 'put', path: '/centre/launchpad/order', guards: [centreSession], load: () => require('../controllers/centre-launchpad').saveOrder },
     { method: 'put', path: '/centre/launchpad/bookmarks/:app', guards: [centreSession], load: () => require('../controllers/centre-launchpad').saveBookmarks },
     { method: 'get', path: '/centre/request-catalog', guards: [centreSession], load: () => require('../controllers/centre-requests').requestCatalog },
-    { method: 'post', path: '/centre/applications/:app/access-requests', guards: [centreSession], load: () => require('../controllers/centre-requests').createAccessRequest }
+    { method: 'post', path: '/centre/applications/:app/access-requests', guards: [centreSession], load: () => require('../controllers/centre-requests').createAccessRequest },
+    { method: 'get', path: '/centre/application-urls', guards: [centreSession], load: () => require('../controllers/centre-inventory').listUrls },
+    { method: 'post', path: '/centre/application-urls', guards: [centreSession], load: () => require('../controllers/centre-inventory').createUrl },
+    { method: 'put', path: '/centre/application-urls/:id', guards: [centreSession], load: () => require('../controllers/centre-inventory').updateUrl },
+    { method: 'delete', path: '/centre/application-urls/:id', guards: [centreSession], load: () => require('../controllers/centre-inventory').deleteUrl },
+    { method: 'get', path: '/centre/ssl-certificates', guards: [centreSession], load: () => require('../controllers/centre-inventory').listCertificates },
+    { method: 'patch', path: '/centre/ssl-certificates/:id', guards: [centreSession], load: () => require('../controllers/centre-inventory').updateRenewal },
+    { method: 'post', path: '/centre/ssl-certificates/:id/check', guards: [centreSession], load: () => require('../controllers/centre-inventory').checkCertificate }
   );
 }
 
