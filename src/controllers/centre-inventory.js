@@ -12,6 +12,7 @@ const { certificateStatus, isPlatformManaged } = require('../centre/cert-status'
 const { readCertificate } = require('../centre/tls-check');
 const { logRefusal } = require('../middleware/centre-auth');
 const { serverError } = require('../helpers/response');
+const { raced } = require('../helpers/etag-write');
 const { auditEvent } = require('../utils/audit');
 const { logger } = require('../utils/logger');
 
@@ -21,7 +22,6 @@ const CHECK_WINDOW_MS = 60 * 1000;
 const URL_MAX = 500;
 
 const fail = (res, status, error) => res.status(status).json({ error });
-const statusOf = err => err && (err.code || err.statusCode);
 
 const urlView = row => ({
   id: row.id,
@@ -134,7 +134,7 @@ function createInventoryController({
       if (!(await permitted(req, res, route, capability))) return res;
       return await run(req, res, String(req.user.sub));
     } catch (err) {
-      if (statusOf(err) === 412) return fail(res, 409, 'This row was changed by someone else. Reload and try again.');
+      if (raced(err)) return fail(res, 409, 'This row was changed by someone else. Reload and try again.');
       return serverError(res, err, `[demi-api] centre ${route} failed`);
     }
   };
@@ -155,11 +155,13 @@ function createInventoryController({
     const sameApp = await inventory.activeUrlsForApp(appName);
     // The first spelling stays, so the app's URLs keep one group.
     const name = sameApp.length ? sameApp[0].appName : appName;
-    // ponytail: check then create, so two racing creates can both land; a slot row with create's 409 closes it.
-    if (sameApp.some(row => row.environment.toUpperCase() === env)) {
+    let row;
+    try {
+      row = await inventory.createUrl({ appName: name, environment: env, url, createdBy: sub });
+    } catch (err) {
+      if (err.code !== inventory.SLOT_TAKEN) throw err;
       return fail(res, 409, `${name} already has a ${env} URL. Edit that one instead.`);
     }
-    const row = await inventory.createUrl({ appName: name, environment: env, url, createdBy: sub });
     auditEvent(req, { action: 'centre.url.create', targetType: 'applicationUrl', targetId: row.id, detail: { appName: name, environment: env } });
     return res.status(201).json(urlView(row));
   });

@@ -1,18 +1,22 @@
 'use strict';
 
 /**
- * The eagle-centre service inventory: partition `/kind`. Application URLs are `url:<id>` rows; each
- * https origin has one `cert:<host>:<port>` row that every URL on it shares. http URLs have none.
+ * Partition `/kind`: `url:<id>` rows, one `cert:<host>:<port>` row per https origin (none for http),
+ * and a `slot` row per active URL's app and environment, so only one is active.
  */
 
 const crypto = require('node:crypto');
 const cosmos = require('../db/cosmos-nosql');
 const { recordCheck } = require('../centre/cert-status');
+const { writeGuarded, raced } = require('../helpers/etag-write');
+const { logger } = require('../utils/logger');
 
 const CONTAINER = 'serviceInventory';
-const KIND = Object.freeze({ URL: 'url', CERT: 'cert' });
-
-const statusOf = err => err && (err.code || err.statusCode);
+const KIND = Object.freeze({ URL: 'url', CERT: 'cert', SLOT: 'slot' });
+/** `err.code` from createUrl when the app and environment already have an active URL. */
+const SLOT_TAKEN = 'SLOT_TAKEN';
+// Far longer than a claim plus one URL write, so a live claim is never taken over.
+const SLOT_STALE_MS = 60 * 1000;
 
 function stored(row) {
   if (!row) throw new Error(`${CONTAINER} container not configured`);
@@ -36,8 +40,8 @@ function parseOrigin(url) {
 const byCreated = (a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || ''));
 
 /**
- * Every active URL, ordered by app, environment, then first created.
- * ponytail: whole list per lookup; query per app once the inventory passes a few hundred rows.
+ * Every active URL, ordered by app, environment, then first created. Callers filter this list
+ * rather than query per app: the inventory is a few hundred rows at most.
  */
 async function listActiveUrls() {
   const { items } = await cosmos.query(CONTAINER, {
@@ -58,6 +62,45 @@ async function getActiveUrl(id) {
   if (!String(id).startsWith('url:')) return null;
   const row = await cosmos.readItem(CONTAINER, id, KIND.URL);
   return row && row.isActive ? row : null;
+}
+
+/** Hashed because staff type the app name, and an id may not hold `/`, `?`, `#` or more than 255 characters. */
+function slotId(appName, environment) {
+  const key = `${String(appName).toLowerCase()}\n${String(environment).toUpperCase()}`;
+  return `slot:${crypto.createHash('sha256').update(key).digest('hex')}`;
+}
+
+const slotTaken = () => Object.assign(new Error('the app and environment already have an active URL'), { code: SLOT_TAKEN });
+
+/** True when no active URL holds the slot and its claim is old: a crash or a failed release left it. */
+async function abandoned(slot) {
+  if (Date.now() - Date.parse(slot.claimedAt) < SLOT_STALE_MS) return false;
+  return !(await getActiveUrl(slot.urlId));
+}
+
+/** Create the slot row; throws `SLOT_TAKEN` while another active URL holds it. */
+async function claimSlot(slot) {
+  try {
+    return stored(await cosmos.create(CONTAINER, slot));
+  } catch (err) {
+    if (!raced(err)) throw err;
+  }
+  const held = await cosmos.readItem(CONTAINER, slot.id, KIND.SLOT);
+  if (held && !(await abandoned(held))) throw slotTaken();
+  try {
+    return stored(held
+      ? await cosmos.replace(CONTAINER, slot.id, KIND.SLOT, slot, held._etag)
+      : await cosmos.create(CONTAINER, slot));
+  } catch (err) {
+    if (raced(err)) throw slotTaken();
+    throw err;
+  }
+}
+
+/** Remove the slot when `urlId` still holds it. */
+async function releaseSlot(urlId, appName, environment) {
+  const held = await cosmos.readItem(CONTAINER, slotId(appName, environment), KIND.SLOT);
+  if (held && held.urlId === urlId) await cosmos.remove(CONTAINER, held.id, KIND.SLOT, { etag: held._etag });
 }
 
 /** The origin's certificate row, added when new; null for a URL that is not https. */
@@ -82,31 +125,50 @@ async function findOrCreateCertificate(url, now = new Date()) {
       createdAt: now.toISOString()
     }));
   } catch (err) {
-    if (statusOf(err) !== 409) throw err;
+    if (!raced(err)) throw err;
     return cosmos.readItem(CONTAINER, origin.id, KIND.CERT);
   }
 }
 
 /**
  * Add a URL row and its certificate. `id` defaults to `url:<uuid>`; the import passes `url:<EPIC.centre id>`.
- * The one-active-per-app-and-environment rule is the caller's.
+ * An active URL first claims its app and environment slot: throws `code` SLOT_TAKEN when another holds it.
  */
 async function createUrl({ id, appName, environment, url, isActive = true, createdAt, createdBy = null }) {
   const at = createdAt ? new Date(createdAt) : new Date();
-  const cert = await findOrCreateCertificate(url, at);
-  return stored(await cosmos.create(CONTAINER, {
-    id: id || `url:${crypto.randomUUID()}`,
-    kind: KIND.URL,
-    appName,
-    environment,
-    url,
-    certificateId: cert ? cert.id : null,
-    isActive,
-    createdAt: at.toISOString(),
-    createdBy,
-    updatedAt: null,
-    updatedBy: null
-  }));
+  const urlId = id || `url:${crypto.randomUUID()}`;
+  if (isActive) {
+    await claimSlot({
+      id: slotId(appName, environment),
+      kind: KIND.SLOT,
+      urlId,
+      appName,
+      environment,
+      claimedAt: new Date().toISOString()
+    });
+  }
+  try {
+    const cert = await findOrCreateCertificate(url, at);
+    return stored(await cosmos.create(CONTAINER, {
+      id: urlId,
+      kind: KIND.URL,
+      appName,
+      environment,
+      url,
+      certificateId: cert ? cert.id : null,
+      isActive,
+      createdAt: at.toISOString(),
+      createdBy,
+      updatedAt: null,
+      updatedBy: null
+    }));
+  } catch (err) {
+    if (isActive) {
+      await releaseSlot(urlId, appName, environment).catch(releaseErr =>
+        logger.warn(`[demi-api] centre inventory slot release failed url=${urlId}`, { error: releaseErr.message, stack: releaseErr.stack }));
+    }
+    throw err;
+  }
 }
 
 /** Replace a row read earlier; a write in between makes this throw 412. */
@@ -120,9 +182,11 @@ async function updateUrl(row, url, updatedBy) {
   return save({ ...row, url, certificateId: cert ? cert.id : null, updatedAt: new Date().toISOString(), updatedBy });
 }
 
-/** Never deletes: the row stays, inactive, for history. */
+/** Never deletes the URL: the row stays, inactive, for history. Its slot is freed. */
 async function deactivateUrl(row, updatedBy) {
-  return save({ ...row, isActive: false, updatedAt: new Date().toISOString(), updatedBy });
+  const saved = await save({ ...row, isActive: false, updatedAt: new Date().toISOString(), updatedBy });
+  await releaseSlot(row.id, row.appName, row.environment);
+  return saved;
 }
 
 async function certificatesByIds(ids) {
@@ -149,21 +213,21 @@ async function getCertificateInUse(id) {
   return cosmos.readItem(CONTAINER, id, KIND.CERT);
 }
 
-/** Store a `readCertificate` result. A concurrent write is re-read and the result applied once more. */
+/** Store a `readCertificate` result. After a concurrent write the row is re-read and the result applied again. */
 async function recordCertificateCheck(cert, reading, now = new Date()) {
-  try {
-    return await save(recordCheck(cert, reading, now));
-  } catch (err) {
-    if (statusOf(err) !== 412) throw err;
-    const fresh = await cosmos.readItem(CONTAINER, cert.id, KIND.CERT);
-    if (!fresh) throw err;
-    return save(recordCheck(fresh, reading, now));
-  }
+  const saved = await writeGuarded({
+    existing: cert,
+    reread: () => cosmos.readItem(CONTAINER, cert.id, KIND.CERT),
+    attempt: current => save(recordCheck(current, reading, now))
+  });
+  if (saved.status === 'conflict') throw Object.assign(new Error(`${cert.id} kept changing`), { code: 412 });
+  return saved;
 }
 
 module.exports = {
   CONTAINER,
   KIND,
+  SLOT_TAKEN,
   parseOrigin,
   listActiveUrls,
   activeUrlsForApp,
