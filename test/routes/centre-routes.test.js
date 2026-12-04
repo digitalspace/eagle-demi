@@ -10,11 +10,24 @@ const config = require('../../src/config');
 const authMiddleware = require('../../src/middleware/auth');
 const { centreSession, centreIngest } = require('../../src/middleware/centre-auth');
 const centre = require('../../src/controllers/centre');
+const launchpad = require('../../src/controllers/centre-launchpad');
+const requests = require('../../src/controllers/centre-requests');
 const eaoAnalytics = require('../../src/controllers/eao-analytics');
 const { withServer } = require('../helpers/with-server');
 
 const ROUTES_PATH = require.resolve('../../src/http/routes');
-const CENTRE_PATHS = ['/eao-analytics', '/centre/applications', '/centre/me'];
+// [method, route path, a URL that path matches]
+const CENTRE_ROUTES = [
+  ['post', '/eao-analytics', '/api/eao-analytics'],
+  ['get', '/eao-analytics', '/api/eao-analytics'],
+  ['get', '/centre/applications', '/api/centre/applications'],
+  ['get', '/centre/me', '/api/centre/me'],
+  ['put', '/centre/launchpad/order', '/api/centre/launchpad/order'],
+  ['put', '/centre/launchpad/bookmarks/:app', '/api/centre/launchpad/bookmarks/epic_track'],
+  ['get', '/centre/request-catalog', '/api/centre/request-catalog'],
+  ['post', '/centre/applications/:app/access-requests', '/api/centre/applications/epic_track/access-requests']
+];
+const CENTRE_PATHS = CENTRE_ROUTES.map(([, path]) => path);
 
 /** The route table as built with `enabled`; config is read once, when routes.js loads. */
 function tableWith(enabled) {
@@ -29,14 +42,19 @@ function tableWith(enabled) {
   }
 }
 
-test('with DEMI_CENTRE_ENABLED unset the centre routes are absent and answer 404', async () => {
+test('with DEMI_CENTRE_ENABLED unset the centre routes are absent from the table', () => {
   assert.deepEqual(tableWith(false).filter(r => CENTRE_PATHS.includes(r.path)), []);
-  await withServer(async (call) => {
-    const res = await call('/api/centre/applications');
-    assert.equal(res.status, 404);
-    assert.deepEqual(await res.json(), { error: 'Endpoint not found.' });
-  });
 });
+
+for (const [method, , url] of CENTRE_ROUTES) {
+  test(`with DEMI_CENTRE_ENABLED unset ${method.toUpperCase()} ${url} answers 404`, async () => {
+    await withServer(async (call) => {
+      const res = await call(url, { method: method.toUpperCase(), headers: { 'content-type': 'application/json' }, body: method === 'get' ? undefined : '{}' });
+      assert.equal(res.status, 404);
+      assert.deepEqual(await res.json(), { error: 'Endpoint not found.' });
+    });
+  });
+}
 
 test('when enabled each centre route carries its guard and handler', () => {
   const table = tableWith(true);
@@ -56,4 +74,13 @@ test('when enabled each centre route carries its guard and handler', () => {
   assert.equal(find('get', '/centre/applications').load(), centre.applications);
   assert.deepEqual(find('get', '/centre/me').guards, [centreSession]);
   assert.equal(find('get', '/centre/me').load(), centre.me);
+
+  assert.deepEqual(find('put', '/centre/launchpad/order').guards, [centreSession]);
+  assert.equal(find('put', '/centre/launchpad/order').load(), launchpad.saveOrder);
+  assert.deepEqual(find('put', '/centre/launchpad/bookmarks/:app').guards, [centreSession]);
+  assert.equal(find('put', '/centre/launchpad/bookmarks/:app').load(), launchpad.saveBookmarks);
+  assert.deepEqual(find('get', '/centre/request-catalog').guards, [centreSession]);
+  assert.equal(find('get', '/centre/request-catalog').load(), requests.requestCatalog);
+  assert.deepEqual(find('post', '/centre/applications/:app/access-requests').guards, [centreSession]);
+  assert.equal(find('post', '/centre/applications/:app/access-requests').load(), requests.createAccessRequest);
 });
