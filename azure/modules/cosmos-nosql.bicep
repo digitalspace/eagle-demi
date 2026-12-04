@@ -1307,6 +1307,9 @@ resource serviceInventoryContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDat
           {
             path: '/expiresAt/?'
           }
+          {
+            path: '/isActive/?'
+          }
         ]
         excludedPaths: noIndex
       }

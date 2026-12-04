@@ -84,6 +84,10 @@ const UNGATED = {
     'Login times, not application data: rows carry no read[]. The POST writes only the caller\'s ' +
     'own partition (the controller refuses any other body user); listForUser takes the owner like ' +
     'userdata.js, and listAll serves only GET /eao-analytics, which is sysadmin-gated.',
+  'service-inventory.js':
+    'Staff inventory of application URLs and their certificates, not application data: rows carry ' +
+    'no read[]. Every handler in controllers/centre-inventory.js first requires the caller\'s ' +
+    'epic-centre ssl-view or ssl-edit role, and the routes sit behind centreSession.',
   'works.js':
     'Never a response source. Rows are read only to build or derive a project field after the ' +
     'caller holds that project\'s row: a canRead-gated read on the response path, or a ' +
