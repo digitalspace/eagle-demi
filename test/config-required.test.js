@@ -296,3 +296,11 @@ test('the nightly assessment pass runs only when ASSESSMENT_PASS is the exact st
   const read = (value) => readConfig({ ASSESSMENT_PASS: value }, c => c.assessmentPass);
   assert.deepStrictEqual(['false', '', 'TRUE', 'true'].map(read), [false, false, false, true]);
 });
+
+test('DEMI_CENTRE_LOCAL_USERS refuses to boot in prod and loads lower-cased in test', () => {
+  const read = (environment) => readConfig({
+    ENVIRONMENT: environment, DEMI_ALLOWED_CLIENTS: 'eagle-admin-console', DEMI_CENTRE_LOCAL_USERS: ' Eagle-Agent-Test-Plain '
+  }, c => c.centreLocalUsers);
+  assert.throws(() => read('prod'), /DEMI_CENTRE_LOCAL_USERS must be empty in prod/);
+  assert.deepStrictEqual(read('test'), ['eagle-agent-test-plain']);
+});
