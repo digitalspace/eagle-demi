@@ -1038,7 +1038,9 @@ paths:
         '403':
           description: Not an IDIR login, or no sub in the token.
         '500':
-          description: Keycloak or the request store could not be read. Body `{error}`.
+          description: The request store could not be read. Body `{error}`.
+        '502':
+          description: Keycloak could not be read. Body `{error}`.
         '503':
           description: The Keycloak read client is not set.
 
@@ -1078,7 +1080,9 @@ paths:
         '403':
           description: Not an IDIR login, or no sub in the token.
         '500':
-          description: Keycloak or the request store failed. Body `{error}`.
+          description: >-
+            The request store failed. Body `{error}`. A Keycloak failure never fails the request: the
+            name and address fall back to the token, and the admins' copy of the mail is skipped.
         '503':
           description: The Keycloak read client is not set.
 
