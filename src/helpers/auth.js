@@ -183,7 +183,7 @@ function audienceFor(opts) {
   return config.ssoAudience && extra.length ? [config.ssoAudience, ...extra] : config.ssoAudience;
 }
 
-const AUTH_UNAVAILABLE ='Authentication is unavailable. Retry the request.';
+const AUTH_UNAVAILABLE = 'Authentication is unavailable. Retry the request.';
 
 /** Catch for a failed registry read: an outage, not a bad credential, so the caller may retry. */
 function lookupFailed(what, onFailure) {
