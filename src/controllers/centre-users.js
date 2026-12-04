@@ -100,7 +100,7 @@ function failed(res, err, context) {
 
 /**
  * Per-`sub` fixed window over the list, which fans out to Keycloak once per subgroup.
- * ponytail: per instance, so scale-out multiplies it; APIM rate-limit-by-key needs a higher tier.
+ * The window is per Function instance, so each added instance raises the real limit.
  */
 const listWindows = new Map();
 
