@@ -5,8 +5,8 @@ info:
     Central authoritative storage and spatial search engine for projects, documents, and
     administrative region boundaries.
 
-    NOT THE CONTRACT. This file is hand-maintained, covers 113 of the 124 paths in src/http/routes.js
-    (149 of its 164 operations), and has drifted from what the API actually serves. Undocumented here:
+    NOT THE CONTRACT. This file is hand-maintained, covers 136 of the 147 paths in src/http/routes.js
+    (178 of its 193 operations), and has drifted from what the API actually serves. Undocumented here:
     /search/summary, /boundaries, /admin/api-keys and more. GET /s/{code} is a
     browser redirect rather than an API call and is documented in the wiki. The routes in
     src/http/routes.js are authoritative; read them, or the endpoint itself, before relying on
@@ -718,6 +718,141 @@ paths:
           description: Unknown field, malformed list, or a credential the registry would refuse.
         '401':
           description: Unauthorized.
+
+  # centre: served only when DEMI_CENTRE_ENABLED is true; otherwise each path answers 404.
+  /api/eao-analytics:
+    post:
+      summary: Record the caller's login to a staff app
+      description: >-
+        Same body and status contract as centre-api's POST /api/eao-analytics. Keeps one row per
+        user and app, overwritten on each call. Needs a Keycloak token from a client in
+        DEMI_CENTRE_CLIENTS, with audience demi-api or one in DEMI_CENTRE_AUDIENCES, and an IDIR
+        login. The row is keyed on the lower-cased preferred_username.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [user_auth_guid, app_name]
+              properties:
+                user_auth_guid:
+                  type: string
+                  description: The caller's preferred_username or sub. Any other user is a 403.
+                app_name:
+                  type: string
+                  description: A name from src/centre/catalog.js, such as epic_track.
+      responses:
+        '201':
+          description: The stored row.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CentreAppLogin'
+        '400':
+          description: Unknown app_name, or user_auth_guid missing.
+        '401':
+          description: No valid token, a client not in DEMI_CENTRE_CLIENTS, or an audience not accepted.
+        '403':
+          description: Not an IDIR login, or user_auth_guid names another user.
+        '503':
+          description: DEMI_CENTRE_CLIENTS is empty.
+    get:
+      summary: Every user's last login per staff app
+      description: Cross-partition read of all login rows. sysadmin only.
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      responses:
+        '200':
+          description: All rows.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/CentreAppLogin'
+        '401':
+          description: Unauthorized.
+        '403':
+          description: The caller lacks sysadmin.
+
+  /api/centre/applications:
+    get:
+      summary: Staff apps for the launchpad
+      description: >-
+        Every active app in the catalog, with the caller's own last login. Any IDIR login from an
+        allowed client; no realm role needed. access is "unknown" until group lookups exist.
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: The active apps.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    name:
+                      type: string
+                    title:
+                      type: string
+                    description:
+                      type: string
+                    launchUrl:
+                      type: string
+                      nullable: true
+                      description: Null when no URL is known for this environment.
+                    lastAccessed:
+                      type: string
+                      format: date-time
+                      nullable: true
+                    access:
+                      type: string
+                      example: unknown
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Not an IDIR login.
+
+  /api/centre/me:
+    get:
+      summary: The signed-in staff user and what the shell may show
+      description: >-
+        Name and email from the token. capabilities come from realm roles: ops for sysadmin, staff
+        or demi-admin; eagle-admin for sysadmin.
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: The caller.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  username:
+                    type: string
+                    description: Lower-cased preferred_username.
+                  name:
+                    type: string
+                    nullable: true
+                  email:
+                    type: string
+                    nullable: true
+                  capabilities:
+                    type: array
+                    items:
+                      type: string
+                      enum: [ops, eagle-admin]
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Not an IDIR login.
 
   # projects/counts: native list contract
   /api/counts:
@@ -10397,6 +10532,17 @@ components:
           type: boolean
           description: >-
             True when the caller passes authMiddleware; the frontend gates staff screens on it.
+    CentreAppLogin:
+      type: object
+      properties:
+        userId:
+          type: string
+          description: Lower-cased preferred_username.
+        appName:
+          type: string
+        lastLoginTime:
+          type: string
+          format: date-time
     Me:
       allOf:
         - $ref: '#/components/schemas/MeBase'
