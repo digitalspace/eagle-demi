@@ -92,16 +92,16 @@ param eagleMirrorPrincipals string = 'apim:eagle-api'
 @description('Comma-separated registry row ids permitted on the PDF title worker routes.')
 param pdfTitleWorkerPrincipals string = ''
 
-@description('Mount the centre routes. Off answers 404 on each of them.')
+@description('Centre switch; sets DEMI_CENTRE_ENABLED to true, or empty when off.')
 param centreEnabled bool = false
 
-@description('Comma-separated Keycloak client ids (token azp) permitted on the centre ingest route. Empty answers 503.')
+@description('Comma-separated Keycloak client ids (token azp) for centre ingest; sets DEMI_CENTRE_CLIENTS.')
 param centreClients string = ''
 
-@description('Comma-separated extra token audiences accepted on the centre ingest route only.')
+@description('Comma-separated extra token audiences for centre ingest; sets DEMI_CENTRE_AUDIENCES.')
 param centreAudiences string = ''
 
-@description('Comma-separated realm-local usernames the centre routes treat as IDIR. The app refuses to boot prod with any.')
+@description('Comma-separated realm-local usernames for the centre; sets DEMI_CENTRE_LOCAL_USERS.')
 param centreLocalUsers string = ''
 
 // Empty keeps the API's backup gate closed, so every PDF title lease is refused. Set it only where
@@ -254,7 +254,7 @@ param enrichmentSources string = ''
 @description('Declare the Cosmos enrichment containers: wildfires, mines, regulatoryRecords.')
 param deployEnrichment bool = true
 
-@description('Declare the Cosmos `appLogins` container behind the centre routes.')
+@description('Declare the Cosmos `appLogins` container for the centre.')
 param deployCentreData bool = false
 
 // Prod's search service is deployed from azure/ai-search.prod.bicepparam, not here; a re-PUT from

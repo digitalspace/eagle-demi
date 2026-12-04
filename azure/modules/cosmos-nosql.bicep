@@ -27,7 +27,7 @@ param auditWorkspaceId string = ''
 @description('Declare the enrichment containers: wildfires, mines, regulatoryRecords. False leaves the environment without them.')
 param deployEnrichment bool = true
 
-@description('Declare the `appLogins` container behind the centre routes. False leaves the environment without it.')
+@description('Declare the `appLogins` container for the centre. False leaves the environment without it.')
 param deployCentreData bool = false
 
 var accountName = 'demi-cosmos-${environmentName}'
@@ -1210,7 +1210,6 @@ resource userDataContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/c
   }
 }
 
-// One row per user and app, id = app name, so the last-accessed time is a point upsert.
 resource appLoginsContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers@2024-11-15' = if (deployCentreData) {
   parent: database
   name: 'appLogins'

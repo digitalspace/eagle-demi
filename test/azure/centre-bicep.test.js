@@ -29,7 +29,7 @@ test('deployCentreData gates the appLogins container, partitioned on /userId', (
   assert.match(block.split('\n')[0], /= if \(deployCentreData\) \{$/,
     'appLogins must be gated on deployCentreData — prod runs no centre');
   assert.match(block, /partitionKey: \{\n\s+paths: \[\n\s+'\/userId'\n\s+\]/,
-    'the centre repository reads and upserts one user partition at a time');
+    'appLogins must be partitioned on /userId');
 });
 
 for (const [settingName, value] of [
@@ -61,5 +61,5 @@ for (const name of ['centreClients', 'centreAudiences', 'centreLocalUsers']) {
 test('test runs the centre: container, routes and an ingest client list', () => {
   assert.strictEqual(boolParam(TEST_PARAMS, 'deployCentreData', false), true);
   assert.strictEqual(boolParam(TEST_PARAMS, 'centreEnabled', false), true);
-  assert.notStrictEqual(stringParam(TEST_PARAMS, 'centreClients', ''), '', 'an empty list answers 503 on ingest');
+  assert.notStrictEqual(stringParam(TEST_PARAMS, 'centreClients', ''), '', 'test must set DEMI_CENTRE_CLIENTS');
 });

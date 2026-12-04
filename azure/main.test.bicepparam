@@ -203,8 +203,7 @@ param linkBaseUrl = 'https://test.projects.eao.gov.bc.ca'
 // eagle-agent-test is the service-account client the test agent uses to call the API.
 param allowedClients = 'eagle-admin-console,eagle-agent-test'
 
-// eagle-centre: the launchpad routes and its last-accessed ingest. The local users are the agent
-// identities, admitted as IDIR so the centre exit checks run without a person signing in.
+// eagle-centre settings. The local users are the agent identities the centre exit checks sign in as.
 param deployCentreData = true
 param centreEnabled = true
 param centreClients = 'eagle-admin-console,eagle-agent-test'
