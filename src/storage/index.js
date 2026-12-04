@@ -65,17 +65,8 @@ function backupKeyFor(key) {
   return `${BACKUP_PREFIX}${key}`;
 }
 
-/**
- * A short-lived URL that writes one exact object, never under `zips/` or `pdf-title-backup/`.
- * MinIO signs `contentMd5`; Azure checks the Content-MD5 header sent. Neither binds Content-Type.
- * The PUT must also send `uploadHeaders()`.
- *
- * @param {string} key  the recorded key, before any environment prefix
- * @param {object} [opts]
- * @param {number} [opts.expirySeconds=300]  1 to 300
- * @param {string} [opts.contentMd5]  base64 MD5 of the exact body the worker will PUT
- * @returns {Promise<string>}
- */
+/** A short-lived PUT URL for one exact key. MinIO signs `contentMd5`, Azure only checks the
+ *  Content-MD5 sent; neither binds Content-Type. The PUT must also send `uploadHeaders()`. */
 async function getUploadUrl(key, { expirySeconds = MAX_UPLOAD_EXPIRY_SECONDS, contentMd5 } = {}) {
   const fields = { key: String(key), expirySeconds };
   if (!isExactKey(key)) throw refuse('upload URL', 'not one exact key', fields);
@@ -121,13 +112,8 @@ async function copyObject(src, dest, { ifSourceEtag } = {}) {
   return result;
 }
 
-/**
- * Size, type and etag of a stored object, without reading it.
- * @param {string} key
- * @returns {Promise<{size: number, contentType: string|null, etag: string|null, contentMd5: string|null, versionId: string|null, lastModified: Date|null}|null>}
- *   null when absent; the etag is opaque, pass it back to copyObject on the same backend. contentMd5
- *   is hex, null when the store holds none (a multipart NRS object)
- */
+/** Size, type, opaque etag (pass it to copyObject on the same backend), hex contentMd5, versionId and
+ *  lastModified, or null when absent. contentMd5 is null for a multipart NRS object. */
 function statObject(key) {
   return backend.statObject(key);
 }
