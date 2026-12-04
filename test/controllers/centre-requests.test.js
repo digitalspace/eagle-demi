@@ -53,9 +53,10 @@ function setup(t, { env = {}, groups = [], members = [{ email: 'admin@example.ca
   return { store, lookups, audits };
 }
 
-function recordMail(t) {
+/** Records `<template> <to>` per send; `data` gets each send's template data. */
+function recordMail(t, data = []) {
   const sent = [];
-  t.mock.method(mail, 'sendMail', async (templateId, to) => { sent.push(`${templateId} ${to}`); return 'sent'; });
+  t.mock.method(mail, 'sendMail', async (templateId, to, values) => { sent.push(`${templateId} ${to}`); data.push(values); return 'sent'; });
   return sent;
 }
 
@@ -160,4 +161,43 @@ test('without the read client both routes answer 503', async (t) => {
   await requestCatalog({ user: CALLER }, catalog);
   assert.strictEqual(catalog.statusCode, 503);
   assert.strictEqual((await post('epic_track')).statusCode, 503);
+});
+
+test('when the Keycloak user read fails the request stands on the token\'s name and address', async (t) => {
+  const { store } = setup(t, { env: { DEMI_CENTRE_MAIL: 'true' } });
+  t.mock.method(keycloakAdmin, 'getUser', async () => { throw new Error('centre keycloak user failed status=500'); });
+  const data = [];
+  const sent = recordMail(t, data);
+
+  const res = await post('epic_track', { ...CALLER, email: 'token@example.ca' });
+
+  assert.strictEqual(res.statusCode, 201);
+  assert.strictEqual([...store.values()][0].username, '');
+  assert.ok(sent.includes('centre-access-request-submitted token@example.ca'));
+  assert.ok(data.every(values => values.userName === 'Pat Lee'));
+});
+
+test('a user Keycloak does not know and a token without name or email still makes a request', async (t) => {
+  setup(t, { env: { DEMI_CENTRE_MAIL: 'true' } });
+  t.mock.method(keycloakAdmin, 'getUser', async () => null);
+  const data = [];
+  const sent = recordMail(t, data);
+
+  const res = await post('epic_track', { sub: SUB });
+
+  assert.strictEqual(res.statusCode, 201);
+  assert.ok(!sent.some(line => line.startsWith('centre-access-request-submitted')), 'no address, no requester mail');
+  assert.ok(data.length > 0 && data.every(values => values.userName === ''));
+});
+
+test('a Keycloak user without first or last name is named by their username', async (t) => {
+  setup(t, { env: { DEMI_CENTRE_MAIL: 'true' } });
+  t.mock.method(keycloakAdmin, 'getUser', async () => ({ id: SUB, username: 'plee@idir', email: 'pat@example.ca' }));
+  const data = [];
+  recordMail(t, data);
+
+  const res = await post('epic_track', { sub: SUB });
+
+  assert.strictEqual(res.statusCode, 201);
+  assert.ok(data.length > 0 && data.every(values => values.userName === 'plee@idir'));
 });

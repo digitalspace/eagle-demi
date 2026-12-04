@@ -46,3 +46,32 @@ test('a second decision fails with the delete\'s status', async (t) => {
     err => err.statusCode === 404
   );
 });
+
+test('a pending row a concurrent call wrote first is returned with created false', async (t) => {
+  t.mock.method(cosmos, 'create', async () => { throw Object.assign(new Error('conflict'), { code: 409 }); });
+  t.mock.method(cosmos, 'readItem', async (container, id, pk) => (id === PENDING.id && pk === 'epic_track' ? PENDING : null));
+
+  const { request, created } = await accessRequests.createPending({ appName: 'epic_track', userId: 'u1', username: 'plee@idir' });
+
+  assert.strictEqual(created, false);
+  assert.strictEqual(request, PENDING);
+});
+
+test('findById reads one partition when given the app and queries across partitions without it', async (t) => {
+  const reads = [];
+  const queries = [];
+  t.mock.method(cosmos, 'readItem', async (...args) => { reads.push(args); return PENDING; });
+  t.mock.method(cosmos, 'queryFirst', async (...args) => { queries.push(args); return PENDING; });
+
+  await accessRequests.findById(PENDING.id, 'epic_track');
+  assert.deepStrictEqual(reads, [['accessRequests', PENDING.id, 'epic_track']]);
+  assert.strictEqual(queries.length, 0);
+
+  await accessRequests.findById(PENDING.id);
+  assert.strictEqual(reads.length, 1);
+  assert.strictEqual(queries.length, 1);
+  const [container, spec, options] = queries[0];
+  assert.strictEqual(container, 'accessRequests');
+  assert.deepStrictEqual(spec.parameters, [{ name: '@id', value: PENDING.id }]);
+  assert.strictEqual(options, undefined, 'no partition key: the read crosses partitions');
+});

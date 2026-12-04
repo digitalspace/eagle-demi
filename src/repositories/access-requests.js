@@ -10,7 +10,7 @@ const cosmos = require('../db/cosmos-nosql');
 
 const CONTAINER = 'accessRequests';
 
-const STATUS = Object.freeze({ PENDING: 'PENDING', APPROVED: 'APPROVED', REJECTED: 'REJECTED', CANCELLED: 'CANCELLED' });
+const STATUS = Object.freeze({ PENDING: 'PENDING', APPROVED: 'APPROVED', REJECTED: 'REJECTED' });
 
 // The app is in the id as well as the partition, so an id alone names one request.
 const pendingId = (appName, userId) => `pending:${appName}:${userId}`;
