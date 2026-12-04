@@ -10,6 +10,7 @@ const {
   requireWrite, requireAdmin, requireRole, requireEagleMirror, requireEngageWriter, requirePdfTitleWorker
 } = require('../middleware/require-roles');
 const { credentialsMiddleware } = require('../middleware/credentials');
+const { centreSession, centreIngest } = require('../middleware/centre-auth');
 const { isDevOrTest } = require('../domain/track-work-staff');
 // The sealed compartment's own verifier. NOT authMiddleware — see middleware/sealed-auth.js.
 const sealedAuth = require('../middleware/sealed-auth');
@@ -49,6 +50,8 @@ const groupController = () => require('../controllers/nosql/group');
 const inspectionController = () => require('../controllers/nosql/inspection');
 const commentExportController = () => require('../controllers/nosql/comment-export');
 const reportController = () => require('../controllers/report');
+const eaoAnalyticsController = () => require('../controllers/eao-analytics');
+const centreController = () => require('../controllers/centre');
 
 // Liveness only: says nothing about the database, and stays inline so the probe requires nothing.
 const liveness = (req, res) => res.json({ status: 'ok' });
@@ -358,6 +361,17 @@ if (isDevOrTest(config.environmentName)) {
     { method: 'get', path: '/workplans', guards: [authMiddleware, credentialsMiddleware], load: () => require('../controllers/nosql/works-staff').getWorkplans },
     { method: 'get', path: '/me/workplans-view', guards: [authMiddleware], load: () => userDataController().getWorkplansView },
     { method: 'put', path: '/me/workplans-view', guards: [authMiddleware], load: () => userDataController().putWorkplansView }
+  );
+}
+
+// Not mounted unless DEMI_CENTRE_ENABLED is true, so these paths 404 like any unknown path.
+if (config.centreEnabled) {
+  routes.push(
+    { method: 'post', path: '/eao-analytics', guards: [centreIngest], load: () => eaoAnalyticsController().recordLogin },
+    // Every user's login times, so sysadmin only.
+    { method: 'get', path: '/eao-analytics', guards: [authMiddleware, requireRole('sysadmin')], load: () => eaoAnalyticsController().listLogins },
+    { method: 'get', path: '/centre/applications', guards: [centreSession], load: () => centreController().applications },
+    { method: 'get', path: '/centre/me', guards: [centreSession], load: () => centreController().me }
   );
 }
 

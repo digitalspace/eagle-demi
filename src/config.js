@@ -47,7 +47,7 @@ function secretFromEnv(name) {
   return '';
 }
 
-/** A comma list of registry principals. Unset takes `fallback`; set but empty is nobody. */
+/** A comma list (registry principals, clients, user ids). Unset takes `fallback`; set but empty is nobody. */
 function principalsFromEnv(name, fallback = '') {
   const raw = process.env[name];
   return (raw === undefined ? fallback : raw).split(',').map(s => s.trim()).filter(Boolean);
@@ -199,8 +199,7 @@ const config = {
   projectSummaryNationChunks: parseInt(process.env.PROJECT_SUMMARY_NATION_CHUNKS || '40', 10),
   // Per-document cap, so one roster-like document cannot fill the set and cite nations never
   // consulted on the project.
-  projectSummaryNationChunksPerDoc:
-    parseInt(process.env.PROJECT_SUMMARY_NATION_CHUNKS_PER_DOC || '4', 10),
+  projectSummaryNationChunksPerDoc: parseInt(process.env.PROJECT_SUMMARY_NATION_CHUNKS_PER_DOC || '4', 10),
 
   // Source for the `federal` section when DEMI holds no Decision Statement: `iaac` reads the public
   // registry (src/ai/federal-source.js), `off` is the kill switch.
@@ -252,6 +251,11 @@ const config = {
   environmentName:       process.env.ENVIRONMENT || 'dev',
   // Keycloak clients (azp) allowed at all. Empty admits every client; see the boot guard below.
   allowedClients:        (process.env.DEMI_ALLOWED_CLIENTS || '').split(',').map(s => s.trim()).filter(Boolean),
+  // Read by middleware/centre-auth.js. Local users count as IDIR: test only, see the boot guard below.
+  centreEnabled:         process.env.DEMI_CENTRE_ENABLED === 'true',
+  centreClients:         principalsFromEnv('DEMI_CENTRE_CLIENTS'),
+  centreAudiences:       principalsFromEnv('DEMI_CENTRE_AUDIENCES'),
+  centreLocalUsers:      principalsFromEnv('DEMI_CENTRE_LOCAL_USERS').map(u => u.toLowerCase()),
   // Registry row ids for PUT /eagle/*. Unset means eagle-api through APIM; set but empty means
   // nobody, so blanking the setting closes the mirror.
   get eagleMirrorPrincipals() { return principalsFromEnv('DEMI_EAGLE_MIRROR_PRINCIPALS', 'apim:eagle-api'); },
@@ -393,21 +397,17 @@ config.sourceMinioAccess = secretFromEnv('SOURCE_MINIO_ACCESS_KEY');
 config.sourceMinioSecret = secretFromEnv('SOURCE_MINIO_SECRET_KEY');
 config.sourceMinioHost = process.env.SOURCE_MINIO_HOST || config.minioHost;
 config.sourceMinioPort = intFromEnv('SOURCE_MINIO_PORT', config.minioPort);
-config.sourceMinioSsl = process.env.SOURCE_MINIO_USE_SSL
-  ? process.env.SOURCE_MINIO_USE_SSL === 'true' : config.minioSsl;
+config.sourceMinioSsl = process.env.SOURCE_MINIO_USE_SSL ? process.env.SOURCE_MINIO_USE_SSL === 'true' : config.minioSsl;
 
 // Only dev and local may admit every client, so an unknown ENVIRONMENT name counts as deployed.
-if (config.environmentName !== 'dev' && config.environmentName !== 'local' &&
-    config.allowedClients.length === 0) {
-  throw new Error(
-    `DEMI_ALLOWED_CLIENTS must name at least one Keycloak client in ${config.environmentName}.`
-  );
+if (!['dev', 'local'].includes(config.environmentName) && config.allowedClients.length === 0) {
+  throw new Error(`DEMI_ALLOWED_CLIENTS must name at least one Keycloak client in ${config.environmentName}.`);
 }
+// Same deny-unless-known rule: a realm-local user passing as IDIR is a test aid only.
+if (!['dev', 'local', 'test'].includes(config.environmentName) && config.centreLocalUsers.length > 0) throw new Error(`DEMI_CENTRE_LOCAL_USERS must be empty in ${config.environmentName}.`);
 
 // A typo in EDGE_GATE would otherwise switch the gate off without a word.
-if (!EDGE_GATE_MODES.includes(config.edgeGate)) {
-  throw new Error(`EDGE_GATE must be empty, 'log' or 'enforce', got '${config.edgeGate}'.`);
-}
+if (!EDGE_GATE_MODES.includes(config.edgeGate)) throw new Error(`EDGE_GATE must be empty, 'log' or 'enforce', got '${config.edgeGate}'.`);
 
 // A typo would otherwise hide that source's works without a word.
 const badSource = config.worksReadSources.find(source => !['track', 'sheet', 'demi'].includes(source));

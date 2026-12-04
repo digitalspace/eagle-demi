@@ -80,6 +80,10 @@ const UNGATED = {
     'and the controller only ever passes the caller\'s own token username, so a row of another ' +
     'user is unreachable rather than filtered out. Rows carry no read[] and no tier can see part ' +
     'of one, so there is nothing for visibilityFor or canRead to compose.',
+  'app-logins.js':
+    'Login times, not application data: rows carry no read[]. The POST writes only the caller\'s ' +
+    'own partition (the controller refuses any other body user); listForUser takes the owner like ' +
+    'userdata.js, and listAll serves only GET /eao-analytics, which is sysadmin-gated.',
   'works.js':
     'Never a response source. Rows are read only to build or derive a project field after the ' +
     'caller holds that project\'s row: a canRead-gated read on the response path, or a ' +
