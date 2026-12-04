@@ -47,6 +47,12 @@ test('centre mail is on only when DEMI_CENTRE_MAIL is the exact string true', (t
   assert.deepStrictEqual(['', 'false', 'TRUE', '1', 'true'].map(read), [false, false, false, false, true]);
 });
 
+// Callers append paths, so a slash-ended setting would build `//` links and API URLs.
+test('the centre site and Submit API URLs drop trailing slashes', (t) => {
+  useEnv(t, { DEMI_CENTRE_WEB_URL: 'https://centre.example/ ', DEMI_CENTRE_SUBMIT_API_URL: 'https://submit.example/api//' });
+  assert.deepStrictEqual([centre.webUrl, centre.submitApiUrl], ['https://centre.example', 'https://submit.example/api']);
+});
+
 // EPIC.centre's values; none of these is set in bicep.
 test('the TLS check code defaults match EPIC.centre', () => {
   for (const name of ['CENTRE_SSL_NOTICE_DAYS', 'CENTRE_SSL_FAILING_NOTICE_HOURS', 'CENTRE_SSL_PLATFORM_DOMAINS', 'CENTRE_SSL_CHECK_TIMEOUT_MS']) {
