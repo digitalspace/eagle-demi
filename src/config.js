@@ -86,6 +86,8 @@ const config = {
   // Keyless (managed identity). Each environment has its own container, so no key prefix exists.
   azureStorageAccount:   process.env.AZURE_STORAGE_ACCOUNT || '',
   azureStorageContainer: process.env.AZURE_STORAGE_CONTAINER || '',
+  // Same account: one zero-byte record per key for the NRS sync (src/storage/store-sync.js).
+  storeSyncStateContainer: process.env.STORE_SYNC_STATE_CONTAINER || '',
 
   // Checked before any in-place rewrite of an original. Empty: the check refuses every object.
   backupAccount:   process.env.BACKUP_ACCOUNT || '',
@@ -414,9 +416,7 @@ const badSource = config.worksReadSources.find(source => !['track', 'sheet', 'de
 if (badSource !== undefined) throw new Error(`WORKS_READ_SOURCES: '${badSource}' is not track, sheet or demi.`);
 
 // With Keycloak off every Bearer token is refused, so a deployed API would serve no signed-in user.
-if ((config.environmentName === 'test' || config.environmentName === 'prod') && !config.keycloakEnabled) {
-  throw new Error(`KEYCLOAK_ENABLED cannot be false in ${config.environmentName}.`);
-}
+if (['test', 'prod'].includes(config.environmentName) && !config.keycloakEnabled) throw new Error(`KEYCLOAK_ENABLED cannot be false in ${config.environmentName}.`);
 
 // Getter secrets read once at load so an unresolved one makes the boot report; the values are discarded.
 for (const name of ['ADMIN_API_KEY', 'DEMI_CENTRE_KC_READ_CLIENT_SECRET', 'DEMI_CENTRE_KC_MANAGE_CLIENT_SECRET']) secretFromEnv(name);

@@ -15,6 +15,7 @@ const { createCredential } = require('../utils/azure-credential');
 const { logger } = require('../utils/logger');
 const { mapLimit } = require('../utils/worker-pool');
 const { isNotFound, eachRow, clientFor, readPartition } = require('./backfill-objects');
+const { blockId } = require('../storage/azureBlob');
 
 const TAG = '[backup]';
 const BLOCK_SIZE = 16 * 1024 * 1024;
@@ -41,8 +42,9 @@ const FLAGS = {
   '--bucket': 'bucket', '--out': 'out', '--account': 'account', '--container': 'container',
   '--manifest-container': 'manifestContainer', '--restore-container': 'restoreContainer',
   '--bucket-list': 'bucketList', '--rows': 'rows', '--bucket-missing': 'bucketMissing',
-  '--missing-out': 'missingOut', '--env': 'env', '--drill-list': 'drillList'
+  '--missing-out': 'missingOut', '--env': 'env', '--drill-list': 'drillList', '--sync-state': 'syncState', '--tier': 'tier'
 };
+const TIERS = ['Hot', 'Cool', 'Cold', 'Archive'];
 
 function parseArgs(argv) {
   const [command, ...rest] = argv;
@@ -52,7 +54,7 @@ function parseArgs(argv) {
   const args = {
     command, live: false, check: false, concurrency: 8, limit: 0, sample: 20,
     container: 'originals', manifestContainer: 'manifests', restoreContainer: 'restore',
-    excludePrefixes: []
+    tier: 'Archive', excludePrefixes: []
   };
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i];
@@ -73,14 +75,17 @@ function parseArgs(argv) {
   for (const name of REQUIRED[command]) {
     if (!args[name]) throw new Error(`${TAG} ${command} needs --${name.replace(/[A-Z]/g, c => `-${c.toLowerCase()}`)}`);
   }
-  if (args.account && !ACCOUNT_NAME.test(args.account)) {
-    throw new Error(`${TAG} --account is not a storage account name`);
-  }
+  checkValues(args);
+  return args;
+}
+
+function checkValues(args) {
+  if (args.account && !ACCOUNT_NAME.test(args.account)) throw new Error(`${TAG} --account is not a storage account name`);
+  if (!TIERS.includes(args.tier)) throw new Error(`${TAG} --tier must be one of: ${TIERS.join(', ')}`);
   for (const n of ['concurrency', 'sample']) {
     if (!Number.isInteger(args[n]) || args[n] < 1) throw new Error(`${TAG} --${n} must be 1 or more`);
   }
   if (!Number.isInteger(args.limit) || args.limit < 0) throw new Error(`${TAG} --limit must be 0 or more`);
-  return args;
 }
 
 /** Strip anything that could carry a credential before it reaches a log line. */
@@ -117,7 +122,6 @@ async function withBackoff(fn, sleep) {
 const stripQuotes = etag => String(etag || '').replace(/"/g, '');
 // Only a plain single-part ETag is the content MD5; multipart ("-N") and anything else is not.
 const isMd5Etag = etag => /^[0-9a-f]{32}$/.test(etag);
-const blockId = i => Buffer.from(String(i).padStart(6, '0')).toString('base64');
 const md5Hex = bytes => (bytes ? Buffer.from(bytes).toString('hex') : '');
 
 /** Splits rows into kept and excluded by key prefix, totalling what was excluded. */
@@ -137,17 +141,10 @@ function splitExcluded(rows, prefixes, keyOf, sizeOf) {
 const exclusionNote = (prefixes, totals) =>
   prefixes.length ? ` excluded=${JSON.stringify({ prefixes, ...totals })}` : '';
 
-function readJsonl(file) {
-  return fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line));
-}
-
-function readLines(file) {
-  return fs.readFileSync(file, 'utf8').split('\n').map(l => l.trim()).filter(Boolean);
-}
-
-function writeJsonl(file, rows) {
+const readJsonl = file => fs.readFileSync(file, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line));
+const readLines = file => fs.readFileSync(file, 'utf8').split('\n').map(l => l.trim()).filter(Boolean);
+const writeJsonl = (file, rows) =>
   fs.writeFileSync(file, rows.map(r => JSON.stringify(r)).join('\n') + (rows.length ? '\n' : ''));
-}
 
 function defaultSource() {
   // The source credential when one is set, otherwise this environment's own bucket credential.
@@ -255,9 +252,10 @@ async function readSource(ctx, key, stage) {
 
 class Mismatch extends Error {}
 
+/** `entry.ifMatch`: overwrite only at that etag, else create only. `ctx.metadata === false`: no archive metadata. */
 async function copyOne(ctx, entry) {
   const blob = ctx.originals.getBlockBlobClient(entry.key);
-  if (await blob.exists()) return { outcome: 'present' };
+  if (!entry.ifMatch && await blob.exists()) return { outcome: 'present' };
   if (!ctx.live) return { outcome: 'planned' };
 
   let stat;
@@ -284,20 +282,15 @@ async function copyOne(ctx, entry) {
 
   try {
     await blob.commitBlockList(read.blockIds, {
-      tier: 'Archive',
-      conditions: { ifNoneMatch: '*' },
+      tier: ctx.tier || 'Archive',
+      conditions: entry.ifMatch ? { ifMatch: entry.ifMatch } : { ifNoneMatch: '*' },
       blobHTTPHeaders: {
         blobContentMD5: read.md5,
         blobContentType: (stat.metaData && stat.metaData['content-type']) || 'application/octet-stream'
       },
-      metadata: {
-        sourcebucket: ctx.bucket,
-        sourceetag: etag,
-        md5: read.md5.toString('hex'),
-        sha256: read.sha256,
-        size: String(read.size),
-        documentids: shortIds(entry.documentIds),
-        copiedat: ctx.now().toISOString()
+      metadata: ctx.metadata === false ? undefined : {
+        sourcebucket: ctx.bucket, sourceetag: etag, md5: read.md5.toString('hex'), sha256: read.sha256,
+        size: String(read.size), documentids: shortIds(entry.documentIds), copiedat: ctx.now().toISOString()
       }
     });
   } catch (err) {
@@ -305,7 +298,7 @@ async function copyOne(ctx, entry) {
     if (err.statusCode === 409 || err.statusCode === 412) return { outcome: 'present' };
     throw err;
   }
-  return { outcome: 'copied', bytes: read.size };
+  return { outcome: 'copied', bytes: read.size, md5: read.md5.toString('hex'), etag };
 }
 
 function copySummaryLine(s) {
@@ -322,14 +315,17 @@ async function copy(args, deps) {
   if (args.limit) entries = entries.slice(0, args.limit);
 
   const originals = deps.containerFor(args.container);
-  if (args.live && !(await originals.exists())) {
+  const syncState = args.syncState && deps.containerFor(args.syncState);
+  for (const [name, c] of [[args.container, originals], [args.syncState, syncState]]) {
     // Never created here: a typo would otherwise become an empty container without retention.
-    throw new Error(`${TAG} container ${args.container} not found in account ${args.account}; ` +
-      'the backup storage infrastructure must be deployed first');
+    if (args.live && c && !(await c.exists())) {
+      throw new Error(`${TAG} container ${name} not found in account ${args.account}; ` +
+        'the backup storage infrastructure must be deployed first');
+    }
   }
   const ctx = {
-    originals, source: deps.source, bucket: args.bucket, live: args.live,
-    blockSize: deps.blockSize || BLOCK_SIZE, now: deps.now
+    originals, source: deps.source, bucket: args.bucket, live: args.live, tier: args.tier,
+    metadata: !syncState, blockSize: deps.blockSize || BLOCK_SIZE, now: deps.now
   };
   const summary = {
     mode: args.live ? 'live' : 'dry-run', total: entries.length,
@@ -340,7 +336,9 @@ async function copy(args, deps) {
 
   await mapLimit(entries, args.concurrency, async (entry) => {
     try {
-      const { outcome, bytes = 0 } = await withBackoff(() => copyOne(ctx, entry), deps.sleep);
+      const { outcome, bytes = 0, md5, etag } = await withBackoff(() => copyOne(ctx, entry), deps.sleep);
+      // The sync then knows the key came from NRS and both sides were in step at this copy.
+      if (syncState && outcome === 'copied') await deps.writeRecord(syncState, entry.key, { azuremd5: md5, nrsetag: etag, origin: 'nrs' });
       summary[outcome]++;
       summary.bytes += bytes;
       if (outcome === 'missingInSource') missing.push(entry.key);
@@ -586,6 +584,8 @@ async function run(argv, deps = {}) {
   };
   if (!d.source && (args.command === 'list-bucket' || args.command === 'copy')) d.source = defaultSource();
   if (!d.containerFor && args.account) d.containerFor = defaultContainers(args.account);
+  // Required here, not at the top: store-sync requires this module.
+  if (args.syncState && !d.writeRecord) d.writeRecord = require('../storage/store-sync').writeRecord;
 
   if (args.command === 'list-bucket') return listBucket(args, d);
   if (args.command === 'export-rows') return exportRows(args, d);

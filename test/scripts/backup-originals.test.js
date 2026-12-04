@@ -111,8 +111,8 @@ function fakeAzure() {
           },
           async upload(body, length, opts) {
             writes.push(['upload', cname, name]);
-            if (c.blobs.has(name) && opts.conditions.ifNoneMatch === '*') throw Object.assign(new Error('exists'), { statusCode: 409 });
-            c.blobs.set(name, { body, tier: 'Cool', metadata: {} });
+            if (c.blobs.has(name) && opts.conditions && opts.conditions.ifNoneMatch === '*') throw Object.assign(new Error('exists'), { statusCode: 409 });
+            c.blobs.set(name, { body, tier: 'Cool', metadata: opts.metadata || {} });
           },
           async beginCopyFromURL(url, opts) {
             writes.push(['copy', cname, name]);
@@ -197,6 +197,25 @@ test('copy commits each object to Archive, create-only, with Content-MD5 and all
     sourcebucket: BUCKET, sourceetag: md5(PDF), md5: md5(PDF), sha256: sha256(PDF),
     size: String(PDF.length), documentids: 'doc1,doc2', copiedat: NOW.toISOString()
   });
+});
+
+test('copy --tier Hot --sync-state commits without archive metadata and records each copied key', async (t) => {
+  const objects = { 'p1/a.pdf': { body: PDF }, 'p1/b.pdf': { body: OTHER } };
+  const s = setup(t, objects);
+  const azure = fakeAzure();
+  azure.originals.blobs.set('p1/b.pdf', { body: OTHER, tier: 'Hot', metadata: {} });
+  const result = await run(s.copyArgs('--live', '--tier', 'Hot', '--sync-state', 'sync-state-test'),
+    deps(fakeSource(objects), azure));
+
+  const blob = azure.originals.blobs.get('p1/a.pdf');
+  assert.strictEqual(result.exitCode, 0);
+  assert.strictEqual(blob.tier, 'Hot');
+  assert.strictEqual(blob.metadata, undefined);
+  const records = azure.writes.filter(([op, c]) => op === 'upload' && c === 'sync-state-test');
+  assert.deepStrictEqual(records, [['upload', 'sync-state-test', 'p1/a.pdf']], 'a blob already there gets no record');
+  const recorded = [];
+  for await (const item of azure.containerFor('sync-state-test').listBlobsFlat()) recorded.push(item.metadata);
+  assert.deepStrictEqual(recorded, [{ azuremd5: md5(PDF), nrsetag: md5(PDF), origin: 'nrs' }]);
 });
 
 test('copy stages blocks but never commits when the MD5 does not match the source ETag', async (t) => {
@@ -678,4 +697,5 @@ test('parseArgs refuses an unknown subcommand and an account name that is not on
   assert.throws(() => parseArgs(['backup']), /first argument/);
   assert.throws(() => parseArgs(['drill', '--account', 'evil.example.com/x', '--drill-list', 'd']), /storage account/);
   assert.throws(() => parseArgs(['list-bucket', '--bucket', 'b', '--out', 'o', '--exclude-prefix']), /needs a prefix/);
+  assert.throws(() => parseArgs(['list-bucket', '--bucket', 'b', '--out', 'o', '--tier', 'hot']), /--tier/);
 });

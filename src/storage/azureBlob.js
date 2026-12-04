@@ -350,5 +350,6 @@ module.exports = {
   ...defaultStore,
   uploadHeaders,
   createBlobClientFor,
+  blockId,
   DELEGATION_KEY_TTL_MS
 };
