@@ -84,6 +84,10 @@ const UNGATED = {
     'Login times, not application data: rows carry no read[]. The POST writes only the caller\'s ' +
     'own partition (the controller refuses any other body user); listForUser takes the owner like ' +
     'userdata.js, and listAll serves only GET /eao-analytics, which is sysadmin-gated.',
+  'access-requests.js':
+    'Requests to join a Keycloak app group, not application data: rows carry no read[]. The ' +
+    'requester routes read and write only rows under the caller\'s own sub. Reads of other users\' ' +
+    'rows serve the centre admin routes, which check app admin from Keycloak groups in the handler.',
   'works.js':
     'Never a response source. Rows are read only to build or derive a project field after the ' +
     'caller holds that project\'s row: a canRead-gated read on the response path, or a ' +
