@@ -1,0 +1,70 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert');
+const path = require('path');
+const { spawnSync } = require('node:child_process');
+
+const config = require('../../src/config');
+const { centre } = require('../../src/centre/settings');
+const { useEnv } = require('../helpers/sync-out-eagle');
+
+const UNRESOLVED = '@Microsoft.KeyVault(SecretUri=https://x.vault.azure.net/secrets/y)';
+
+for (const [name, key] of [
+  ['DEMI_CENTRE_KC_READ_CLIENT_SECRET', 'kcReadClientSecret'],
+  ['DEMI_CENTRE_KC_MANAGE_CLIENT_SECRET', 'kcManageClientSecret'],
+]) {
+  test(`${name} unresolved reads as unset and is named, never as the reference text`, (t) => {
+    useEnv(t, { [name]: UNRESOLVED });
+    assert.strictEqual(centre[key], '');
+    assert.ok(config.unresolvedSecrets.includes(name), `${name} must be reported as unresolved`);
+  });
+
+  test(`${name} resolved passes through`, (t) => {
+    useEnv(t, { [name]: 'a-real-secret' });
+    assert.strictEqual(centre[key], 'a-real-secret');
+  });
+}
+
+// A child, because the report is written once when config and the logger first load.
+test('the boot report names both unresolved centre secrets and never prints the reference', () => {
+  const env = { ...process.env, DEMI_CENTRE_KC_READ_CLIENT_SECRET: UNRESOLVED, DEMI_CENTRE_KC_MANAGE_CLIENT_SECRET: UNRESOLVED };
+  delete env.ENVIRONMENT;
+  const res = spawnSync(process.execPath, ['-e', "require('./src/config'); require('./src/utils/logger');"],
+    { cwd: path.resolve(__dirname, '..', '..'), encoding: 'utf8', timeout: 60000, env });
+  const output = `${res.stdout}${res.stderr}`;
+  assert.strictEqual(res.status, 0, output);
+  assert.match(output, /DEMI_CENTRE_KC_READ_CLIENT_SECRET/);
+  assert.match(output, /DEMI_CENTRE_KC_MANAGE_CLIENT_SECRET/);
+  assert.doesNotMatch(output, /vault\.azure\.net/, 'the value must never be logged');
+});
+
+// Azure sets DEMI_CENTRE_MAIL as '' while it is off.
+test('centre mail is on only when DEMI_CENTRE_MAIL is the exact string true', (t) => {
+  useEnv(t, { DEMI_CENTRE_MAIL: '' });
+  const read = (value) => { process.env.DEMI_CENTRE_MAIL = value; return centre.mail; };
+  assert.deepStrictEqual(['', 'false', 'TRUE', '1', 'true'].map(read), [false, false, false, false, true]);
+});
+
+// Callers append paths, so a slash-ended setting would build `//` links and API URLs.
+test('the centre site and Submit API URLs drop trailing slashes', (t) => {
+  useEnv(t, { DEMI_CENTRE_WEB_URL: 'https://centre.example/ ', DEMI_CENTRE_SUBMIT_API_URL: 'https://submit.example/api//' });
+  assert.deepStrictEqual([centre.webUrl, centre.submitApiUrl], ['https://centre.example', 'https://submit.example/api']);
+});
+
+// EPIC.centre's values; none of these is set in bicep.
+test('the TLS check code defaults match EPIC.centre', () => {
+  for (const name of ['CENTRE_SSL_NOTICE_DAYS', 'CENTRE_SSL_FAILING_NOTICE_HOURS', 'CENTRE_SSL_PLATFORM_DOMAINS', 'CENTRE_SSL_CHECK_TIMEOUT_MS']) {
+    assert.strictEqual(process.env[name], undefined, `${name} leaked into the test environment`);
+  }
+  const { sslNoticeDays, sslFailingNoticeHours, sslPlatformDomains, sslCheckTimeoutMs } = centre;
+  assert.deepStrictEqual(
+    { sslNoticeDays, sslFailingNoticeHours, sslPlatformDomains, sslCheckTimeoutMs },
+    { sslNoticeDays: [60, 30, 14, 7, 1], sslFailingNoticeHours: 24, sslPlatformDomains: ['devops.gov.bc.ca'], sslCheckTimeoutMs: 10000 });
+});
+
+test('a notice day that is not a whole number throws instead of dropping that notice', (t) => {
+  useEnv(t, { CENTRE_SSL_NOTICE_DAYS: '60,thirty' });
+  assert.throws(() => centre.sslNoticeDays, /CENTRE_SSL_NOTICE_DAYS.*'thirty'/);
+});

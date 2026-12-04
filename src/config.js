@@ -418,11 +418,11 @@ if ((config.environmentName === 'test' || config.environmentName === 'prod') && 
   throw new Error(`KEYCLOAK_ENABLED cannot be false in ${config.environmentName}.`);
 }
 
-// Read once at load so an unresolved ADMIN_API_KEY makes the boot report; the value is discarded.
-secretFromEnv('ADMIN_API_KEY');
+// Getter secrets read once at load so an unresolved one makes the boot report; the values are discarded.
+for (const name of ['ADMIN_API_KEY', 'DEMI_CENTRE_KC_READ_CLIENT_SECRET', 'DEMI_CENTRE_KC_MANAGE_CLIENT_SECRET']) secretFromEnv(name);
 
-// Read by src/utils/rotating-secret.js, which takes APIM_GATEWAY_SECRET per request.
-config.secretFromEnv = secretFromEnv;
+// For readers that take a setting per call: src/utils/rotating-secret.js and src/centre/settings.js.
+Object.assign(config, { secretFromEnv, principalsFromEnv, intFromEnv, envTrim });
 // Which settings came back as an unresolved reference. src/utils/logger.js reports the names.
 config.unresolvedSecrets = unresolvedSecrets;
 

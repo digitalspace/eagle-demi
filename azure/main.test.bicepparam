@@ -210,6 +210,17 @@ param centreClients = 'eagle-admin-console,eagle-agent-test'
 param centreAudiences = 'epic-centre'
 // Keycloak user ids (token sub) of test users eagle-agent-test-staff and eagle-agent-test-plain.
 param centreLocalUsers = 'f8fb05eb-293b-408d-a2eb-b73851cdfcc8,b60d1a25-6386-4a5c-bb3c-263a81ff95aa'
+// Front Door host from eagle-edge's edgeEndpointHostNames output.
+var centreTestSite = 'https://eagle-centre-test-cubshzbydzescra2.a02.azurefd.net'
+param centreWebUrl = centreTestSite
+// Each client id stays empty until its client exists and its secret is in demi-kv-test.
+param centreKcReadClientId = ''
+param centreKcManageClientId = ''
+param centreDstEmail = ''
+// Empty until the Submit test API host is known.
+param centreSubmitApiUrl = ''
+param centreSslCheckSchedule = '0 0 13 * * *'
+param centreSslRecipients = ''
 
 // The test realm's eagle-admin-console client has an audience mapper for demi-api (measured
 // 2026-10-16: aud is ["demi-api","epictrack-web","account"]). Prod has the same mapper.
@@ -312,10 +323,10 @@ param analyticsBackendUrl = 'https://analytics-api-fc-test.azurewebsites.net'
 param analyticsDcrEndpoint = 'https://analytics-dcr-test-akm7-canadacentral.logs.z1.ingest.monitor.azure.com'
 param analyticsDcrImmutableId = 'dcr-f14d018cfbcf4b59945cbfeb0ce09a2e'
 param analyticsWorkspaceCustomerId = '3d9b7393-bec2-4f06-bb5f-87887b72c4ef'
-// eagle-centre calls the query and dashboard routes with a Keycloak bearer. Its Front Door host
-// comes from eagle-edge's edgeEndpointHostNames output; localhost is the eagle-centre dev server.
+// eagle-centre calls the query and dashboard routes with a Keycloak bearer. localhost is the
+// eagle-centre dev server.
 param analyticsBrowserOrigins = [
-  'https://eagle-centre-test-cubshzbydzescra2.a02.azurefd.net'
+  centreTestSite
   'http://localhost:4200'
 ]
 // Submit; Compliance, Conditions and Track on the shared host; Track's own host; Engage (two hosts).

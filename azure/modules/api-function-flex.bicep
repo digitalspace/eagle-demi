@@ -131,6 +131,36 @@ param centreAudiences string = ''
 @description('Comma-separated Keycloak user ids (token sub) of realm-local test users for the centre; sets DEMI_CENTRE_LOCAL_USERS.')
 param centreLocalUsers string = ''
 
+@description('Keycloak client id the centre reads groups and users with; sets DEMI_CENTRE_KC_READ_CLIENT_ID. Empty is off.')
+param centreKcReadClientId string = ''
+
+@description('Key Vault URI of that client secret. Empty leaves DEMI_CENTRE_KC_READ_CLIENT_SECRET blank.')
+param centreKcReadSecretUri string = ''
+
+@description('Keycloak client id the centre changes group membership and users with; sets DEMI_CENTRE_KC_MANAGE_CLIENT_ID. Empty is off.')
+param centreKcManageClientId string = ''
+
+@description('Key Vault URI of that client secret. Empty leaves DEMI_CENTRE_KC_MANAGE_CLIENT_SECRET blank.')
+param centreKcManageSecretUri string = ''
+
+@description('Centre mail switch; sets DEMI_CENTRE_MAIL to true, or empty when off.')
+param centreMail bool = false
+
+@description('Address of the team that gets every centre access request; sets DEMI_CENTRE_DST_EMAIL. Empty skips that mail.')
+param centreDstEmail string = ''
+
+@description('Base URL of the eagle-centre site, linked from centre mail; sets DEMI_CENTRE_WEB_URL.')
+param centreWebUrl string = ''
+
+@description('Base URL of the Submit API the centre updates on grant and revoke; sets DEMI_CENTRE_SUBMIT_API_URL. Empty skips those calls.')
+param centreSubmitApiUrl string = ''
+
+@description('NCRONTAB schedule for the centre TLS check; sets CENTRE_SSL_CHECK_SCHEDULE. Empty registers no timer.')
+param centreSslCheckSchedule string = ''
+
+@description('Comma-separated addresses for certificate notices; sets CENTRE_SSL_RECIPIENTS. Empty sends none.')
+param centreSslRecipients string = ''
+
 @description('Storage account holding the Archive backup the PDF title writes are checked against. Empty keeps the gate closed.')
 param backupAccountName string = ''
 
@@ -1201,6 +1231,46 @@ resource apiFunctionApp 'Microsoft.Web/sites@2023-12-01' = {
         {
           name: 'DEMI_CENTRE_LOCAL_USERS'
           value: centreLocalUsers
+        }
+        {
+          name: 'DEMI_CENTRE_KC_READ_CLIENT_ID'
+          value: centreKcReadClientId
+        }
+        {
+          name: 'DEMI_CENTRE_KC_READ_CLIENT_SECRET'
+          value: empty(centreKcReadSecretUri) ? '' : '@Microsoft.KeyVault(SecretUri=${centreKcReadSecretUri})'
+        }
+        {
+          name: 'DEMI_CENTRE_KC_MANAGE_CLIENT_ID'
+          value: centreKcManageClientId
+        }
+        {
+          name: 'DEMI_CENTRE_KC_MANAGE_CLIENT_SECRET'
+          value: empty(centreKcManageSecretUri) ? '' : '@Microsoft.KeyVault(SecretUri=${centreKcManageSecretUri})'
+        }
+        {
+          name: 'DEMI_CENTRE_MAIL'
+          value: centreMail ? 'true' : ''
+        }
+        {
+          name: 'DEMI_CENTRE_DST_EMAIL'
+          value: centreDstEmail
+        }
+        {
+          name: 'DEMI_CENTRE_WEB_URL'
+          value: centreWebUrl
+        }
+        {
+          name: 'DEMI_CENTRE_SUBMIT_API_URL'
+          value: centreSubmitApiUrl
+        }
+        {
+          name: 'CENTRE_SSL_CHECK_SCHEDULE'
+          value: centreSslCheckSchedule
+        }
+        {
+          name: 'CENTRE_SSL_RECIPIENTS'
+          value: centreSslRecipients
         }
         {
           // Always present: an empty value makes the gate answer backup-unconfigured and refuse every lease.

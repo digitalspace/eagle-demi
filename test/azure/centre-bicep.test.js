@@ -15,28 +15,44 @@ const API_MODULE = read('modules', 'api-function-flex.bicep');
 const TEST_PARAMS = read('main.test.bicepparam');
 const PROD_PARAMS = read('main.prod.bicepparam');
 
+const CENTRE_BOOLS = ['deployCentreData', 'centreEnabled', 'centreMail'];
+const CENTRE_STRINGS = [
+  'centreClients', 'centreAudiences', 'centreLocalUsers', 'centreKcReadClientId', 'centreKcManageClientId',
+  'centreDstEmail', 'centreWebUrl', 'centreSubmitApiUrl', 'centreSslCheckSchedule', 'centreSslRecipients',
+];
+
 // An unwired param only warns `no-unused-params`, and the module default is off.
-for (const name of ['deployCentreData', 'centreEnabled', 'centreClients', 'centreAudiences', 'centreLocalUsers']) {
+for (const name of [...CENTRE_BOOLS, ...CENTRE_STRINGS]) {
   test(`main.bicep declares and wires ${name}`, () => {
     assert.match(MAIN, new RegExp(`^param ${name} `, 'm'));
     assert.match(MAIN, new RegExp(`^\\s+${name}: ${name}$`, 'm'), `${name} is declared but never passed on`);
   });
 }
 
-test('deployCentreData gates the appLogins container, partitioned on /userId', () => {
-  const block = cosmosContainer('appLogins');
-  assert.ok(block, 'no appLogins container declared in cosmos-nosql.bicep');
-  assert.match(block.split('\n')[0], /= if \(deployCentreData\) \{$/,
-    'appLogins must be gated on deployCentreData — prod runs no centre');
-  assert.match(block, /partitionKey: \{\n\s+paths: \[\n\s+'\/userId'\n\s+\]/,
-    'appLogins must be partitioned on /userId');
-});
+for (const [name, partition] of [['appLogins', '/userId'], ['accessRequests', '/appName'], ['serviceInventory', '/kind']]) {
+  test(`deployCentreData gates the ${name} container, partitioned on ${partition}`, () => {
+    const block = cosmosContainer(name);
+    assert.ok(block, `no ${name} container declared in cosmos-nosql.bicep`);
+    assert.match(block.split('\n')[0], /= if \(deployCentreData\) \{$/,
+      `${name} must be gated on deployCentreData — prod runs no centre`);
+    assert.match(block, new RegExp(`partitionKey: \\{\\n\\s+paths: \\[\\n\\s+'${partition}'\\n\\s+\\]`),
+      `${name} must be partitioned on ${partition}`);
+  });
+}
 
 for (const [settingName, value] of [
   ['DEMI_CENTRE_ENABLED', "centreEnabled ? 'true' : ''"],
   ['DEMI_CENTRE_CLIENTS', 'centreClients'],
   ['DEMI_CENTRE_AUDIENCES', 'centreAudiences'],
   ['DEMI_CENTRE_LOCAL_USERS', 'centreLocalUsers'],
+  ['DEMI_CENTRE_KC_READ_CLIENT_ID', 'centreKcReadClientId'],
+  ['DEMI_CENTRE_KC_MANAGE_CLIENT_ID', 'centreKcManageClientId'],
+  ['DEMI_CENTRE_MAIL', "centreMail ? 'true' : ''"],
+  ['DEMI_CENTRE_DST_EMAIL', 'centreDstEmail'],
+  ['DEMI_CENTRE_WEB_URL', 'centreWebUrl'],
+  ['DEMI_CENTRE_SUBMIT_API_URL', 'centreSubmitApiUrl'],
+  ['CENTRE_SSL_CHECK_SCHEDULE', 'centreSslCheckSchedule'],
+  ['CENTRE_SSL_RECIPIENTS', 'centreSslRecipients'],
 ]) {
   test(`the API app declares ${settingName} from its param`, () => {
     assert.strictEqual(settingValue(API_MODULE, settingName), value,
@@ -44,16 +60,33 @@ for (const [settingName, value] of [
   });
 }
 
+// A reference to a secret not yet in the vault leaves the app setting unresolved, so the
+// client id is the one switch: empty id, empty URI, empty setting.
+for (const [setting, clientId, uri, secretName] of [
+  ['DEMI_CENTRE_KC_READ_CLIENT_SECRET', 'centreKcReadClientId', 'centreKcReadSecretUri', 'centre-kc-read-secret'],
+  ['DEMI_CENTRE_KC_MANAGE_CLIENT_SECRET', 'centreKcManageClientId', 'centreKcManageSecretUri', 'centre-kc-manage-secret'],
+]) {
+  test(`${setting} carries no Key Vault reference while ${clientId} is empty`, () => {
+    assert.match(MAIN, new RegExp(`^var ${uri} = empty\\(${clientId}\\) \\? '' : '\\$\\{secretUriBase\\}${secretName}'$`, 'm'),
+      `${uri} must be empty while ${clientId} is empty`);
+    assert.match(MAIN, new RegExp(`^\\s+${uri}: ${uri}$`, 'm'), `${uri} is never passed to the API module`);
+    assert.strictEqual(settingValue(API_MODULE, setting),
+      `empty(${uri}) ? '' : '@Microsoft.KeyVault(SecretUri=\${${uri}})'`,
+      `${setting} must be empty, not a reference, while ${uri} is empty`);
+  });
+}
+
 // A param file that omits these takes main.bicep's default, so prod stays off through both.
-for (const name of ['deployCentreData', 'centreEnabled']) {
+for (const name of CENTRE_BOOLS) {
   test(`prod leaves ${name} off`, () => {
     assert.match(MAIN, new RegExp(`^param ${name} bool = false$`, 'm'));
     assert.strictEqual(boolParam(PROD_PARAMS, name, false), false);
   });
 }
 
-for (const name of ['centreClients', 'centreAudiences', 'centreLocalUsers']) {
+for (const name of CENTRE_STRINGS) {
   test(`prod leaves ${name} empty`, () => {
+    assert.match(MAIN, new RegExp(`^param ${name} string = ''$`, 'm'));
     assert.strictEqual(stringParam(PROD_PARAMS, name, ''), '');
   });
 }
