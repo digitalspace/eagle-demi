@@ -40,9 +40,10 @@ function createKeycloakAdmin({ fetch = (...args) => globalThis.fetch(...args), n
   const tokens = new Map();
   const cache = new Map();
 
-  function failure(op, status) {
-    logger.error(`[demi-api] centre keycloak ${op} failed status=${status}`);
-    const err = new Error(`centre keycloak ${op} failed status=${status}`);
+  function failure(op, status, cause) {
+    const line = `centre keycloak ${op} failed status=${status}`;
+    logger.error(`[demi-api] ${line}`, ...(cause ? [{ error: cause.message, stack: cause.stack }] : []));
+    const err = new Error(line, cause ? { cause } : undefined);
     err.status = status;
     return err;
   }
@@ -63,9 +64,9 @@ function createKeycloakAdmin({ fetch = (...args) => globalThis.fetch(...args), n
       });
       tokens.set(kind, { token: accessToken, expiresAt: now() + ((expiresIn || 0) * 1000) - TOKEN_EARLY_MS });
       return accessToken;
-    } catch {
+    } catch (err) {
       tokens.delete(kind);
-      throw failure('token', status);
+      throw failure('token', status, err);
     }
   }
 
@@ -82,8 +83,8 @@ function createKeycloakAdmin({ fetch = (...args) => globalThis.fetch(...args), n
           body: body ? JSON.stringify(body) : undefined,
           signal: AbortSignal.timeout(TIMEOUT_MS)
         });
-      } catch {
-        throw failure(op, 0);
+      } catch (err) {
+        throw failure(op, 0, err);
       }
     };
     let res = await send(false);

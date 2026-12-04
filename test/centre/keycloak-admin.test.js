@@ -13,14 +13,14 @@ const json = (body, status = 200) => new Response(JSON.stringify(body), { status
  * A fake Keycloak: token mints answer `expires_in` 300 and are counted, admin paths answer from
  * `routes` (path and query after /admin/realms/<realm> -> Response). Every admin URL is recorded.
  */
-function fakeKeycloak(t, routes, { expiresIn = 300 } = {}) {
+function fakeKeycloak(t, routes, { expiresIn = 300, tokenBody } = {}) {
   useEnv(t, { DEMI_CENTRE_KC_READ_CLIENT_ID: 'demi-centre-read', DEMI_CENTRE_KC_READ_CLIENT_SECRET: 'test-only' });
   const seen = { mints: 0, admin: [] };
   let clock = 1_000_000;
   const fetch = async (url) => {
     if (url.endsWith('/protocol/openid-connect/token')) {
       seen.mints += 1;
-      return json({ access_token: `token-${seen.mints}`, expires_in: expiresIn });
+      return json(tokenBody || { access_token: `token-${seen.mints}`, expires_in: expiresIn });
     }
     const path = url.slice(url.indexOf('/admin/realms/')).replace(/^\/admin\/realms\/[^/]+/, '');
     seen.admin.push(path);
@@ -44,6 +44,17 @@ test('a failed call logs one error line naming the call and status', async (t) =
   await assert.rejects(kc.userGroups('abc'));
   assert.deepStrictEqual(error.mock.calls.map(call => call.arguments[0]),
     ['[demi-api] centre keycloak user-groups failed status=503']);
+});
+
+test('a token answer without access_token logs and throws that reason, never the secret', async (t) => {
+  const error = t.mock.method(logger, 'error', () => {});
+  const { kc } = fakeKeycloak(t, {}, { tokenBody: { token_type: 'Bearer' } });
+  const err = await kc.userGroups('abc').catch(e => e);
+  assert.match(err.cause.message, /no access_token/);
+  const [line, meta] = error.mock.calls[0].arguments;
+  assert.strictEqual(line, '[demi-api] centre keycloak token failed status=200');
+  assert.match(meta.error, /no access_token/);
+  assert.doesNotMatch(JSON.stringify(error.mock.calls.map(call => call.arguments)), /test-only/);
 });
 
 test('the token is reused until 30 s before it expires', async (t) => {

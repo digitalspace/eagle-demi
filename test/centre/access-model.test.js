@@ -30,6 +30,14 @@ test('a group whose level is not whole digits never wins', () => {
   assert.strictEqual(levels.epic_track.displayName, 'User');
 });
 
+test('a tie on level keeps the group listed first', () => {
+  const levels = model.appLevels([
+    group('/TRACK/NAMED', { level: '2', display_name: 'Named' }),
+    group('/TRACK/UNNAMED', { level: '2' })
+  ]);
+  assert.strictEqual(levels.epic_track.displayName, 'Named');
+});
+
 test('tiles are the apps with a named level plus the public apps', () => {
   const names = model.tileApps({ epic_track: { level: 1, displayName: 'User' }, epic_submit: { level: 2, displayName: null } })
     .map(app => app.name);
