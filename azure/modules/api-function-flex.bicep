@@ -119,6 +119,18 @@ param eagleMirrorPrincipals string = 'apim:eagle-api'
 @description('Comma-separated registry row ids permitted on the PDF title worker routes.')
 param pdfTitleWorkerPrincipals string = ''
 
+@description('Mount the centre routes. Off answers 404 on each of them.')
+param centreEnabled bool = false
+
+@description('Comma-separated Keycloak client ids (token azp) permitted on the centre ingest route. Empty answers 503.')
+param centreClients string = ''
+
+@description('Comma-separated extra token audiences accepted on the centre ingest route only.')
+param centreAudiences string = ''
+
+@description('Comma-separated realm-local usernames the centre routes treat as IDIR. The app refuses to boot prod with any.')
+param centreLocalUsers string = ''
+
 @description('Storage account holding the Archive backup the PDF title writes are checked against. Empty keeps the gate closed.')
 param backupAccountName string = ''
 
@@ -1172,6 +1184,23 @@ resource apiFunctionApp 'Microsoft.Web/sites@2023-12-01' = {
         {
           name: 'DEMI_TRACK_PRINCIPALS'
           value: trackPrincipals
+        }
+        {
+          // Empty, not 'false', so an environment with the centre off carries no centre value.
+          name: 'DEMI_CENTRE_ENABLED'
+          value: centreEnabled ? 'true' : ''
+        }
+        {
+          name: 'DEMI_CENTRE_CLIENTS'
+          value: centreClients
+        }
+        {
+          name: 'DEMI_CENTRE_AUDIENCES'
+          value: centreAudiences
+        }
+        {
+          name: 'DEMI_CENTRE_LOCAL_USERS'
+          value: centreLocalUsers
         }
         {
           // Always present: an empty value makes the gate answer backup-unconfigured and refuse every lease.

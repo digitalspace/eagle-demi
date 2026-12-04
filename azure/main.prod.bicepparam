@@ -117,6 +117,12 @@ param linkBaseUrl = 'https://projects.eao.gov.bc.ca'
 // eagle-public (anonymous).
 param allowedClients = 'eagle-admin-console,eagle-agent-prod'
 
+// eagle-centre is off in prod: no appLogins container, and centreEnabled stays at its false default.
+param deployCentreData = false
+param centreClients = ''
+param centreAudiences = ''
+param centreLocalUsers = ''
+
 // The prod realm's eagle-admin-console client has the demi-api audience mapper (added 2026-10-16,
 // same as test), so every staff token carries demi-api in aud.
 param ssoAudience = 'demi-api'

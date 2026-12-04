@@ -27,6 +27,9 @@ param auditWorkspaceId string = ''
 @description('Declare the enrichment containers: wildfires, mines, regulatoryRecords. False leaves the environment without them.')
 param deployEnrichment bool = true
 
+@description('Declare the `appLogins` container behind the centre routes. False leaves the environment without it.')
+param deployCentreData bool = false
+
 var accountName = 'demi-cosmos-${environmentName}'
 var databaseName = 'demi'
 var privateEndpointName = 'pe-cosmos-nosql-${environmentName}'
@@ -1202,6 +1205,37 @@ resource userDataContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/c
             path: '/_etag/?'
           }
         ]
+      }
+    }
+  }
+}
+
+// One row per user and app, id = app name, so the last-accessed time is a point upsert.
+resource appLoginsContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers@2024-11-15' = if (deployCentreData) {
+  parent: database
+  name: 'appLogins'
+  properties: {
+    resource: {
+      id: 'appLogins'
+      conflictResolutionPolicy: lastWriterWins
+      partitionKey: {
+        paths: [
+          '/userId'
+        ]
+        kind: 'Hash'
+      }
+      indexingPolicy: {
+        indexingMode: 'consistent'
+        automatic: true
+        includedPaths: [
+          {
+            path: '/appName/?'
+          }
+          {
+            path: '/lastLoginTime/?'
+          }
+        ]
+        excludedPaths: noIndex
       }
     }
   }
