@@ -20,9 +20,11 @@ function logRefusal(guard, claims, reason) {
 function isIdir(user) {
   // API keys and the break-glass key have no issuer; only a Keycloak login can be IDIR.
   if (!user.iss) return false;
+  const is = (claim) => String(claim || '').toLowerCase() === 'idir';
   const username = String(user.preferred_username || '').toLowerCase();
-  return Boolean(user.identity_provider || user.idir_user_guid) || username.endsWith('@idir') ||
-    config.centreLocalUsers.includes(username);
+  // loginSource first, as centre-api reads it.
+  return is(user.loginSource) || is(user.identity_provider) || Boolean(user.idir_user_guid) ||
+    username.endsWith('@idir') || config.centreLocalUsers.includes(username);
 }
 
 function guard(name, opts) {

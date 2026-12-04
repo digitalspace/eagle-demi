@@ -84,6 +84,17 @@ test('centre guards', async (t) => {
     assert.strictEqual((await run(centreIngest, bearer(token(LOCAL)))).passed, true);
   });
 
+  await t.test('loginSource IDIR alone counts as IDIR, in any case', async () => {
+    const out = await run(centreIngest, bearer(token({ ...LOCAL, loginSource: 'IDIR' })));
+    assert.strictEqual(out.passed, true);
+  });
+
+  await t.test('a non-IDIR loginSource or identity_provider is refused as not-idir', async () => {
+    const out = await run(centreIngest, bearer(token({ ...LOCAL, loginSource: 'bceid', identity_provider: 'bceidbasic' })));
+    assert.strictEqual(out.status, 403);
+    assert.match(warnings.join('\n'), /reason=not-idir/);
+  });
+
   await t.test('ingest answers 503 while DEMI_CENTRE_CLIENTS is empty', async () => {
     // Empty is permissive inside isAllowedClient, so it must never reach authenticate.
     config.centreClients = [];
