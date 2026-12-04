@@ -20,6 +20,7 @@ const RENEWAL_STATUSES = ['NONE', 'TICKET_CREATED', 'ORDERED', 'PLANNED'];
 const CHECK_LIMIT = 10;
 const CHECK_WINDOW_MS = 60 * 1000;
 const URL_MAX = 500;
+const COMMENTS_MAX = 2000;
 
 const fail = (res, status, error) => res.status(status).json({ error });
 
@@ -77,6 +78,10 @@ function renewalFields(body) {
   }
   if (fields.ticketReference && fields.ticketReference.length > 50) {
     return { error: 'ticketReference is at most 50 characters.' };
+  }
+  // EPIC.centre stores comments as unbounded text; this cap keeps a row far under the Cosmos item limit.
+  if (fields.renewalComments && fields.renewalComments.length > COMMENTS_MAX) {
+    return { error: `renewalComments is at most ${COMMENTS_MAX} characters.` };
   }
   if ('renewalStatus' in body) {
     if (!RENEWAL_STATUSES.includes(body.renewalStatus)) {

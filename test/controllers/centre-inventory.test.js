@@ -265,6 +265,14 @@ test('ticketReference takes 50 characters and refuses 51', async (t) => {
   assert.strictEqual((await patch('x'.repeat(51))).statusCode, 400);
 });
 
+test('renewalComments takes 2000 characters and refuses 2001', async (t) => {
+  const { call, addUrl } = setup(t);
+  const { body } = await addUrl('Track', 'TEST', 'https://track.example.ca/');
+  const patch = renewalComments => call('updateRenewal', { params: { id: body.certificateId }, body: { renewalComments } });
+  assert.strictEqual((await patch('x'.repeat(2000))).statusCode, 200);
+  assert.strictEqual((await patch('x'.repeat(2001))).statusCode, 400);
+});
+
 test('a null renewal field clears it and a non-text one is a 400', async (t) => {
   const { call, addUrl } = setup(t);
   const { body } = await addUrl('Track', 'TEST', 'https://track.example.ca/');
