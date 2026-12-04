@@ -109,6 +109,18 @@ test('a copy to NRS whose stored etag differs from the bytes sent writes no reco
   assert.deepStrictEqual(record(w, KEY), recordBefore);
 });
 
+test('a copy to NRS of Azure bytes that differ from their Content-MD5 writes no record', async (t) => {
+  logs(t);
+  const w = world();
+  await synced(w);
+  w.docs.put(KEY, TITLED).md5 = Buffer.from(md5(OTHER), 'hex');
+  const recordBefore = record(w, KEY);
+  const summary = await pass(w, { rows: [ROW] });
+
+  assert.deepStrictEqual([summary.toNrs, summary.failed], [0, 1]);
+  assert.deepStrictEqual(record(w, KEY), recordBefore);
+});
+
 /** Title on azure: backup by Copy Blob, then the worker's Put Blob of the titled bytes. */
 function title(w) {
   w.docs.copy(KEY, BACKUP);
@@ -258,9 +270,12 @@ test('an origin=demi key or a backup key gone from Azure is removed from NRS aft
   const demiRow = { id: 'doc2', projectId: 'p1', s3Key: 'p1/intake.pdf' };
   const rows = [TITLED_ROW, demiRow];
   await synced(w);
-  w.docs.copy(KEY, BACKUP);
+  // A backup written in minio mode: its record says origin=nrs, so only the backup-key rule removes it.
+  w.nrs.set(BACKUP, ORIGINAL);
   w.docs.put(demiRow.s3Key, OTHER);
-  assert.strictEqual((await pass(w, { rows })).toNrs, 2);
+  const first = await pass(w, { rows });
+  assert.deepStrictEqual([first.toAzure, first.toNrs], [1, 1]);
+  assert.strictEqual(record(w, BACKUP).origin, 'nrs');
   w.docs.blobs.delete(BACKUP);
   w.docs.blobs.delete(demiRow.s3Key);
   const summary = await pass(w, { rows });
