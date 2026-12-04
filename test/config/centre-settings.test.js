@@ -37,7 +37,7 @@ test('the boot report names both unresolved centre secrets and never prints the 
   assert.strictEqual(res.status, 0, output);
   assert.match(output, /DEMI_CENTRE_KC_READ_CLIENT_SECRET/);
   assert.match(output, /DEMI_CENTRE_KC_MANAGE_CLIENT_SECRET/);
-  assert.ok(!output.includes('vault.azure.net'), 'the value must never be logged');
+  assert.doesNotMatch(output, /vault\.azure\.net/, 'the value must never be logged');
 });
 
 // Azure sets DEMI_CENTRE_MAIL as '' while it is off.
