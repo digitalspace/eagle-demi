@@ -88,6 +88,10 @@ const UNGATED = {
     'One userdata row per centre user, partitioned by the token sub the centre controllers pass, ' +
     'never a body or path value, so another user\'s row is unreachable. It holds tile order and ' +
     'bookmarks, no read[], so there is nothing for visibilityFor or canRead to compose.',
+  'service-inventory.js':
+    'Staff inventory of application URLs and their certificates, not application data: rows carry ' +
+    'no read[]. Every handler in controllers/centre-inventory.js first requires the caller\'s ' +
+    'epic-centre ssl-view or ssl-edit role, and the routes sit behind centreSession.',
   'access-requests.js':
     'Requests to join a Keycloak app group, not application data: rows carry no read[]. The ' +
     'requester routes read and write only rows under the caller\'s own sub. Reads of other users\' ' +

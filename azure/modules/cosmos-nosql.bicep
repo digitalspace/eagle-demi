@@ -1283,7 +1283,7 @@ resource accessRequestsContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatab
   }
 }
 
-// Kinds `url`, `cert`, `notice` and `lease`. A notice id is deterministic, so a 409 on create means already sent.
+// Kinds `url`, `cert`, `slot`, `notice` and `lease`. A notice id is deterministic, so a 409 on create means already sent.
 resource serviceInventoryContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers@2024-11-15' = if (deployCentreData) {
   parent: database
   name: 'serviceInventory'
@@ -1306,6 +1306,9 @@ resource serviceInventoryContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDat
           }
           {
             path: '/expiresAt/?'
+          }
+          {
+            path: '/isActive/?'
           }
         ]
         excludedPaths: noIndex
