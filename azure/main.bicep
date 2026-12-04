@@ -1,5 +1,5 @@
-// Root template for one DEMI environment. Never deployed by CI. The VNet belongs to the landing
-// zone in another resource group, so no VNet is declared here and subnet ids are parameters.
+// Root template for one DEMI environment, deployed by .github/workflows/infra.yaml. The VNet
+// belongs to the landing zone in another resource group, so subnet ids are parameters.
 
 targetScope = 'resourceGroup'
 

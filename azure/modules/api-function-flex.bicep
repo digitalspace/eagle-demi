@@ -74,7 +74,7 @@ param cosmosEndpoint string = ''
 @description('Cosmos database holding the DEMI containers')
 param cosmosDatabase string = 'demi'
 
-@description('Object storage the API reads documents from. minio in dev; azure once Phase 3b lands.')
+@description('Object storage the API reads documents from: minio is the NRS object store, azure the documents account.')
 @allowed([ 'minio', 'azure' ])
 param storageBackend string = 'minio'
 
