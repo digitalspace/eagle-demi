@@ -24,7 +24,7 @@ app.setup({ enableHttpStream: true });
 module.exports = {
   reconcileEagle, reconcileEngage, syncTrackTeams, syncTrackProjects, syncNrpti, bulkDownloadWorker,
   cleanupBulkDownloads, restampChunksWorker, searchDefinitionsWorker, syncOutWorker,
-  announceUpdates, edgeBan, intakeScanSweep, backupSweep, backupSweepFull
+  announceUpdates, edgeBan, intakeScanSweep, backupSweep, backupSweepFull, storeSync, storeSyncFull
 };
 
 // A recycle loses the audit buffer (its flush timer is unref()'d); appTerminate, graceful only,
@@ -183,6 +183,22 @@ if (process.env.BACKUP_SWEEP_FULL_SCHEDULE) {
   });
 }
 
+if (process.env.STORE_SYNC_SCHEDULE) {
+  app.timer('storeSync', {
+    schedule: '%STORE_SYNC_SCHEDULE%',
+    runOnStartup: false,
+    handler: storeSync
+  });
+}
+
+if (process.env.STORE_SYNC_FULL_SCHEDULE) {
+  app.timer('storeSyncFull', {
+    schedule: '%STORE_SYNC_FULL_SCHEDULE%',
+    runOnStartup: false,
+    handler: storeSyncFull
+  });
+}
+
 // Read from host.json, which the queue extension obeys; a copy here would drift.
 const MAX_DEQUEUE_COUNT = require('../host.json').extensions.queues.maxDequeueCount;
 
@@ -235,19 +251,29 @@ async function intakeScanSweep() {
 
 // Swallows the failure as reconcileEagle does: the next tick is the retry, and the alert reads the log.
 async function backupSweep() {
-  await runBackupSweep({ full: false });
+  await runJobPass('backup-sweep', { full: false });
 }
 
 async function backupSweepFull() {
-  await runBackupSweep({ full: true });
+  await runJobPass('backup-sweep', { full: true });
 }
 
-async function runBackupSweep(opts) {
+// An unset STORE_SYNC_STATE_CONTAINER throws in the job, so it is logged here, not thrown.
+async function storeSync() {
+  await runJobPass('store-sync', { full: false });
+}
+
+async function storeSyncFull() {
+  await runJobPass('store-sync', { full: true });
+}
+
+/** `job` names the module under src/jobs and the log tag. */
+async function runJobPass(job, opts) {
   const { logger } = require('../src/utils/logger');
   try {
-    await require('../src/jobs/backup-sweep').run(opts);
+    await require(`../src/jobs/${job}`).run(opts);
   } catch (err) {
-    logger.error('[backup-sweep] run failed', { error: err.message, stack: err.stack });
+    logger.error(`[${job}] run failed`, { error: err.message, stack: err.stack });
   }
 }
 

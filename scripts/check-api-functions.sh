@@ -51,6 +51,8 @@ GUARDED=(
   INTAKE_STORAGE_ACCOUNT=intakeScanSweep
   BACKUP_SWEEP_SCHEDULE=backupSweep
   BACKUP_SWEEP_FULL_SCHEDULE=backupSweepFull
+  STORE_SYNC_SCHEDULE=storeSync
+  STORE_SYNC_FULL_SCHEDULE=storeSyncFull
 )
 
 # The settings change restarts the host; wait until it serves again before reading what it registered.
