@@ -783,13 +783,15 @@ paths:
     get:
       summary: Staff apps for the launchpad
       description: >-
-        Every active app in the catalog, with the caller's own last login. Any IDIR login from an
-        allowed client; no realm role needed. access is "unknown" until group lookups exist.
+        The caller's launchpad tiles, with their own last login, saved order and bookmarks. Any IDIR
+        login from an allowed client; no realm role needed. With the Keycloak read client set, the
+        tiles are the active apps where the caller holds a group with a numeric level and a display
+        name, plus the public apps. Without it, every active app is listed with access "unknown".
       security:
         - BearerAuth: []
       responses:
         '200':
-          description: The active apps.
+          description: The caller's tiles.
           content:
             application/json:
               schema:
@@ -807,24 +809,56 @@ paths:
                       type: string
                       nullable: true
                       description: Null when no URL is known for this environment.
+                    isPublic:
+                      type: boolean
+                    accessLevel:
+                      type: string
+                      nullable: true
+                      description: Display name of the caller's highest-level group in the app; null when none.
+                    access:
+                      type: string
+                      enum: [granted, public, unknown]
+                      description: unknown only while the Keycloak read client is not set.
                     lastAccessed:
                       type: string
                       format: date-time
                       nullable: true
-                    access:
+                    sortOrder:
+                      type: integer
+                      nullable: true
+                      description: Place in the caller's saved order; null for an app they never moved.
+                    bookmarks:
+                      type: array
+                      maxItems: 3
+                      items:
+                        type: object
+                        properties:
+                          label:
+                            type: string
+                            maxLength: 100
+                          url:
+                            type: string
+                            maxLength: 2048
+                    userManagementUrl:
                       type: string
-                      example: unknown
+                      nullable: true
+                      description: The app's own user management page for this environment; null when none is known.
         '401':
           description: Unauthorized.
         '403':
           description: Not an IDIR login, or no sub in the token.
+        '502':
+          description: Keycloak could not be read. Body `{error}`.
 
   /api/centre/me:
     get:
       summary: The signed-in staff user and what the shell may show
       description: >-
-        Name and email from the token. capabilities come from realm roles: ops for sysadmin, staff
-        or demi-admin; eagle-admin for sysadmin.
+        Name and email from the token. From realm roles: ops for sysadmin, staff or demi-admin;
+        eagle-admin for sysadmin. With the Keycloak read client set, also from the caller's groups:
+        access-admin for any app admin group, dst-admin for CENTRE/SUPER_USER; and from their
+        effective epic-centre client roles: ai-search (ai_search_user), ssl-view (view_ssl_info or
+        edit_app_url), ssl-edit (edit_app_url).
       security:
         - BearerAuth: []
       responses:
@@ -848,11 +882,20 @@ paths:
                     type: array
                     items:
                       type: string
-                      enum: [ops, eagle-admin]
+                      enum: [ops, eagle-admin, access-admin, dst-admin, ai-search, ssl-view, ssl-edit]
+                  adminApps:
+                    type: array
+                    description: >-
+                      Names of the apps the caller administers; every app with an admin group for the
+                      DST admin. Empty while the Keycloak read client is not set.
+                    items:
+                      type: string
         '401':
           description: Unauthorized.
         '403':
           description: Not an IDIR login, or no sub in the token.
+        '502':
+          description: Keycloak could not be read. Body `{error}`.
 
   # projects/counts: native list contract
   /api/counts:

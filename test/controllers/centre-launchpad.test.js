@@ -5,6 +5,7 @@ process.env.NODE_ENV = 'test';
 const test = require('node:test');
 const assert = require('node:assert');
 const cosmos = require('../../src/db/cosmos-nosql');
+const { logger } = require('../../src/utils/logger');
 const { mockRes } = require('../helpers/mock-res');
 const { applications } = require('../../src/controllers/centre');
 const { saveOrder, saveBookmarks } = require('../../src/controllers/centre-launchpad');
@@ -98,4 +99,27 @@ test('bookmarks refuse a fourth entry, a non-http scheme and an over-long label 
   assert.strictEqual(rows.size, 0);
   assert.strictEqual((await call(saveBookmarks, A, { bookmarks: [ok, ok, ok] }, { app: 'epic_track' })).statusCode, 200);
   assert.strictEqual((await call(saveBookmarks, A, { bookmarks: [ok] }, { app: 'nope' })).statusCode, 404);
+});
+
+test('a first save that loses the create race is applied to the row the other save made', async (t) => {
+  const rows = fakeUserdata(t);
+  // The other first save lands between this save's patch (404) and its create.
+  t.mock.method(cosmos, 'create', async (c, item) => {
+    rows.set(`${item.userId}/${item.id}`, { id: item.id, userId: item.userId, type: 'launchpad', order: ['intranet'], bookmarks: {} });
+    throw Object.assign(new Error('cosmos 409'), { code: 409 });
+  });
+  const bookmarks = [{ label: 'Plans', url: 'https://example.gov.bc.ca/' }];
+  assert.strictEqual((await call(saveBookmarks, A, { bookmarks }, { app: 'epic_track' })).statusCode, 200);
+  const row = rows.get(`${A.sub}/launchpad`);
+  assert.deepStrictEqual(row.order, ['intranet']);
+  assert.deepStrictEqual(row.bookmarks.epic_track, bookmarks);
+});
+
+test('a save with no userdata container fails instead of answering 200', async (t) => {
+  t.mock.method(logger, 'error', () => {});
+  // cosmos answers null, not an error, when the container is not configured.
+  t.mock.method(cosmos, 'patch', async () => null);
+  const res = await call(saveOrder, A, { order: ['epic_track'] });
+  assert.strictEqual(res.statusCode, 500);
+  assert.strictEqual(typeof res.body.error, 'string');
 });
