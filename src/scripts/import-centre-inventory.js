@@ -256,21 +256,18 @@ async function writeAll(rows, tally, write) {
   }
 }
 
-/** The repository calls the import makes; tests swap in a fake Cosmos underneath. */
-const liveStore = {
-  // ponytail: whole partition per kind; page it once the inventory passes a few thousand rows.
-  async rows(kind) {
-    const { items } = await cosmos.query(CONTAINER, { query: 'SELECT * FROM c', parameters: [] }, { partitionKey: kind });
-    return items;
-  },
-  async create(doc) {
-    if (!await cosmos.create(CONTAINER, doc)) refuse(`${CONTAINER} container not configured`);
-  },
-  createUrl: fields => inventory.createUrl(fields)
-};
+// ponytail: whole partition per kind; page it once the inventory passes a few thousand rows.
+async function storedRows(kind) {
+  const { items } = await cosmos.query(CONTAINER, { query: 'SELECT * FROM c', parameters: [] }, { partitionKey: kind });
+  return items;
+}
 
-/** Resolves the exit code. @param {object} [deps] test seam {write, store} */
-async function run(argv, { write = line => process.stdout.write(`${line}\n`), store = liveStore } = {}) {
+async function create(doc) {
+  if (!await cosmos.create(CONTAINER, doc)) refuse(`${CONTAINER} container not configured`);
+}
+
+/** Resolves the exit code. @param {object} [deps] test seam {write} */
+async function run(argv, { write = line => process.stdout.write(`${line}\n`) } = {}) {
   let o;
   try {
     o = parseArgs({ args: argv, options: { dir: { type: 'string' }, apply: { type: 'boolean' }, help: { type: 'boolean' } } }).values;
@@ -285,7 +282,7 @@ async function run(argv, { write = line => process.stdout.write(`${line}\n`), st
   const rows = Object.fromEntries(Object.keys(TABLES).map(table => [table, readTable(o.dir, table)]));
   const tallies = Object.fromEntries(Object.keys(TABLES).map(table => [table, newTally(table, rows[table].length)]));
   const stored = {
-    url: await store.rows(KIND.URL), cert: await store.rows(KIND.CERT), notice: await store.rows(NOTICE_KIND)
+    url: await storedRows(KIND.URL), cert: await storedRows(KIND.CERT), notice: await storedRows(NOTICE_KIND)
   };
   const urls = planUrls(rows.application_urls, stored, tallies.application_urls);
   const certs = planCertificates(rows.ssl_certificates, urls, stored, tallies.ssl_certificates);
@@ -293,9 +290,9 @@ async function run(argv, { write = line => process.stdout.write(`${line}\n`), st
   write(`mode=${o.apply ? 'apply' : 'dry-run'}`);
   if (o.apply) {
     // Certificates first, so each URL's findOrCreateCertificate finds the imported row instead of adding a blank one.
-    await writeAll(certs.writes, tallies.ssl_certificates, doc => store.create(doc));
-    await writeAll(urls, tallies.application_urls, fields => store.createUrl(fields));
-    await writeAll(notices, tallies.ssl_notifications, doc => store.create(doc));
+    await writeAll(certs.writes, tallies.ssl_certificates, create);
+    await writeAll(urls, tallies.application_urls, inventory.createUrl);
+    await writeAll(notices, tallies.ssl_notifications, create);
   } else {
     tallies.ssl_certificates.written = certs.writes.length;
     tallies.application_urls.written = urls.length;
@@ -305,7 +302,7 @@ async function run(argv, { write = line => process.stdout.write(`${line}\n`), st
   return 0;
 }
 
-module.exports = { run, noticeId, recipientHash, NOTICE_KIND, TABLES };
+module.exports = { run, noticeId };
 
 if (require.main === module) {
   run(process.argv.slice(2)).then(code => { process.exitCode = code; }, (err) => {
