@@ -92,6 +92,18 @@ param eagleMirrorPrincipals string = 'apim:eagle-api'
 @description('Comma-separated registry row ids permitted on the PDF title worker routes.')
 param pdfTitleWorkerPrincipals string = ''
 
+@description('Centre switch; sets DEMI_CENTRE_ENABLED to true, or empty when off.')
+param centreEnabled bool = false
+
+@description('Comma-separated Keycloak client ids (token azp) for centre ingest; sets DEMI_CENTRE_CLIENTS.')
+param centreClients string = ''
+
+@description('Comma-separated extra token audiences for centre ingest; sets DEMI_CENTRE_AUDIENCES.')
+param centreAudiences string = ''
+
+@description('Comma-separated Keycloak user ids (token sub) of realm-local test users for the centre; sets DEMI_CENTRE_LOCAL_USERS.')
+param centreLocalUsers string = ''
+
 // Empty keeps the API's backup gate closed, so every PDF title lease is refused. Set it only where
 // the document-backup account exists and holds the originals in Archive tier.
 @description('Backup storage account the PDF title writes are checked against. Empty keeps the gate closed.')
@@ -241,6 +253,9 @@ param enrichmentSources string = ''
 // reference data, declared everywhere; see cosmos-nosql.bicep.
 @description('Declare the Cosmos enrichment containers: wildfires, mines, regulatoryRecords.')
 param deployEnrichment bool = true
+
+@description('Declare the Cosmos `appLogins` container for the centre.')
+param deployCentreData bool = false
 
 // Prod's search service is deployed from azure/ai-search.prod.bicepparam, not here; a re-PUT from
 // here would overwrite its `semanticSearch` and identity list.
@@ -667,6 +682,7 @@ module cosmos './modules/cosmos-nosql.bicep' = if (deployFoundation) {
     apiPrincipalId: identityPrincipalId
     readerPrincipalId: readerPrincipalId
     deployEnrichment: deployEnrichment
+    deployCentreData: deployCentreData
     // Bicep orders on output references, not declaration, and auditLogs depends only on identity
     // and observability, so there is no cycle.
     auditWorkspaceId: auditWorkspaceId
@@ -879,6 +895,10 @@ module apiFunctionFlex './modules/api-function-flex.bicep' = if (!empty(apiFlexS
     allowedClients: allowedClients
     eagleMirrorPrincipals: eagleMirrorPrincipals
     pdfTitleWorkerPrincipals: pdfTitleWorkerPrincipals
+    centreEnabled: centreEnabled
+    centreClients: centreClients
+    centreAudiences: centreAudiences
+    centreLocalUsers: centreLocalUsers
     backupAccountName: backupAccountName
     backupContainerName: backupContainerName
     backupSweepIdentityId: backupSweepIdentityId

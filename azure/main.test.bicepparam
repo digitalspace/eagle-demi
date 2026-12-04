@@ -203,6 +203,14 @@ param linkBaseUrl = 'https://test.projects.eao.gov.bc.ca'
 // eagle-agent-test is the service-account client the test agent uses to call the API.
 param allowedClients = 'eagle-admin-console,eagle-agent-test'
 
+// eagle-centre settings.
+param deployCentreData = true
+param centreEnabled = true
+param centreClients = 'eagle-admin-console,eagle-agent-test'
+param centreAudiences = 'epic-centre'
+// Keycloak user ids (token sub) of test users eagle-agent-test-staff and eagle-agent-test-plain.
+param centreLocalUsers = 'f8fb05eb-293b-408d-a2eb-b73851cdfcc8,b60d1a25-6386-4a5c-bb3c-263a81ff95aa'
+
 // The test realm's eagle-admin-console client has an audience mapper for demi-api (measured
 // 2026-10-16: aud is ["demi-api","epictrack-web","account"]). Prod has the same mapper.
 param ssoAudience = 'demi-api'
