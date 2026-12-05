@@ -11,6 +11,8 @@ const { systemAccess } = require('../helpers/access-sql');
 const { selectWhere, fetchAll } = require('../repositories/_sql');
 const { logger } = require('../utils/logger');
 const { mapLimit } = require('../utils/worker-pool');
+const azureBlob = require('../storage/azureBlob');
+const { azureSource } = require('../storage/store-sync');
 const {
   ACCOUNT_NAME, BLOCK_SIZE, Mismatch, copyOne, defaultContainers, defaultSource, errText, redact, withBackoff
 } = require('../scripts/backup-originals');
@@ -62,12 +64,16 @@ function defaultOriginals() {
   return defaultContainers(config.backupAccount)(config.backupContainer);
 }
 
-function checkedSource() {
+/** The primary store as the copy source, and its bucket or container name for the archive metadata. */
+function primarySource() {
+  if (config.storageBackend === 'azure') {
+    return { source: azureSource(azureBlob.getContainerClient()), bucket: config.azureStorageContainer };
+  }
   // Blob names are the recorded s3Key, read from the bucket as is.
   if (config.storageBackend !== 'minio' || config.minioKeyPrefix) {
-    throw new Error(`${TAG} needs STORAGE_BACKEND=minio and an empty MINIO_KEY_PREFIX`);
+    throw new Error(`${TAG} needs STORAGE_BACKEND=azure, or minio with an empty MINIO_KEY_PREFIX`);
   }
-  return defaultSource();
+  return { source: defaultSource(), bucket: config.minioBucket };
 }
 
 /** The alert parses `failed=` from this line and counts its absence as a failure, so it ends in `failed`. */
@@ -93,10 +99,8 @@ async function run({ full = false } = {}, deps = {}) {
   const readRows = deps.readRows || (spec => fetchAll(documents.CONTAINER, spec));
   const budgetMs = deps.budgetMs ?? BUDGET_MS[pass];
   const originals = deps.originals || defaultOriginals();
-  const ctx = {
-    originals, source: deps.source || checkedSource(), bucket: deps.bucket || config.minioBucket,
-    live: true, blockSize: BLOCK_SIZE, now
-  };
+  const { source, bucket } = deps.source ? deps : primarySource();
+  const ctx = { originals, source, bucket, live: true, blockSize: BLOCK_SIZE, now };
 
   const started = now().getTime();
   const rows = await readRows(rowsSpec(full ? undefined : Math.floor(started / 1000) - RECENT_WINDOW_S));

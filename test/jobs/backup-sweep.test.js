@@ -10,6 +10,8 @@ const { Readable } = require('stream');
 // Job first: once the logger loads, its exception handler turns a failed require into a pass.
 const { run } = require('../../src/jobs/backup-sweep');
 const { logger } = require('../../src/utils/logger');
+const config = require('../../src/config');
+const azureBlob = require('../../src/storage/azureBlob');
 const { systemAccess, visibilityFor } = require('../../src/helpers/access-sql');
 
 const BUCKET = 'zdspnb';
@@ -95,6 +97,49 @@ test('a row with no archive blob is committed to Archive, create-only, with the 
   // The alert parses `failed=` at the end of this one line.
   assert.deepStrictEqual(log.info, ['[backup-sweep] pass=recent rows=1 keys=1 deferred=0 ' +
     'copied=1 present=0 held=0 missingInSource=0 mismatch=0 failed=0']);
+});
+
+/** The Azure documents container, as the primary store, with Content-MD5 set and an opaque etag. */
+function fakeDocuments(objects) {
+  return {
+    getBlockBlobClient(key) {
+      const body = objects[key];
+      return {
+        async getProperties() {
+          if (!body) throw Object.assign(new Error('BlobNotFound'), { statusCode: 404 });
+          return { contentLength: body.length, etag: '"0x8DE1"', contentMD5: Buffer.from(md5(body), 'hex') };
+        },
+        async download() { return { readableStreamBody: Readable.from([body]) }; }
+      };
+    }
+  };
+}
+
+/** One pass with STORAGE_BACKEND=azure, reading `documents` as the primary store. */
+function azureSweep(t, rows, documents) {
+  logs(t);
+  const prev = { storageBackend: config.storageBackend, azureStorageContainer: config.azureStorageContainer };
+  Object.assign(config, { storageBackend: 'azure', azureStorageContainer: 'documents-test' });
+  t.after(() => Object.assign(config, prev));
+  t.mock.method(azureBlob, 'getContainerClient', () => fakeDocuments(documents));
+  return sweep({ rows, source: undefined, bucket: undefined });
+}
+
+test('with STORAGE_BACKEND=azure a new row is archived from the documents container', async (t) => {
+  const { result, originals } = azureSweep(t, [{ id: 'd1', s3Key: 'p1/a.pdf' }], { 'p1/a.pdf': PDF });
+  await result;
+
+  const blob = originals.blobs.get('p1/a.pdf');
+  assert.strictEqual(blob?.metadata.md5, md5(PDF));
+  assert.strictEqual(blob.metadata.sourcebucket, 'documents-test');
+});
+
+test('with STORAGE_BACKEND=azure a row with no blob is counted missing, not failed', async (t) => {
+  const { result, originals } = azureSweep(t, [{ id: 'd1', s3Key: 'p1/gone.pdf' }], {});
+  const summary = await result;
+
+  assert.deepStrictEqual([summary.missingInSource, summary.failed], [1, 0]);
+  assert.strictEqual(originals.blobs.size, 0);
 });
 
 test('a row whose blob is already archived writes nothing', async (t) => {

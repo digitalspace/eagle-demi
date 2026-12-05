@@ -1698,7 +1698,8 @@ Two API timers copy missing originals into that container:
 - A row is held, not copied, when its title record for its current file is `titled` or
   `needs-review`, or when a lease or an in-flight write exists. The stored file may carry a title.
   Held files count as `held` and are logged as an error.
-- The sweep refuses to run unless `STORAGE_BACKEND=minio` and `MINIO_KEY_PREFIX` is empty.
+- The sweep refuses to run unless `STORAGE_BACKEND=azure`, or `STORAGE_BACKEND=minio` with an empty
+  `MINIO_KEY_PREFIX`. With `azure` it reads the documents container, `AZURE_STORAGE_CONTAINER`.
 - Each run has a time budget: 4 minutes for `backupSweep`, 25 minutes for `backupSweepFull`. Past
   the budget a run starts no new copy. The files it did not reach count as `deferred`.
 - The bicep parameters are `backupSweepSchedule` and `backupSweepFullSchedule`. An empty
@@ -1712,6 +1713,31 @@ Two API timers copy missing originals into that container:
 - A refused lease with reason `no-backup` is retried after 1 hour. Other reasons wait 24 hours.
 - Alert `demi-backup-sweep-<env>` fires when a `[backup-sweep]` summary line has `failed` above 0,
   or when no summary line arrives for 3 hours.
+
+Two more API timers keep the NRS bucket and the Azure documents container in step, copying in both
+directions:
+
+| Timer | Setting | Reads |
+|---|---|---|
+| `storeSync` | `STORE_SYNC_SCHEDULE` | keys of rows changed in the last 2 hours |
+| `storeSyncFull` | `STORE_SYNC_FULL_SCHEDULE` | every key in either store or in the sync-state container |
+
+- A timer is registered only when its setting is non-empty. The bicep files set neither.
+- The job needs `AZURE_STORAGE_ACCOUNT`, `AZURE_STORAGE_CONTAINER`, `STORE_SYNC_STATE_CONTAINER` and
+  an empty `MINIO_KEY_PREFIX`, plus the `MINIO_*` settings for the NRS bucket. Without them each
+  run logs an error and does nothing.
+- The sync-state container holds one zero-byte record per key. The record, not a clock, says which
+  side changed since the last pass. A key that changed on both sides is not copied and is logged as
+  a conflict.
+- A key missing on one side is copied there. A delete follows only when a record shows the key was
+  synced before.
+- A backup key, or a key DEMI wrote, removed from Azure is deleted from NRS. A backup key removed
+  from NRS is deleted from Azure. Any other key removed from NRS stays in Azure and counts as
+  `nrsDeleted`.
+- Keys under `zips/` and `DO_NOT_DELETE_restic_backup/` are skipped.
+- Each run has a time budget: 4 minutes for `storeSync`, 25 minutes for `storeSyncFull`. The keys
+  it did not reach count as `deferred`.
+- Each run logs a `[store-sync]` summary line ending in `failed=<n>`.
 
 **To enable it in an environment**, in that environment's param file:
 

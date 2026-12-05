@@ -77,6 +77,22 @@ const TIMERS = [
     exportsFor: run => ({ run }),
     args: [{ full: true }],
     failure: { message: '[backup-sweep] run failed', meta: {} }
+  },
+  {
+    name: 'storeSync',
+    setting: 'STORE_SYNC_SCHEDULE',
+    module: '../src/jobs/store-sync',
+    exportsFor: run => ({ run }),
+    args: [{ full: false }],
+    failure: { message: '[store-sync] run failed', meta: {} }
+  },
+  {
+    name: 'storeSyncFull',
+    setting: 'STORE_SYNC_FULL_SCHEDULE',
+    module: '../src/jobs/store-sync',
+    exportsFor: run => ({ run }),
+    args: [{ full: true }],
+    failure: { message: '[store-sync] run failed', meta: {} }
   }
 ];
 

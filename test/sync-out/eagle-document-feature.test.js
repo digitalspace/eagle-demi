@@ -14,7 +14,7 @@ const eagle = require('../../src/sync-out/eagle');
 const consumer = require('../../src/sync-out/eagle-document');
 const { DOCUMENT } = require('../../src/sync-out/kinds');
 const { mirrorStore } = require('../helpers/mirror-store');
-const { API, useEnv, wireQueue, wireEagle, keys } = require('../helpers/sync-out-eagle');
+const { API, useEnv, wireQueue, wireEagle, wireNrs, keys } = require('../helpers/sync-out-eagle');
 
 const EAGLE_ID = '5cf00c03a266b7e1877504dd';
 const PARENT_EAGLE_ID = '5cf00c03a266b7e1877504db';
@@ -76,6 +76,7 @@ test('document feature state and delete flag in Eagle', async (t) => {
     eagle.clearToken();
     for (const level of ['info', 'warn', 'error']) tt.mock.method(logger, level, () => {});
     wireQueue(tt);
+    wireNrs(tt).nrs.set('p/abc.pdf', Buffer.from('%PDF-1.7 report'));
   });
 
   await t.test('a featured row whose echo is not featured is featured after the PUT', async (tt) => {

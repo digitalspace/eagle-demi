@@ -37,7 +37,7 @@
   "src/scripts/backfill-chunk-parent-fields.js": {"complexity":[31,31,25],"max-lines":[499],"max-lines-per-function":[310]},
   "src/scripts/backfill-document-list-ids.js": {"complexity":[32],"max-lines-per-function":[225]},
   "src/scripts/backfill-eagle-ladder.js": {"complexity":[24],"max-lines":[439]},
-  "src/scripts/backup-originals.js": {"complexity":[21],"max-lines":[612]},
+  "src/scripts/backup-originals.js": {"max-lines":[612]},
   "src/scripts/edge-ban.js": {"complexity":[27],"max-lines":[431]},
   "src/scripts/parity-eagle.js": {"complexity":[58,36],"max-lines":[757],"max-lines-per-function":[225]},
   "src/scripts/purge-extraction.js": {"complexity":[24]},
