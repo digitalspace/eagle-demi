@@ -214,7 +214,7 @@ param centreLocalUsers = 'f8fb05eb-293b-408d-a2eb-b73851cdfcc8,b60d1a25-6386-4a5
 var centreTestSite = 'https://eagle-centre-test-cubshzbydzescra2.a02.azurefd.net'
 param centreWebUrl = centreTestSite
 // Each client id stays empty until its client exists and its secret is in demi-kv-test.
-param centreKcReadClientId = ''
+param centreKcReadClientId = 'demi-centre-read'
 param centreKcManageClientId = ''
 param centreDstEmail = ''
 // Empty until the Submit test API host is known.
