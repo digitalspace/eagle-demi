@@ -61,7 +61,8 @@ function refusalReason(groups, appName, { grant = false } = {}) {
   return adminApps(groups).length ? 'other-app' : 'not-admin';
 }
 
-const isAnyAdmin = groups => isDstAdmin(groups) || adminApps(groups).length > 0;
+// adminApps counts the DST admin group as epic_centre's admin group.
+const isAnyAdmin = groups => adminApps(groups).length > 0;
 
 /** The target account, or null unless it is a user centreSession admits. */
 async function targetUser(userId) {
