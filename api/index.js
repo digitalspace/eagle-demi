@@ -287,7 +287,6 @@ async function cleanupBulkDownloads() {
   }
 }
 
-// Swallows the failure for the reason the reconcile does: the next tick is the retry.
 async function announceUpdates() {
   const { logger } = require('../src/utils/logger');
   try {
