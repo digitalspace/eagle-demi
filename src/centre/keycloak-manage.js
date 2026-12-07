@@ -4,7 +4,7 @@
 
 const keycloakAdmin = require('./keycloak-admin');
 
-const { KEYCLOAK_ID, keycloakId } = keycloakAdmin;
+const { keycloakId } = keycloakAdmin;
 
 /** One instance per process; tests pass an admin built with a fake `fetch`. */
 function createKeycloakManage({ admin = keycloakAdmin } = {}) {
@@ -32,4 +32,4 @@ function createKeycloakManage({ admin = keycloakAdmin } = {}) {
   return { addUserToGroup, removeUserFromGroup, setUserEnabled };
 }
 
-module.exports = { KEYCLOAK_ID, createKeycloakManage, ...createKeycloakManage() };
+module.exports = { createKeycloakManage, ...createKeycloakManage() };
