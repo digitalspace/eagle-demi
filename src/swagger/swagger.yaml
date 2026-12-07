@@ -857,10 +857,11 @@ paths:
       summary: The signed-in staff user and what the shell may show
       description: >-
         Name and email from the token. From realm roles: ops for sysadmin, staff or demi-admin;
-        eagle-admin for sysadmin. With the Keycloak read client set, also from the caller's groups:
-        access-admin for any app admin group, dst-admin for CENTRE/SUPER_USER; and from their
-        effective epic-centre client roles: ai-search (ai_search_user), ssl-view (view_ssl_info or
-        edit_app_url), ssl-edit (edit_app_url).
+        eagle-admin for sysadmin. From the epic-centre client roles in the token
+        (resource_access.epic-centre.roles; none for a service token): ai-search (ai_search_user),
+        ssl-view (view_ssl_info or edit_app_url), ssl-edit (edit_app_url). With the Keycloak read
+        client set, also from the caller's groups: access-admin for any app admin group, dst-admin for
+        CENTRE/SUPER_USER.
       security:
         - BearerAuth: []
       responses:
@@ -897,7 +898,7 @@ paths:
         '403':
           description: Not an IDIR login, or no sub in the token.
         '500':
-          description: A fault while reading the caller's groups or roles that is not a Keycloak error. Body `{error}`.
+          description: A fault while reading the caller's groups that is not a Keycloak error. Body `{error}`.
         '502':
           description: Keycloak could not be read. Body `{error}`.
 
@@ -1099,7 +1100,7 @@ paths:
       summary: Active application URLs
       description: >-
         Every active URL in the service inventory. Needs the epic-centre client role view_ssl_info
-        or edit_app_url (capability ssl-view), read from Keycloak.
+        or edit_app_url (capability ssl-view), read from the token.
       security:
         - BearerAuth: []
       responses:
@@ -1117,10 +1118,6 @@ paths:
           description: Not an IDIR login, no sub in the token, or no ssl-view.
         '500':
           description: The inventory could not be read. Body `{error}`.
-        '502':
-          description: Keycloak could not be read. Body `{error}`.
-        '503':
-          description: The Keycloak read client is not set.
     post:
       summary: Add an application URL
       description: >-
@@ -1168,10 +1165,6 @@ paths:
             Body `{error}`.
         '500':
           description: The inventory could not be written. Body `{error}`.
-        '502':
-          description: Keycloak could not be read. Body `{error}`.
-        '503':
-          description: The Keycloak read client is not set.
 
   /api/centre/application-urls/{id}:
     parameters:
@@ -1219,10 +1212,6 @@ paths:
           description: The row changed during the write; reload and try again. Body `{error}`.
         '500':
           description: The inventory could not be written. Body `{error}`.
-        '502':
-          description: Keycloak could not be read. Body `{error}`.
-        '503':
-          description: The Keycloak read client is not set.
     delete:
       summary: Deactivate an application URL
       description: >-
@@ -1243,10 +1232,6 @@ paths:
           description: The row changed during the write; reload and try again. Body `{error}`.
         '500':
           description: The inventory could not be written. Body `{error}`.
-        '502':
-          description: Keycloak could not be read. Body `{error}`.
-        '503':
-          description: The Keycloak read client is not set.
 
   /api/centre/ssl-certificates:
     get:
@@ -1271,10 +1256,6 @@ paths:
           description: Not an IDIR login, no sub in the token, or no ssl-view.
         '500':
           description: The inventory could not be read. Body `{error}`.
-        '502':
-          description: Keycloak could not be read. Body `{error}`.
-        '503':
-          description: The Keycloak read client is not set.
 
   /api/centre/ssl-certificates/{id}:
     patch:
@@ -1330,10 +1311,6 @@ paths:
           description: The row changed during the write; reload and try again. Body `{error}`.
         '500':
           description: The inventory could not be written. Body `{error}`.
-        '502':
-          description: Keycloak could not be read. Body `{error}`.
-        '503':
-          description: The Keycloak read client is not set.
 
   /api/centre/ssl-certificates/{id}/check:
     post:
@@ -1375,10 +1352,6 @@ paths:
               description: Seconds to wait.
         '500':
           description: The check could not be recorded. Body `{error}`.
-        '502':
-          description: Keycloak could not be read. Body `{error}`.
-        '503':
-          description: The Keycloak read client is not set.
 
   # projects/counts: native list contract
   /api/counts:

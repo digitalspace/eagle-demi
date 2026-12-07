@@ -82,6 +82,27 @@ test('capabilities follow admin paths and epic-centre client roles', () => {
   assert.deepStrictEqual(caps, ['access-admin', 'ai-search', 'ssl-view']);
 });
 
+const token = (resourceAccess, extra = {}) => ({ sub: 'f3a1', resource_access: resourceAccess, ...extra });
+
+test('client roles come only from the epic-centre entry of resource_access', () => {
+  const claims = token({ 'epic-centre': { roles: ['view_ssl_info', 7, null] }, 'epictrack-web': { roles: ['edit_app_url'] } },
+    { realm_access: { roles: ['ai_search_user'] } });
+  assert.deepStrictEqual(model.centreClientRoles(claims), ['view_ssl_info']);
+  assert.deepStrictEqual(model.capabilities([], model.centreClientRoles(claims)), ['ssl-view']);
+});
+
+test('a service token gets no client roles', () => {
+  const access = { 'epic-centre': { roles: ['edit_app_url'] } };
+  assert.deepStrictEqual(model.centreClientRoles(token(access, { client_id: 'demi-centre-read' })), []);
+  assert.deepStrictEqual(model.centreClientRoles(token(access, { clientId: 'demi-centre-read' })), []);
+});
+
+test('a missing or malformed claim gives no client roles', () => {
+  const malformed = [undefined, null, 'edit_app_url', { 'epic-centre': null }, { 'epic-centre': 'edit_app_url' },
+    { 'epic-centre': { roles: 'edit_app_url' } }, { 'epic-centre': { roles: { 0: 'edit_app_url' } } }];
+  for (const access of malformed) assert.deepStrictEqual(model.centreClientRoles(token(access)), [], JSON.stringify(access));
+});
+
 test('edit_app_url alone gives both SSL capabilities', () => {
   assert.deepStrictEqual(model.capabilities([], ['edit_app_url']), ['ssl-view', 'ssl-edit']);
 });

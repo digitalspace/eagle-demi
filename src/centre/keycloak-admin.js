@@ -7,7 +7,6 @@
 
 const config = require('../config');
 const { centre } = require('./settings');
-const { APPS } = require('./catalog');
 const { clientCredentialsToken } = require('../services/keycloak-client-token');
 const { logger } = require('../utils/logger');
 
@@ -18,7 +17,6 @@ const TIMEOUT_MS = 10000;
 const USER_SEARCH_MAX = 2000;
 // group children come back one page at a time, 10 by default.
 const CHILDREN_MAX = 100;
-const CENTRE_CLIENT_ID = APPS.find(app => app.name === 'epic_centre').clientId;
 
 const CLIENTS = {
   read: () => ({ clientId: centre.kcReadClientId, clientSecret: centre.kcReadClientSecret }),
@@ -116,20 +114,6 @@ function createKeycloakAdmin({ fetch = (...args) => globalThis.fetch(...args), n
     return { ...group, subGroups };
   });
 
-  /** The `epic-centre` client's uuid, or null when the realm has none; cached 300 s. */
-  const centreClientUuid = () => cached('client:centre', async () => {
-    const clients = await read('client', `/clients?clientId=${enc(CENTRE_CLIENT_ID)}`);
-    return (clients[0] && clients[0].id) || null;
-  });
-
-  /** Names of the user's effective `epic-centre` client roles, composites included. */
-  async function userClientRoles(sub) {
-    const uuid = await centreClientUuid();
-    if (!uuid) return [];
-    const roles = await read('client-roles', `/users/${enc(sub)}/role-mappings/clients/${enc(uuid)}/composite`);
-    return roles.map(role => role.name);
-  }
-
   /** Users matching `search` on username, name or email; every user when it is empty. */
   const searchUsers = search => read('users',
     `/users?max=${USER_SEARCH_MAX}${search ? `&search=${enc(search)}` : ''}`);
@@ -139,9 +123,7 @@ function createKeycloakAdmin({ fetch = (...args) => globalThis.fetch(...args), n
 
   const groupMembers = groupId => read('group-members', `/groups/${enc(groupId)}/members`);
 
-  return {
-    clientToken, adminCall, userGroups, appGroup, centreClientUuid, userClientRoles, searchUsers, getUser, groupMembers
-  };
+  return { clientToken, adminCall, userGroups, appGroup, searchUsers, getUser, groupMembers };
 }
 
 module.exports = { isConfigured, createKeycloakAdmin, ...createKeycloakAdmin() };

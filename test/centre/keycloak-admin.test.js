@@ -83,14 +83,6 @@ test('the app group and its children are cached for 300 s', async (t) => {
   assert.strictEqual(seen.admin.filter(p => p.startsWith('/group-by-path')).length, 2);
 });
 
-test('client roles are read through the epic-centre client uuid', async (t) => {
-  const { kc } = fakeKeycloak(t, {
-    '/clients?clientId=epic-centre': () => json([{ id: 'uuid-centre', clientId: 'epic-centre' }]),
-    '/users/abc/role-mappings/clients/uuid-centre/composite': () => json([{ name: 'edit_app_url' }])
-  });
-  assert.deepStrictEqual(await kc.userClientRoles('abc'), ['edit_app_url']);
-});
-
 test('a user is read by Keycloak id', async (t) => {
   const { kc } = fakeKeycloak(t, { '/users/f8fb05eb': () => json({ id: 'f8fb05eb', username: 'abc@idir', enabled: true }) });
   assert.strictEqual((await kc.getUser('f8fb05eb')).username, 'abc@idir');

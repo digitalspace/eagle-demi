@@ -2,7 +2,7 @@
 
 /**
  * Access rules over Keycloak group representations (`users/{sub}/groups?briefRepresentation=false`),
- * as centre-api and EPIC.auth apply them. Pure: no I/O.
+ * and token client roles, as centre-api and EPIC.auth apply them. Pure: no I/O.
  */
 
 const { APPS } = require('./catalog');
@@ -10,6 +10,7 @@ const { APPS } = require('./catalog');
 const BY_GROUP = new Map(APPS.filter(app => app.group).map(app => [app.group, app]));
 const BY_NAME = new Map(APPS.map(app => [app.name, app]));
 const DST_ADMIN_PATH = BY_NAME.get('epic_centre').adminPath;
+const CENTRE_CLIENT_ID = BY_NAME.get('epic_centre').clientId;
 
 const attr = (group, key) => {
   const values = group.attributes && group.attributes[key];
@@ -85,7 +86,18 @@ function isGrantableGroup(appGroup, groupName) {
   return (appGroup.subGroups || []).some(group => group.name === groupName && !isHidden(group));
 }
 
-/** The /centre/me capabilities from group paths and effective `epic-centre` client role names (C11). */
+/**
+ * The `epic-centre` client role names in a verified token payload (C11). A service token (one with
+ * `client_id` or `clientId`) and a missing or malformed claim give none.
+ */
+function centreClientRoles(claims) {
+  if (Object.hasOwn(claims, 'client_id') || Object.hasOwn(claims, 'clientId')) return [];
+  const access = claims.resource_access;
+  const roles = access && access[CENTRE_CLIENT_ID] && access[CENTRE_CLIENT_ID].roles;
+  return Array.isArray(roles) ? roles.filter(role => typeof role === 'string') : [];
+}
+
+/** The /centre/me capabilities from group paths and `epic-centre` client role names (C11). */
 function capabilities(groups, clientRoles) {
   const roles = new Set(clientRoles);
   const caps = [];
@@ -98,5 +110,6 @@ function capabilities(groups, clientRoles) {
 }
 
 module.exports = {
-  appLevels, tileApps, isDstAdmin, adminApps, canAdminApp, grantableLevels, isGrantableGroup, capabilities
+  appLevels, tileApps, isDstAdmin, adminApps, canAdminApp, grantableLevels, isGrantableGroup, centreClientRoles,
+  capabilities
 };

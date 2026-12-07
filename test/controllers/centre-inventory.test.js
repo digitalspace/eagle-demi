@@ -10,13 +10,12 @@ const { useEnv } = require('../helpers/sync-out-eagle');
 const { fakeStore } = require('../helpers/service-inventory-store');
 const { createInventoryController } = require('../../src/controllers/centre-inventory');
 
-const EDITOR = ['edit_app_url'];
-const VIEWER = ['view_ssl_info'];
-const USER = { sub: 'f3a1', preferred_username: 'abc@idir' };
+const holding = (...roles) => ({ sub: 'f3a1', preferred_username: 'abc@idir', resource_access: { 'epic-centre': { roles } } });
+const EDITOR = holding('edit_app_url');
+const VIEWER = holding('view_ssl_info');
 const IN_A_YEAR = new Date(Date.now() + 365 * 24 * 60 * 60 * 1000).toISOString();
 
-function setup(t, { roles = EDITOR, reading } = {}) {
-  useEnv(t, { DEMI_CENTRE_KC_READ_CLIENT_ID: 'demi-centre-read' });
+function setup(t, { reading } = {}) {
   t.mock.method(logger, 'warn', () => {});
   t.mock.method(logger, 'error', () => {});
   const { rows, writeAfterRead, failNextCreate } = fakeStore(t);
@@ -26,10 +25,10 @@ function setup(t, { roles = EDITOR, reading } = {}) {
     reads.push(`${host}:${port}`);
     return reading || { expiresAt: IN_A_YEAR, issuer: 'R3', subject: host, serialNumber: '1A', fingerprintSha256: 'ab', error: null };
   };
-  const api = createInventoryController({ readCert, clientRoles: async () => roles, clock: () => now });
-  const call = async (name, { body, params = {} } = {}) => {
+  const api = createInventoryController({ readCert, clock: () => now });
+  const call = async (name, { body, params = {}, user = EDITOR } = {}) => {
     const res = mockRes();
-    await api[name]({ user: USER, body, params }, res);
+    await api[name]({ user, body, params }, res);
     return res;
   };
   const addUrl = (appName, environment, url) => call('createUrl', { body: { appName, environment, url } });
@@ -120,12 +119,7 @@ test('renewal PATCH stores the fields, blanks as null', async (t) => {
 test('a caller with only ssl-view cannot write', async (t) => {
   const editor = setup(t);
   const { body: url } = await editor.addUrl('Track', 'TEST', 'https://track.example.ca/');
-  const viewer = createInventoryController({ clientRoles: async () => VIEWER, readCert: async () => assert.fail('no check') });
-  const as = async (name, request) => {
-    const res = mockRes();
-    await viewer[name]({ user: USER, params: {}, ...request }, res);
-    return res.statusCode;
-  };
+  const as = async (name, request) => (await editor.call(name, { ...request, user: VIEWER })).statusCode;
   const before = JSON.stringify([...editor.rows.values()]);
   const statuses = await Promise.all([
     as('createUrl', { body: { appName: 'Submit', environment: 'TEST', url: 'https://submit.example.ca/' } }),
@@ -136,14 +130,14 @@ test('a caller with only ssl-view cannot write', async (t) => {
   ]);
   assert.deepStrictEqual(statuses, [403, 403, 403, 403, 403]);
   assert.strictEqual(JSON.stringify([...editor.rows.values()]), before);
+  assert.deepStrictEqual(editor.reads, []);
   assert.strictEqual(await as('listUrls', {}), 200);
 });
 
-test('routes answer 503 while the read client is not configured', async (t) => {
+test('a token holding the role is served while the read client is not set', async (t) => {
   const { call } = setup(t);
   useEnv(t, { DEMI_CENTRE_KC_READ_CLIENT_ID: '' });
-  const res = await call('listUrls');
-  assert.strictEqual(res.statusCode, 503);
+  assert.strictEqual((await call('listUrls', { user: VIEWER })).statusCode, 200);
 });
 
 test('two creates at once for one app and environment store one active URL', async (t) => {
