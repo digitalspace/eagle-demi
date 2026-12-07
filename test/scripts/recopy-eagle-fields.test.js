@@ -10,20 +10,32 @@ const monitor = require('../../src/azure/monitor');
 const { recopyEagleFields, exitCodeFor } = require('../../src/scripts/recopy-eagle-fields');
 
 const SINCE = ['--since', '2026-11-05T00:00:00Z'];
+const LIVE = [...SINCE, '--live', '--ids-file', 'ids.txt'];
 const PIN = '5f0000000000000000000001';
 
 /** A mirrored project whose Eagle copy gained a pin DEMI never took; no stamp, no sync-out version. */
-const mirrored = (id) => ({
+const mirrored = (id, extra = {}) => ({
   id, eagleId: `e${id}`, sourceSystem: 'track', _etag: `etag-${id}`,
   sources: { track: { id }, eagle: { _id: `e${id}`, pins: [{ _id: PIN }] } },
-  pins: []
+  pins: [],
+  ...extra
 });
+const PIN_CHANGE = { pins: { from: [], to: [PIN] } };
+
+/** The rows of a `distinct TargetType, TargetId` answer that the KQL's action filter lets through. */
+function auditAnswer(query, rows) {
+  const excluded = ((query.match(/Action !in \(([^)]*)\)/) || [])[1] || '').match(/'[^']+'/g) || [];
+  const suffixes = [...query.matchAll(/Action endswith '([^']+)'/g)].map(m => m[1]);
+  return rows
+    .filter(r => !excluded.includes(`'${r.Action}'`) && !suffixes.some(s => r.Action.endsWith(s)))
+    .map(({ TargetType, TargetId }) => ({ TargetType, TargetId }));
+}
 
 /**
- * Fakes for every read and write the script makes. `audit` answers the KQL: `total` DEMI rows in the window and
- * the staff-touched `targets`, or `fail` to make the query throw.
+ * Fakes for every read and write. `audit.targets` pass through the sent KQL's action filter; `audit.total` is the
+ * window's row count, `audit.fail` throws; `ids` maps each reviewed key to its dry-run changes.
  */
-function harness(t, { projectRows = [], orgRows = [], audit = {}, workspace = 'ws-analytics' } = {}) {
+function harness(t, { projectRows = [], orgRows = [], audit = {}, ids = {}, workspace = 'ws-analytics' } = {}) {
   const saved = { a: config.analyticsWorkspaceCustomerId, b: config.auditWorkspaceCustomerId };
   config.analyticsWorkspaceCustomerId = workspace;
   config.auditWorkspaceCustomerId = '';
@@ -32,14 +44,14 @@ function harness(t, { projectRows = [], orgRows = [], audit = {}, workspace = 'w
   const calls = { queries: [], reads: 0, writes: [] };
   const deps = {
     now: new Date('2026-12-07T00:00:00Z'),
-    readFile: () => 'project:101\nproject:102\n',
+    readFile: () => Object.entries(ids).map(([key, changes]) => `${key} ${JSON.stringify(changes)}`).join('\n'),
     monitor: {
       auditSource: monitor.auditSource,
       async queryLogs(workspaceId, query) {
         calls.queries.push({ workspaceId, query });
         if (audit.fail) throw new Error('403 Forbidden');
         if (query.includes('count()')) return [{ n: audit.total ?? 5 }];
-        return audit.targets || [];
+        return auditAnswer(query, audit.targets || []);
       }
     },
     projects: {
@@ -55,31 +67,22 @@ function harness(t, { projectRows = [], orgRows = [], audit = {}, workspace = 'w
   return { deps, calls };
 }
 
-const LIVE = [...SINCE, '--live', '--ids-file', 'ids.txt'];
+const target = (TargetId, Action = 'project.update', TargetType = 'project') => ({ TargetType, TargetId, Action });
 
 test('recopyEagleFields', async (t) => {
-  await t.test('keeps a pin edit known only from an EagleAudit_CL row, even with its id in the ids file', async (t) => {
-    const { deps, calls } = harness(t, {
-      projectRows: [mirrored('101')],
-      audit: { targets: [{ TargetType: 'project', TargetId: '101' }] }
-    });
-
-    const summary = await recopyEagleFields(LIVE, deps);
-
-    assert.strictEqual(summary.kept, 1);
-    assert.strictEqual(summary.copy, 0);
-    assert.deepStrictEqual(calls.writes, [], 'a staff-touched row is never overwritten');
-    assert.ok(calls.queries.every(q => q.query.startsWith("EagleAudit_CL | where SourceApp == 'eagle-demi'")),
-      'the audit read must be this app\'s rows in the analytics workspace');
-  });
-
-  await t.test('copies an unedited row that differs, through the etag-guarded write', async (t) => {
+  await t.test('copies an unedited row that differs through the etag-guarded write; pushes and reads are no edit', async (t) => {
     const org = {
       id: 'o1', kind: 'Organization', sourceSystem: 'eagle', read: ['staff'], isPublished: false,
       sources: { eagle: { _id: 'o1', read: ['public', 'staff'] } }
     };
-    const { deps, calls } = harness(t, { projectRows: [mirrored('102')], orgRows: [org] });
-    deps.readFile = () => 'project:102\norganization:o1\n';
+    const { deps, calls } = harness(t, {
+      projectRows: [mirrored('102')], orgRows: [org],
+      audit: { targets: [target('102', 'project.push'), target('o1', 'organization.read', 'organization')] },
+      ids: {
+        'project:102': PIN_CHANGE,
+        'organization:o1': { read: { from: ['staff'], to: ['public', 'staff'] }, isPublished: { from: false, to: true } }
+      }
+    });
 
     const summary = await recopyEagleFields(LIVE, deps);
 
@@ -93,21 +96,86 @@ test('recopyEagleFields', async (t) => {
     assert.strictEqual(organization.existing, org, 'the stored row supplies the etag');
   });
 
-  await t.test('lists a mirrored row without sources.eagle and never writes it', async (t) => {
-    const row = { id: '103', eagleId: 'e103', sourceSystem: 'track', sources: { track: { id: '103' }, eagle: null } };
-    const { deps, calls } = harness(t, { projectRows: [row] });
-    deps.readFile = () => 'project:103\n';
+  await t.test('a dry run reports the copy and writes nothing', async (t) => {
+    const { deps, calls } = harness(t, { projectRows: [mirrored('102')] });
+
+    const summary = await recopyEagleFields(SINCE, deps);
+
+    assert.strictEqual(summary.copy, 1);
+    assert.deepStrictEqual(calls.writes, []);
+  });
+
+  // Every staff-write trace keeps the row, even with its key and changes in the reviewed ids file.
+  const relinked = mirrored('207', {
+    eagleId: 'eX', pins: ['staffpin'], pinsRead: ['staff'], projectCACPublished: false,
+    sources: { track: { id: '207' }, eagle: { _id: 'eX', pins: ['eaglepin'], pinsRead: ['public', 'staff'], projectCACPublished: true } }
+  });
+  const kept = [
+    { name: 'a pin edit known only from an EagleAudit_CL row', row: mirrored('101'), targets: [target('101')] },
+    { name: 'demiOwnedAt', row: mirrored('103', { demiOwnedAt: '2026-11-20T00:00:00Z' }) },
+    { name: 'a staffEditedAt stamp', row: mirrored('104', { staffEditedAt: { name: '2026-11-20T00:00:00Z' } }) },
+    { name: 'syncVersion above 0', row: mirrored('105', { syncVersion: 2 }) },
+    {
+      name: "an organization with sourceSystem 'demi'", kind: 'organization',
+      row: { id: 'o2', kind: 'Organization', sourceSystem: 'demi', read: ['staff'], sources: { eagle: { read: ['public'] } } }
+    },
+    {
+      name: 'staff pins and an unpublished CAC on the eagle-<id> twin before the Track relink',
+      row: relinked, targets: [target('eagle-eX')]
+    },
+    {
+      name: 'an edit on a twin folded into this Track row', row: mirrored('208'),
+      extraRows: [{ id: 'eagle-eY', eagleId: 'eY', sourceSystem: 'eagle', foldedInto: '208', sources: {} }],
+      targets: [target('eagle-eY')]
+    }
+  ];
+  for (const c of kept) {
+    await t.test(`keeps a row with ${c.name}`, async (t) => {
+      const kind = c.kind || 'project';
+      const { deps, calls } = harness(t, {
+        [kind === 'project' ? 'projectRows' : 'orgRows']: [c.row, ...(c.extraRows || [])],
+        audit: { targets: c.targets || [] },
+        ids: { [`${kind}:${c.row.id}`]: {} }
+      });
+
+      const summary = await recopyEagleFields(LIVE, deps);
+
+      assert.strictEqual(summary.kept, 1);
+      assert.strictEqual(summary.copy, 0);
+      assert.deepStrictEqual(calls.writes, [], 'a staff-written row is never overwritten');
+    });
+  }
+
+  const listed = [
+    { name: 'without sources.eagle', row: { id: '106', eagleId: 'e106', sourceSystem: 'track', sources: { track: {}, eagle: null } } },
+    { name: 'whose Eagle pins are not a list', row: mirrored('107', { sources: { track: {}, eagle: { pins: PIN } } }) }
+  ];
+  for (const c of listed) {
+    await t.test(`lists a mirrored row ${c.name} and never writes it`, async (t) => {
+      const { deps, calls } = harness(t, { projectRows: [c.row], ids: { [`project:${c.row.id}`]: {} } });
+
+      const summary = await recopyEagleFields(LIVE, deps);
+
+      assert.strictEqual(summary.listed, 1);
+      assert.strictEqual(exitCodeFor(summary), 1, 'a reviewed key that is no copy fails the run');
+      assert.deepStrictEqual(calls.writes, []);
+    });
+  }
+
+  await t.test('skips a reviewed copy whose stored values moved since the dry run', async (t) => {
+    const { deps, calls } = harness(t, {
+      projectRows: [mirrored('102', { pins: ['added-after-review'] })],
+      ids: { 'project:102': PIN_CHANGE }
+    });
 
     const summary = await recopyEagleFields(LIVE, deps);
 
-    assert.strictEqual(summary.listed, 1);
     assert.strictEqual(summary.unmatched, 1);
-    assert.strictEqual(exitCodeFor(summary), 1);
     assert.deepStrictEqual(calls.writes, []);
   });
 
   await t.test('a failed audit read copies nothing and exits non-zero', async (t) => {
-    const { deps, calls } = harness(t, { projectRows: [mirrored('102')], audit: { fail: true } });
+    const { deps, calls } = harness(t, { projectRows: [mirrored('102')], audit: { fail: true }, ids: { 'project:102': PIN_CHANGE } });
 
     await assert.rejects(recopyEagleFields(LIVE, deps), /audit read failed/);
     assert.deepStrictEqual(calls.writes, []);
@@ -122,7 +190,7 @@ test('recopyEagleFields', async (t) => {
   });
 
   await t.test('a window with no DEMI audit rows exits non-zero and copies nothing', async (t) => {
-    const { deps, calls } = harness(t, { projectRows: [mirrored('102')], audit: { total: 0 } });
+    const { deps, calls } = harness(t, { projectRows: [mirrored('102')], audit: { total: 0 }, ids: { 'project:102': PIN_CHANGE } });
 
     await assert.rejects(recopyEagleFields(LIVE, deps), /no DEMI audit rows/);
     assert.deepStrictEqual(calls.writes, []);

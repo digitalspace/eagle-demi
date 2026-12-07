@@ -1,7 +1,7 @@
 'use strict';
 
 // Re-copy from `sources.eagle` the fields DEMI stopped taking from Eagle pushes, on rows staff never wrote in DEMI.
-// Usage: --since <ISO> [--live --ids-file <file of reviewed dry-run keys, one per line>].
+// Usage: --since <ISO> [--live --ids-file <file>]; each file line is a reviewed dry-run `copy` line minus its prefix.
 
 const fs = require('fs');
 const { isDeepStrictEqual } = require('node:util');
@@ -11,7 +11,9 @@ const projects = require('../repositories/projects');
 const lists = require('../repositories/lists');
 const { systemAccess } = require('../helpers/access-sql');
 const { eagleBaseAcl } = require('../helpers/eagle-acl');
-const { hasValue, isDemiOwnedProject, isNativeProject, isEagleOnlyProjectId } = require('../merge/project');
+const {
+  hasValue, isDemiOwnedProject, isNativeProject, isEagleOnlyProjectId, eagleOnlyProjectId
+} = require('../merge/project');
 const { EXTENSION_LIST_FIELDS, CAC_FIELDS, STAFF_EDITED_AT } = require('../ownership/project');
 const { logger } = require('../utils/logger');
 
@@ -43,9 +45,17 @@ function parseArgs(argv) {
   return args;
 }
 
-/** Reviewed keys, one per line; blank lines and `#` comments skipped. */
+/** Reviewed `<key> <changes JSON>` lines, as key to changes; blank lines and `#` comments skipped. */
 function parseIds(text) {
-  return new Set(text.split(/\r?\n/).map(line => line.trim()).filter(line => line && !line.startsWith('#')));
+  const lines = text.split(/\r?\n/).map(line => line.trim()).filter(line => line && !line.startsWith('#'));
+  return new Map(lines.map((line) => {
+    const space = line.indexOf(' ');
+    try {
+      return [line.slice(0, space), JSON.parse(line.slice(space + 1))];
+    } catch (err) {
+      throw new Error(`${TAG} ids file line needs the reviewed changes JSON: ${line}`, { cause: err });
+    }
+  }));
 }
 
 const keyOf = (kind, id) => `${kind}:${id}`;
@@ -100,14 +110,24 @@ function organizationEagleValues(eagle) {
 
 const stamped = (v) => (v !== null && typeof v === 'object' ? Object.keys(v).length > 0 : hasValue(v));
 
+/**
+ * Every id the row's audit rows may name. A relinked Track row keeps its twin's `eagleId`, and the twin
+ * (`eagle-<eagleId>`, or one `foldedInto` it) held the staff edits the fold carried over.
+ */
+function auditIds(kind, row, foldedFrom) {
+  const ids = [row.id, ...(foldedFrom.get(String(row.id)) || [])];
+  if (kind === 'project' && hasValue(row.eagleId)) ids.push(eagleOnlyProjectId(String(row.eagleId)));
+  return ids;
+}
+
 /** Why DEMI must keep this row: every staff-write trace it carries. */
-function staffReasons(kind, row, touched) {
+function staffReasons(kind, row, { touched, foldedFrom }) {
   const reasons = [];
   if (kind === 'project' && isDemiOwnedProject(row)) reasons.push('demiOwnedAt');
   if (kind === 'project' && stamped(row[STAFF_EDITED_AT])) reasons.push(STAFF_EDITED_AT);
   if (kind === 'organization' && row.sourceSystem === 'demi') reasons.push("sourceSystem 'demi'");
   if (typeof row.syncVersion === 'number' && row.syncVersion > 0) reasons.push('syncVersion');
-  if (touched.has(keyOf(kind, row.id))) reasons.push('audit event');
+  if (auditIds(kind, row, foldedFrom).some(id => touched.has(keyOf(kind, id)))) reasons.push('audit event');
   return reasons;
 }
 
@@ -122,10 +142,10 @@ function inScope(kind, row) {
  * One row's verdict: `copy` (with `changes`), `kept` (staff wrote it), `listed` (no Eagle copy or a doubtful one),
  * `same` or `out`. Any doubt lists the row; only a clean, unedited, differing row is copied.
  */
-function judge(kind, row, touched) {
+function judge(kind, row, audit) {
   if (!inScope(kind, row)) return { verdict: 'out' };
   const eagle = row.sources && row.sources.eagle;
-  const reasons = staffReasons(kind, row, touched);
+  const reasons = staffReasons(kind, row, audit);
   if (!eagle || typeof eagle !== 'object') return { verdict: 'listed', reasons: ['no sources.eagle', ...reasons] };
 
   const { values, doubt } = kind === 'project' ? projectEagleValues(eagle) : organizationEagleValues(eagle);
@@ -154,11 +174,15 @@ function summaryLine(s) {
 }
 
 /** Logs every row it does not find `same`, and returns the copies by key. */
-function judgeAll(rowsByKind, touched, summary) {
+function judgeAll(projectRows, orgRows, touched, summary) {
+  const foldedFrom = new Map();
+  for (const { id, foldedInto } of projectRows) {
+    if (foldedInto) foldedFrom.set(String(foldedInto), [...(foldedFrom.get(String(foldedInto)) || []), id]);
+  }
   const copies = new Map();
-  for (const [kind, rows] of rowsByKind) {
+  for (const [kind, rows] of [['project', projectRows], ['organization', orgRows]]) {
     for (const row of rows) {
-      const { verdict, reasons, changes } = judge(kind, row, touched);
+      const { verdict, reasons, changes } = judge(kind, row, { touched, foldedFrom });
       if (verdict === 'out') continue;
       summary[verdict]++;
       if (verdict === 'same') continue;
@@ -172,13 +196,16 @@ function judgeAll(rowsByKind, touched, summary) {
   return copies;
 }
 
-/** Writes each reviewed key this run still judges a copy; any other key is reported, never written. */
+/**
+ * Writes each reviewed key this run still judges a copy with the reviewed values. Anything else is reported, never
+ * written: an edit can land after the dry run, or reach the audit table late.
+ */
 async function applyReviewed(repos, ids, copies, summary) {
-  for (const key of ids) {
+  for (const [key, reviewed] of ids) {
     const entry = copies.get(key);
-    if (!entry) {
+    if (!entry || !isDeepStrictEqual(reviewed, JSON.parse(JSON.stringify(entry.changes)))) {
       summary.unmatched++;
-      logger.warn(`${TAG} ${key} is not a copy on this run; not written`);
+      logger.warn(`${TAG} ${key} ${entry ? 'changed since the review' : 'is not a copy on this run'}; not written`);
       continue;
     }
     try {
@@ -218,7 +245,7 @@ async function recopyEagleFields(argv = [], deps = {}) {
     mode: args.live ? 'live' : 'dry-run', auditRows: touched.total,
     copy: 0, kept: 0, listed: 0, same: 0, written: 0, failed: 0, unmatched: 0
   };
-  const copies = judgeAll([['project', projectRows], ['organization', orgRows]], touched.keys, summary);
+  const copies = judgeAll(projectRows, orgRows, touched.keys, summary);
   if (ids) await applyReviewed(repos, ids, copies, summary);
 
   logger.info(summaryLine(summary));
