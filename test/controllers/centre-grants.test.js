@@ -482,6 +482,19 @@ test('a grant removes a subgroup a concurrent grant added during it', async (t) 
   assert.deepStrictEqual(held(STAFF), ['/TRACK', '/TRACK/EDITOR']);
 });
 
+test('two concurrent grants that remove each other\'s level both answer 409 and audit a failure', async (t) => {
+  const { held, audits } = setup(t, { staffGroups: [G.track] });
+
+  const [editor, viewer] = await Promise.all([
+    grant(TRACK_ADMIN, STAFF, { appName: 'epic_track', groupName: 'EDITOR' }),
+    grant(TRACK_ADMIN, STAFF, { appName: 'epic_track', groupName: 'VIEWER' })
+  ]);
+
+  assert.deepStrictEqual(held(STAFF), ['/TRACK']);
+  assert.deepStrictEqual([editor.statusCode, viewer.statusCode], [409, 409]);
+  assert.deepStrictEqual(audits.map(event => event.outcome), ['failure', 'failure']);
+});
+
 test('a revoke removes a subgroup a concurrent grant added during it', async (t) => {
   const afterWrite = (op, groupId, join) => { if (op === 'remove' && groupId === G.trackViewer.id) join(G.trackEditor.id); };
   const { held } = setup(t, { afterWrite });

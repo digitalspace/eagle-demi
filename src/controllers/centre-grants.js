@@ -34,6 +34,7 @@ const OTHER_DST_ADMIN = 'Another DST admin\'s access cannot be changed here.';
 const OWN_CENTRE = 'You cannot revoke your own EPIC.centre access.';
 const DECIDED = 'This access request has already been handled.';
 const NO_REQUEST = 'Access request not found.';
+const CONCURRENT = 'Another change to this user\'s access ran at the same time. Check their access and try again.';
 
 // Keycloak mints lower-case ids; folding case keeps two spellings of one id from acting as two users.
 const userIdOf = value => (typeof value === 'string' && KEYCLOAK_ID.test(value) ? value.toLowerCase() : null);
@@ -177,6 +178,35 @@ function afterGrant(app, user, level, request) {
   ]);
 }
 
+/** A grant's Keycloak writes and audit row; false when a concurrent grant took the level away again. */
+async function writeGrant(req, { sub, userId, app, level, request, decided }) {
+  const event = {
+    action: 'centre.access.grant',
+    targetType: 'user',
+    targetId: userId,
+    detail: { appName: app.name, groupName: level.groupName, ...(request ? { accessRequestId: request.id } : {}) }
+  };
+  try {
+    await audited(req, event, async (detail) => {
+      // Removals first: a failure part way leaves the user with less access than before, never more.
+      detail.removed = await removeAppGroups(sub, userId, app, level.id);
+      await keycloakManage.addUserToGroup(userId, level.id);
+      keycloakAdmin.forgetGroupMembers(level.id);
+      // A second pass drops a group a concurrent grant added between the first read and the add.
+      detail.removed.push(...await removeAppGroups(sub, userId, app, level.id));
+      // Two grants at once can each remove the other's level in their second pass.
+      if (!(await keycloakAdmin.userGroups(userId)).some(group => group.id === level.id)) {
+        throw Object.assign(new Error('centre grant lost its level to a concurrent change'), { statusCode: 409, lostLevel: true });
+      }
+    });
+    return true;
+  } catch (err) {
+    if (decided) await reopenRequest(decided, request);
+    if (err.lostLevel) return false;
+    throw err;
+  }
+}
+
 /**
  * PUT /centre/users/:userId/access `{appName, groupName, accessRequestId?}`. Leaves the user in
  * exactly that subgroup of the app; with a request id, approves that pending request.
@@ -217,25 +247,7 @@ exports.grantAccess = async (req, res) => {
     const decided = request ? await decideOnce(request, STATUS.APPROVED, sub) : null;
     if (request && !decided) return sendError(res, DECIDED, 409);
 
-    const event = {
-      action: 'centre.access.grant',
-      targetType: 'user',
-      targetId: userId,
-      detail: { appName: app.name, groupName, ...(request ? { accessRequestId: request.id } : {}) }
-    };
-    try {
-      await audited(req, event, async (detail) => {
-        // Removals first: a failure part way leaves the user with less access than before, never more.
-        detail.removed = await removeAppGroups(sub, userId, app, level.id);
-        await keycloakManage.addUserToGroup(userId, level.id);
-        keycloakAdmin.forgetGroupMembers(level.id);
-        // A second pass drops a group a concurrent grant added between the first read and the add.
-        detail.removed.push(...await removeAppGroups(sub, userId, app, level.id));
-      });
-    } catch (err) {
-      if (decided) await reopenRequest(decided, request);
-      throw err;
-    }
+    if (!(await writeGrant(req, { sub, userId, app, level, request, decided }))) return sendError(res, CONCURRENT, 409);
 
     await afterGrant(app, user, level, request);
     return res.status(204).send('');
