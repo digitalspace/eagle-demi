@@ -124,9 +124,11 @@ function createKeycloakAdmin({ fetch = (...args) => globalThis.fetch(...args), n
   /** The groups the user is a direct member of, with attributes (level, display_name, hide_in_centre). */
   const userGroups = async sub => read('user-groups', `/users/${keycloakId('user id', sub)}/groups?briefRepresentation=false`);
 
-  /** A top-level app group with `subGroups` holding its children with attributes; cached 300 s. */
+  /** A top-level app group with `subGroups` holding its children with attributes; cached 300 s. A missing group rejects with status 404. */
   const appGroup = name => cached(`group:${name}`, async () => {
-    const group = await read('group', `/group-by-path/${enc(name)}`);
+    const group = await read('group', `/group-by-path/${enc(name)}`, { allow404: true });
+    // A realm may lack a catalog group, so the miss is the caller's call, not an error line.
+    if (!group) throw Object.assign(new Error(`centre keycloak group ${name} not found`), { status: 404 });
     const subGroups = await read('group-children',
       `/groups/${keycloakId('group id', group.id)}/children?briefRepresentation=false&max=${CHILDREN_MAX}`);
     return { ...group, subGroups: warnIfFull('group-children', subGroups, CHILDREN_MAX) };

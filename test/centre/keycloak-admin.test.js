@@ -87,6 +87,13 @@ test('the app group and its children are cached for 300 s', async (t) => {
   assert.strictEqual(seen.admin.filter(p => p.startsWith('/group-by-path')).length, 2);
 });
 
+test('a missing app group rejects with status 404 and logs no error', async (t) => {
+  const error = t.mock.method(logger, 'error', () => {});
+  const { kc } = fakeKeycloak(t, {});
+  await assert.rejects(kc.appGroup('PUBLIC'), err => err.status === 404);
+  assert.strictEqual(error.mock.callCount(), 0);
+});
+
 test('a user is read by Keycloak id', async (t) => {
   const { kc } = fakeKeycloak(t, { [`/users/${USER}`]: () => json({ id: USER, username: 'abc@idir', enabled: true }) });
   assert.strictEqual((await kc.getUser(USER)).username, 'abc@idir');
