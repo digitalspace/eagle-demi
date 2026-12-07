@@ -20,6 +20,15 @@ const keycloakFailed = (res, err, context) => (typeof err.status === 'number'
   : serverError(res, err, context));
 exports.keycloakFailed = keycloakFailed;
 
+/** Keycloak mints lower-case ids; folding case keeps two spellings of one id from acting as two users. */
+exports.userIdOf = value => (typeof value === 'string' && kc.KEYCLOAK_ID.test(value) ? value.toLowerCase() : null);
+
+const isIdirName = user => String(user.username || '').toLowerCase().endsWith('@idir');
+exports.isIdirName = isIdirName;
+
+/** A Keycloak user centreSession admits: an IDIR name, or a DEMI_CENTRE_LOCAL_USERS id, which has none. */
+exports.isCentreUser = user => isIdirName(user) || config.centreLocalUsers.includes(String(user.id).toLowerCase());
+
 /** The app group with its subgroups, or null when the realm has no such group. */
 exports.appGroupOrNull = app => kc.appGroup(app.group).catch((err) => {
   if (err.status === 404) return null;

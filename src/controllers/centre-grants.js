@@ -5,7 +5,6 @@
  * and refuses with 403 unless they administer the app, before it reads or writes the target.
  */
 
-const config = require('../config');
 const { APPS } = require('../centre/catalog');
 const { centre } = require('../centre/settings');
 const { canAdminApp, adminApps, isDstAdmin, isGrantableGroup, grantableLevels } = require('../centre/access-model');
@@ -17,11 +16,10 @@ const accessRequests = require('../repositories/access-requests');
 const audit = require('../utils/audit');
 const { sendError } = require('../helpers/response');
 const { logRefusal } = require('../middleware/centre-auth');
-const { keycloakFailed, appGroupOrNull } = require('./centre');
+const { keycloakFailed, appGroupOrNull, userIdOf, isCentreUser } = require('./centre');
 const { logger } = require('../utils/logger');
 
 const { STATUS } = accessRequests;
-const { KEYCLOAK_ID } = keycloakAdmin;
 // Apps with a Keycloak group and an admin group; the public apps have neither.
 const MANAGED_APPS = new Map(APPS.filter(app => app.group && app.adminPath).map(app => [app.name, app]));
 const DST_ADMIN_PATH = MANAGED_APPS.get('epic_centre').adminPath;
@@ -37,8 +35,6 @@ const DECIDED = 'This access request has already been handled.';
 const NO_REQUEST = 'Access request not found.';
 const CONCURRENT = 'Another change to this user\'s access ran at the same time. Check their access and try again.';
 
-// Keycloak mints lower-case ids; folding case keeps two spellings of one id from acting as two users.
-const userIdOf = value => (typeof value === 'string' && KEYCLOAK_ID.test(value) ? value.toLowerCase() : null);
 const callerOf = req => String(req.user.sub).toLowerCase();
 const isRequestId = value => typeof value === 'string' && value.length > 0 && value.length <= MAX_REQUEST_ID;
 const isPlainObject = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -67,12 +63,10 @@ function refusalReason(groups, appName, { grant = false } = {}) {
 
 const isAnyAdmin = groups => isDstAdmin(groups) || adminApps(groups).length > 0;
 
-/** The target account, or null unless it is a user centreSession admits: IDIR, or a listed local user. */
+/** The target account, or null unless it is a user centreSession admits. */
 async function targetUser(userId) {
   const user = await keycloakAdmin.getUser(userId);
-  if (!user) return null;
-  const idir = String(user.username || '').toLowerCase().endsWith('@idir');
-  return idir || config.centreLocalUsers.includes(String(user.id).toLowerCase()) ? user : null;
+  return user && isCentreUser(user) ? user : null;
 }
 
 const personName = user => [user.firstName, user.lastName].filter(Boolean).join(' ') || user.username || '';
