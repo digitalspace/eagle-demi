@@ -111,14 +111,27 @@ async function removeAppGroups(sub, userId, app, keepId = null) {
   return removable.map(group => group.name);
 }
 
-/** Runs the Keycloak writes and records one audit row, `outcome: 'failure'` when they throw. */
+/**
+ * Runs the Keycloak writes and records one audit row, `outcome: 'failure'` when they throw. The writes
+ * fill in `detail` as they go, so a failure part way still shows what changed.
+ */
 async function audited(req, event, writes) {
+  const detail = { ...event.detail };
   try {
-    const detail = await writes();
-    audit.auditEvent(req, { ...event, detail: { ...event.detail, ...detail } });
+    await writes(detail);
+    audit.auditEvent(req, { ...event, detail });
   } catch (err) {
-    audit.auditEvent(req, { ...event, outcome: 'failure', detail: { ...event.detail, status: err.status || err.statusCode || 0 } });
+    audit.auditEvent(req, { ...event, outcome: 'failure', detail: { ...detail, status: err.status || err.statusCode || 0 } });
     throw err;
+  }
+}
+
+/** After failed writes, the approval goes back to pending so the same grant can be retried. */
+async function reopenRequest(decided, pending) {
+  try {
+    await accessRequests.reopen(decided, pending);
+  } catch (err) {
+    logger.error(`[demi-api] centre access request left approved after a failed grant id=${decided.id}`, { error: err.message, stack: err.stack });
   }
 }
 
@@ -201,7 +214,8 @@ exports.grantAccess = async (req, res) => {
       request = found.request;
     }
     // Decided before Keycloak changes, so a concurrent reject of the same request cannot also win.
-    if (request && !(await decideOnce(request, STATUS.APPROVED, sub))) return sendError(res, DECIDED, 409);
+    const decided = request ? await decideOnce(request, STATUS.APPROVED, sub) : null;
+    if (request && !decided) return sendError(res, DECIDED, 409);
 
     const event = {
       action: 'centre.access.grant',
@@ -209,15 +223,19 @@ exports.grantAccess = async (req, res) => {
       targetId: userId,
       detail: { appName: app.name, groupName, ...(request ? { accessRequestId: request.id } : {}) }
     };
-    await audited(req, event, async () => {
-      // Removals first: a failure part way leaves the user with less access than before, never more.
-      const removed = await removeAppGroups(sub, userId, app, level.id);
-      await keycloakManage.addUserToGroup(userId, level.id);
-      keycloakAdmin.forgetGroupMembers(level.id);
-      // A second pass drops a group a concurrent grant added between the first read and the add.
-      removed.push(...await removeAppGroups(sub, userId, app, level.id));
-      return { removed };
-    });
+    try {
+      await audited(req, event, async (detail) => {
+        // Removals first: a failure part way leaves the user with less access than before, never more.
+        detail.removed = await removeAppGroups(sub, userId, app, level.id);
+        await keycloakManage.addUserToGroup(userId, level.id);
+        keycloakAdmin.forgetGroupMembers(level.id);
+        // A second pass drops a group a concurrent grant added between the first read and the add.
+        detail.removed.push(...await removeAppGroups(sub, userId, app, level.id));
+      });
+    } catch (err) {
+      if (decided) await reopenRequest(decided, request);
+      throw err;
+    }
 
     await afterGrant(app, user, level, request);
     return res.status(204).send('');
@@ -245,11 +263,10 @@ exports.revokeAccess = async (req, res) => {
     if (await demotesOtherDstAdmin(sub, userId, app)) return refuse(res, 'revoke', sub, 'target-dst-admin', OTHER_DST_ADMIN);
 
     const event = { action: 'centre.access.revoke', targetType: 'user', targetId: userId, detail: { appName: app.name } };
-    await audited(req, event, async () => {
-      const removed = await removeAppGroups(sub, userId, app);
+    await audited(req, event, async (detail) => {
+      detail.removed = await removeAppGroups(sub, userId, app);
       // A second pass drops a group a concurrent grant added after the first read.
-      removed.push(...await removeAppGroups(sub, userId, app));
-      return { removed };
+      detail.removed.push(...await removeAppGroups(sub, userId, app));
     });
 
     if (app.name === 'epic_track') await submit.removeStaffWork(user.username);

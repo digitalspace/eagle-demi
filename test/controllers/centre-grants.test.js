@@ -135,6 +135,10 @@ function setup(t, {
     store.set(decided.id, decided);
     return decided;
   });
+  t.mock.method(accessRequests, 'reopen', async (decided, pending) => {
+    store.delete(decided.id);
+    store.set(pending.id, pending);
+  });
 
   const audits = [];
   t.mock.method(audit, 'auditEvent', (req, event) => { audits.push(event); });
@@ -148,7 +152,8 @@ function setup(t, {
   const submitCalls = captureFetch(t, submit);
 
   const held = userId => members.get(userId).map(g => g.path).sort();
-  return { held, writes, forgotten, targetReads, audits, sent, warnings, store, submitCalls };
+  const stopFailing = () => { failOn = null; };
+  return { held, writes, forgotten, targetReads, audits, sent, warnings, store, submitCalls, stopFailing };
 }
 
 const caller = sub => ({ sub, preferred_username: 'First', azp: 'eagle-admin-console' });
@@ -428,6 +433,25 @@ test('a failed Keycloak write in a grant answers an error and audits the failure
 
   assert.strictEqual(res.statusCode, 500);
   assert.deepStrictEqual(audits.map(event => [event.action, event.outcome]), [['centre.access.grant', 'failure']]);
+});
+
+test('a failed Keycloak write puts the approved request back to pending, and the retry grants it', async (t) => {
+  const { store, sent, audits, held, stopFailing } = setup(t, { failOn: 'add', requests: [request('epic_track', STAFF, '2026-12-01T00:00:00.000Z')] });
+  const body = { appName: 'epic_track', groupName: 'EDITOR', accessRequestId: `pending:epic_track:${STAFF}` };
+
+  const failed = await grant(TRACK_ADMIN, STAFF, body);
+
+  assert.notStrictEqual(failed.statusCode, 204);
+  assert.deepStrictEqual([...store.values()].map(row => [row.id, row.status]), [[`pending:epic_track:${STAFF}`, 'PENDING']]);
+  assert.deepStrictEqual(audits[0].detail.removed, ['VIEWER']);
+  assert.deepStrictEqual(sent, []);
+
+  stopFailing();
+  const retry = await grant(TRACK_ADMIN, STAFF, body);
+
+  assert.strictEqual(retry.statusCode, 204);
+  assert.deepStrictEqual([...store.values()].map(row => row.status), ['APPROVED']);
+  assert.ok(held(STAFF).includes('/TRACK/EDITOR'));
 });
 
 test('a failed Keycloak write in a revoke answers an error and audits the failure', async (t) => {

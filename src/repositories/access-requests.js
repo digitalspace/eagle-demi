@@ -74,21 +74,33 @@ async function list({ appName, status, userId } = {}) {
 async function decide(pending, { status, decidedBy }) {
   if (status !== STATUS.APPROVED && status !== STATUS.REJECTED) throw new Error(`a decision is APPROVED or REJECTED, not '${status}'`);
   if (!pending || pending.status !== STATUS.PENDING) throw new Error('only a pending request can be decided');
-  const container = cosmos.getContainer(CONTAINER);
-  if (!container) throw notConfigured();
-
   const { _etag, ...fields } = pending;
   const decided = { ...fields, id: crypto.randomUUID(), status, decidedAt: new Date().toISOString(), decidedBy: String(decidedBy) };
-  const { result = [] } = await container.items.batch([
-    { operationType: 'Create', resourceBody: decided },
-    { operationType: 'Delete', id: pending.id }
-  ], pending.appName);
-  // The batch is all or nothing: the failing operation carries its own code, the rest 424.
-  const failed = result.find(op => op.statusCode >= 400 && op.statusCode !== 424) || result.find(op => op.statusCode >= 400);
-  if (failed) {
-    throw Object.assign(new Error(`access request decision failed status=${failed.statusCode}`), { statusCode: failed.statusCode });
-  }
+  await createAndDelete('decision', decided, pending.id);
   return decided;
 }
 
-module.exports = { STATUS, pendingId, findPending, createPending, findById, list, decide };
+/**
+ * Undoes `decide`: writes the pending row back and deletes the decided copy in one batch. It fails with
+ * `statusCode` when that copy is gone or a new pending row already exists, and then changes nothing.
+ */
+async function reopen(decided, pending) {
+  const { _etag, ...fields } = pending;
+  await createAndDelete('reopen', { ...fields, status: STATUS.PENDING }, decided.id);
+}
+
+async function createAndDelete(what, row, deleteId) {
+  const container = cosmos.getContainer(CONTAINER);
+  if (!container) throw notConfigured();
+  const { result = [] } = await container.items.batch([
+    { operationType: 'Create', resourceBody: row },
+    { operationType: 'Delete', id: deleteId }
+  ], row.appName);
+  // The batch is all or nothing: the failing operation carries its own code, the rest 424.
+  const failed = result.find(op => op.statusCode >= 400 && op.statusCode !== 424) || result.find(op => op.statusCode >= 400);
+  if (failed) {
+    throw Object.assign(new Error(`access request ${what} failed status=${failed.statusCode}`), { statusCode: failed.statusCode });
+  }
+}
+
+module.exports = { STATUS, pendingId, findPending, createPending, findById, list, decide, reopen };

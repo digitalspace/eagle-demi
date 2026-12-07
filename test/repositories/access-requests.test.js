@@ -47,6 +47,18 @@ test('a second decision fails with the delete\'s status', async (t) => {
   );
 });
 
+test('reopen writes the pending row back and deletes the decided copy in one batch', async (t) => {
+  const batches = container(t, [{ statusCode: 201 }, { statusCode: 204 }]);
+
+  await accessRequests.reopen({ ...PENDING, id: 'decided-uuid', status: 'APPROVED' }, PENDING);
+
+  const [{ operations, partitionKey }] = batches;
+  assert.strictEqual(partitionKey, 'epic_track');
+  assert.deepStrictEqual(operations.map(op => [op.operationType, op.id || op.resourceBody.id]), [['Create', PENDING.id], ['Delete', 'decided-uuid']]);
+  assert.strictEqual(operations[0].resourceBody.status, 'PENDING');
+  assert.ok(!('_etag' in operations[0].resourceBody));
+});
+
 test('a pending row a concurrent call wrote first is returned with created false', async (t) => {
   t.mock.method(cosmos, 'create', async () => { throw Object.assign(new Error('conflict'), { code: 409 }); });
   t.mock.method(cosmos, 'readItem', async (container, id, pk) => (id === PENDING.id && pk === 'epic_track' ? PENDING : null));
