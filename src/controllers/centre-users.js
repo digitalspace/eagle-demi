@@ -5,13 +5,12 @@
  * app's grantable levels. Every admin check runs here, on the caller's Keycloak groups read by `sub`.
  */
 
-const config = require('../config');
 const kc = require('../centre/keycloak-admin');
 const kcManage = require('../centre/keycloak-manage');
 const { APPS } = require('../centre/catalog');
 const { appLevels, canAdminApp, isDstAdmin, grantableLevels } = require('../centre/access-model');
 const { logRefusal } = require('../middleware/centre-auth');
-const { keycloakFailed } = require('./centre');
+const { keycloakFailed, appGroupOrNull, userIdOf, isIdirName, isCentreUser } = require('./centre');
 const { auditEvent } = require('../utils/audit');
 const { logger } = require('../utils/logger');
 
@@ -31,17 +30,9 @@ const NOT_ADMIN = 'Only an application admin may do this.';
 const notConfigured = res => res.status(503).json({ error: 'User management is not configured.' });
 const userNotFound = res => res.status(404).json({ error: 'User not found.' });
 
-/** Keycloak mints lower-case ids; folding case keeps an upper-case copy of the caller's own id from passing as someone else. */
-function userIdParam(req) {
-  const id = req.params && req.params.userId;
-  return typeof id === 'string' && kc.KEYCLOAK_ID.test(id) ? id.toLowerCase() : null;
-}
+const userIdParam = req => userIdOf(req.params && req.params.userId);
 
 const isSelf = (req, userId) => userId === String(req.user.sub).toLowerCase();
-
-const isIdirName = user => String(user.username || '').toLowerCase().endsWith('@idir');
-// centreSession admits DEMI_CENTRE_LOCAL_USERS by id; they have no @idir name.
-const isCentreUser = user => isIdirName(user) || config.centreLocalUsers.includes(String(user.id).toLowerCase());
 
 /** Apps the caller administers; every app with a group for the DST admin. */
 const managedApps = groups => GROUPED_APPS.filter(app => canAdminApp(groups, app.name));
@@ -65,14 +56,6 @@ const userRow = (user, access) => ({
   enabled: user.enabled === true,
   access
 });
-
-/** The app group with its subgroups, or null when the realm has no such group. */
-function appGroupOrNull(app) {
-  return kc.appGroup(app.group).catch((err) => {
-    if (err.status === 404) return null;
-    throw err;
-  });
-}
 
 /** Keycloak user id -> the subgroups of `apps` they sit in, read per subgroup rather than per user. */
 async function memberGroups(apps) {

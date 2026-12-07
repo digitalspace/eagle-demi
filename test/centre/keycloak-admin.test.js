@@ -19,15 +19,16 @@ const ADMINS = '0b0b0b0b-0000-4000-8000-00000000000b';
  */
 function fakeKeycloak(t, routes, { expiresIn = 300, tokenBody } = {}) {
   useEnv(t, { DEMI_CENTRE_KC_READ_CLIENT_ID: 'demi-centre-read', DEMI_CENTRE_KC_READ_CLIENT_SECRET: 'test-only' });
-  const seen = { mints: 0, admin: [] };
+  const seen = { mints: 0, admin: [], adminInits: [] };
   let clock = 1_000_000;
-  const fetch = async (url) => {
+  const fetch = async (url, init) => {
     if (url.endsWith('/protocol/openid-connect/token')) {
       seen.mints += 1;
       return json(tokenBody || { access_token: `token-${seen.mints}`, expires_in: expiresIn });
     }
     const path = url.slice(url.indexOf('/admin/realms/')).replace(/^\/admin\/realms\/[^/]+/, '');
     seen.admin.push(path);
+    seen.adminInits.push(init);
     const route = routes[path];
     return route ? route() : json({ error: 'not found' }, 404);
   };
@@ -59,6 +60,12 @@ test('a token answer without access_token logs and throws that reason, never the
   assert.strictEqual(line, '[demi-api] centre keycloak token failed status=200');
   assert.match(meta.error, /no access_token/);
   assert.doesNotMatch(JSON.stringify(error.mock.calls.map(call => call.arguments)), /test-only/);
+});
+
+test('an Admin API call never follows a redirect with the token', async (t) => {
+  const { kc, seen } = fakeKeycloak(t, { [`/users/${USER}`]: () => json({ id: USER }) });
+  await kc.getUser(USER);
+  assert.strictEqual(seen.adminInits[0].redirect, 'error');
 });
 
 test('the token is reused until 30 s before it expires', async (t) => {
@@ -136,6 +143,13 @@ test('an id that is not a Keycloak id never reaches a URL', async (t) => {
   await assert.rejects(kc.userGroups('../clients'));
   await assert.rejects(kc.groupMembers(`${ADMINS}/..`));
   assert.deepStrictEqual(seen.admin, []);
+});
+
+test('the submit client never reaches the Admin API, not even for a token', async (t) => {
+  const { kc, seen } = fakeKeycloak(t, { [`/users/${USER}`]: () => json({ id: USER }) });
+  useEnv(t, { DEMI_CENTRE_KC_SUBMIT_CLIENT_ID: 'demi-centre-submit' });
+  await assert.rejects(kc.adminCall('submit', 'user', `/users/${USER}`), /not for the Admin API/);
+  assert.deepStrictEqual([seen.mints, seen.admin], [0, []]);
 });
 
 test('a page that comes back full logs one warn line', async (t) => {

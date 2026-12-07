@@ -419,7 +419,7 @@ if (badSource !== undefined) throw new Error(`WORKS_READ_SOURCES: '${badSource}'
 if (['test', 'prod'].includes(config.environmentName) && !config.keycloakEnabled) throw new Error(`KEYCLOAK_ENABLED cannot be false in ${config.environmentName}.`);
 
 // Getter secrets read once at load so an unresolved one makes the boot report; the values are discarded.
-for (const name of ['ADMIN_API_KEY', 'DEMI_CENTRE_KC_READ_CLIENT_SECRET', 'DEMI_CENTRE_KC_MANAGE_CLIENT_SECRET']) secretFromEnv(name);
+for (const name of ['ADMIN_API_KEY', 'DEMI_CENTRE_KC_READ_CLIENT_SECRET', 'DEMI_CENTRE_KC_MANAGE_CLIENT_SECRET', 'DEMI_CENTRE_KC_SUBMIT_CLIENT_SECRET']) secretFromEnv(name);
 
 // For readers that take a setting per call: src/utils/rotating-secret.js and src/centre/settings.js.
 Object.assign(config, { secretFromEnv, principalsFromEnv, intFromEnv, envTrim });
