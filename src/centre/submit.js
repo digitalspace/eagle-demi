@@ -33,7 +33,8 @@ async function call(op, method, path, body) {
       method,
       headers: { Authorization: `Bearer ${token}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
       body: body ? JSON.stringify(body) : undefined,
-      // A followed redirect would resend the bearer token to wherever Location points.
+      // A redirect means a wrong URL: fail. fetch keeps the bearer token on a same-origin hop and
+      // drops it on a cross-origin one, so following would only hide the fault.
       redirect: 'error',
       signal: AbortSignal.timeout(TIMEOUT_MS)
     });
