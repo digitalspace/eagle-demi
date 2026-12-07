@@ -23,7 +23,6 @@ const { STATUS } = accessRequests;
 // Apps with a Keycloak group and an admin group; the public apps have neither.
 const MANAGED_APPS = new Map(APPS.filter(app => app.group && app.adminPath).map(app => [app.name, app]));
 const DST_ADMIN_PATH = MANAGED_APPS.get('epic_centre').adminPath;
-const MAX_REQUEST_ID = 200;
 const GRANT_FIELDS = new Set(['appName', 'groupName', 'accessRequestId']);
 const LIST_FILTERS = new Set(['status', 'userId']);
 
@@ -36,7 +35,8 @@ const NO_REQUEST = 'Access request not found.';
 const CONCURRENT = 'Another change to this user\'s access ran at the same time. Check their access and try again.';
 
 const callerOf = req => String(req.user.sub).toLowerCase();
-const isRequestId = value => typeof value === 'string' && value.length > 0 && value.length <= MAX_REQUEST_ID;
+// Both id shapes (`pending:<app>:<user>` and a uuid) fit; Cosmos refuses '/', '\', '#' and '?' in an id.
+const isRequestId = value => typeof value === 'string' && /^[\w:-]{1,200}$/.test(value);
 const isPlainObject = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 // Keycloak paths start with '/'; any group below the app group is one of its subgroups, the app group itself is not.
 const inApp = (app, group) => String(group.path || '').replace(/^\//, '').startsWith(`${app.group}/`);

@@ -419,6 +419,15 @@ test('a grant body with a field it does not take answers 400 and changes nothing
   assert.deepStrictEqual([...store.values()].map(row => row.status), ['PENDING']);
 });
 
+test('an access request id with a character Cosmos refuses in an id answers 400 before any read', async (t) => {
+  const { writes, targetReads } = setup(t);
+
+  const res = await grant(TRACK_ADMIN, STAFF, { appName: 'epic_track', groupName: 'EDITOR', accessRequestId: 'pending:epic_track/x#y' });
+
+  assert.strictEqual(res.statusCode, 400);
+  assert.deepStrictEqual([writes, targetReads], [[], []]);
+});
+
 test('an unnamed admin subgroup is not grantable', async (t) => {
   const { writes } = setup(t);
 
