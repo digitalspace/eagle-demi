@@ -23,7 +23,7 @@ app.setup({ enableHttpStream: true });
 // Exported for the timer and trigger test suites; the host is the only other caller.
 module.exports = {
   reconcileEagle, reconcileEngage, syncTrackTeams, syncTrackProjects, syncNrpti, bulkDownloadWorker,
-  cleanupBulkDownloads, restampChunksWorker, searchDefinitionsWorker, syncOutWorker,
+  cleanupBulkDownloads, restampChunksWorker, searchDefinitionsWorker, syncOutWorker, centreSslRun,
   announceUpdates, edgeBan, intakeScanSweep, backupSweep, backupSweepFull, storeSync, storeSyncFull
 };
 
@@ -199,6 +199,10 @@ if (process.env.STORE_SYNC_FULL_SCHEDULE) {
   });
 }
 
+if (require('../src/centre/settings').centre.sslCheckSchedule) {
+  app.timer('centreSslRun', { schedule: '%CENTRE_SSL_CHECK_SCHEDULE%', runOnStartup: false, handler: centreSslRun });
+}
+
 // Read from host.json, which the queue extension obeys; a copy here would drift.
 const MAX_DEQUEUE_COUNT = require('../host.json').extensions.queues.maxDequeueCount;
 
@@ -265,6 +269,10 @@ async function storeSync() {
 
 async function storeSyncFull() {
   await runJobPass('store-sync', { full: true });
+}
+
+async function centreSslRun() {
+  await runJobPass('centre-ssl-run', {});
 }
 
 /** `job` names the module under src/jobs and the log tag. */

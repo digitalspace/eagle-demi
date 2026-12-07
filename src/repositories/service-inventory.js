@@ -2,17 +2,20 @@
 
 /**
  * Partition `/kind`: `url:<id>` rows, one `cert:<host>:<port>` row per https origin (none for http),
- * and a `slot` row per active URL's app and environment, so only one is active.
+ * a `slot` row per active URL's app and environment, so only one is active, a `notice` row per notice
+ * sent, and the `lease` row the timer run holds.
  */
 
 const crypto = require('node:crypto');
 const cosmos = require('../db/cosmos-nosql');
 const { recordCheck } = require('../centre/cert-status');
+const { readCertificate } = require('../centre/tls-check');
 const { writeGuarded, raced } = require('../helpers/etag-write');
 const { logger } = require('../utils/logger');
 
 const CONTAINER = 'serviceInventory';
-const KIND = Object.freeze({ URL: 'url', CERT: 'cert', SLOT: 'slot' });
+const KIND = Object.freeze({ URL: 'url', CERT: 'cert', SLOT: 'slot', NOTICE: 'notice', LEASE: 'lease' });
+const LEASE_ID = 'ssl-run';
 /** `err.code` from createUrl when the app and environment already have an active URL. */
 const SLOT_TAKEN = 'SLOT_TAKEN';
 // Far longer than a claim plus one URL write, so a live claim is never taken over.
@@ -224,6 +227,44 @@ async function recordCertificateCheck(cert, reading, now = new Date()) {
   return saved;
 }
 
+/** Handshake with the certificate's origin and store what it read. */
+async function checkCertificate(cert, readCert = readCertificate, now = new Date()) {
+  return recordCertificateCheck(cert, await readCert(cert.host, cert.port), now);
+}
+
+/** True when `holder` now holds the run lease until `now + ms`; false while another holder's lease is live. */
+async function takeLease(holder, ms, now = new Date()) {
+  const lease = { id: LEASE_ID, kind: KIND.LEASE, holder, expiresAt: new Date(now.getTime() + ms).toISOString() };
+  const held = await cosmos.readItem(CONTAINER, LEASE_ID, KIND.LEASE);
+  if (held && Date.parse(held.expiresAt) > now.getTime()) return false;
+  try {
+    stored(held ? await cosmos.replace(CONTAINER, LEASE_ID, KIND.LEASE, lease, held._etag) : await cosmos.create(CONTAINER, lease));
+    return true;
+  } catch (err) {
+    if (raced(err)) return false;
+    throw err;
+  }
+}
+
+/** Drop the lease when `holder` still holds it. */
+async function releaseLease(holder) {
+  const held = await cosmos.readItem(CONTAINER, LEASE_ID, KIND.LEASE);
+  if (held && held.holder === holder) await cosmos.remove(CONTAINER, LEASE_ID, KIND.LEASE, { etag: held._etag });
+}
+
+async function noticeSent(id) {
+  return Boolean(await cosmos.readItem(CONTAINER, id, KIND.NOTICE));
+}
+
+/** Log a sent notice; a 409 means a row is already there, which is the same result. */
+async function recordNotice(row) {
+  try {
+    await cosmos.create(CONTAINER, { ...row, kind: KIND.NOTICE });
+  } catch (err) {
+    if (!raced(err)) throw err;
+  }
+}
+
 module.exports = {
   CONTAINER,
   KIND,
@@ -239,5 +280,10 @@ module.exports = {
   save,
   listCertificatesInUse,
   getCertificateInUse,
-  recordCertificateCheck
+  recordCertificateCheck,
+  checkCertificate,
+  takeLease,
+  releaseLease,
+  noticeSent,
+  recordNotice
 };
