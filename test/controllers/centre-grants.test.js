@@ -426,13 +426,23 @@ test('an upper-case user id acts on the same user', async (t) => {
   assert.strictEqual(audits[0].targetId, STAFF);
 });
 
-test('a failed Keycloak write in a grant answers an error and audits the failure', async (t) => {
+test('a failed Keycloak write in a grant answers 502 and audits the failure', async (t) => {
   const { audits } = setup(t, { failOn: 'add' });
 
   const res = await grant(TRACK_ADMIN, STAFF, { appName: 'epic_track', groupName: 'EDITOR' });
 
-  assert.strictEqual(res.statusCode, 500);
+  assert.strictEqual(res.statusCode, 502);
   assert.deepStrictEqual(audits.map(event => [event.action, event.outcome]), [['centre.access.grant', 'failure']]);
+});
+
+test('a grant for an app whose group the realm lacks answers 404 and writes nothing', async (t) => {
+  const { writes } = setup(t);
+  t.mock.method(keycloakAdmin, 'appGroup', async () => { throw Object.assign(new Error('missing'), { status: 404 }); });
+
+  const res = await grant(TRACK_ADMIN, STAFF, { appName: 'epic_track', groupName: 'EDITOR' });
+
+  assert.strictEqual(res.statusCode, 404);
+  assert.deepStrictEqual(writes, []);
 });
 
 test('a failed Keycloak write puts the approved request back to pending, and the retry grants it', async (t) => {
@@ -454,12 +464,12 @@ test('a failed Keycloak write puts the approved request back to pending, and the
   assert.ok(held(STAFF).includes('/TRACK/EDITOR'));
 });
 
-test('a failed Keycloak write in a revoke answers an error and audits the failure', async (t) => {
+test('a failed Keycloak write in a revoke answers 502 and audits the failure', async (t) => {
   const { audits } = setup(t, { failOn: 'remove' });
 
   const res = await revoke(TRACK_ADMIN, STAFF, 'epic_track');
 
-  assert.strictEqual(res.statusCode, 500);
+  assert.strictEqual(res.statusCode, 502);
   assert.deepStrictEqual(audits.map(event => [event.action, event.outcome]), [['centre.access.revoke', 'failure']]);
 });
 

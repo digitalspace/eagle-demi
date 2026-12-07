@@ -11,7 +11,7 @@ const kcManage = require('../centre/keycloak-manage');
 const { APPS } = require('../centre/catalog');
 const { appLevels, canAdminApp, isDstAdmin, grantableLevels } = require('../centre/access-model');
 const { logRefusal } = require('../middleware/centre-auth');
-const { keycloakFailed } = require('./centre');
+const { keycloakFailed, appGroupOrNull } = require('./centre');
 const { auditEvent } = require('../utils/audit');
 const { logger } = require('../utils/logger');
 
@@ -65,14 +65,6 @@ const userRow = (user, access) => ({
   enabled: user.enabled === true,
   access
 });
-
-/** The app group with its subgroups, or null when the realm has no such group. */
-function appGroupOrNull(app) {
-  return kc.appGroup(app.group).catch((err) => {
-    if (err.status === 404) return null;
-    throw err;
-  });
-}
 
 /** Keycloak user id -> the subgroups of `apps` they sit in, read per subgroup rather than per user. */
 async function memberGroups(apps) {

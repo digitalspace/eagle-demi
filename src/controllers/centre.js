@@ -20,6 +20,12 @@ const keycloakFailed = (res, err, context) => (typeof err.status === 'number'
   : serverError(res, err, context));
 exports.keycloakFailed = keycloakFailed;
 
+/** The app group with its subgroups, or null when the realm has no such group. */
+exports.appGroupOrNull = app => kc.appGroup(app.group).catch((err) => {
+  if (err.status === 404) return null;
+  throw err;
+});
+
 /** Every active app when the read client is off (phase 2's list), else the user's tiles (C2). */
 async function tiles(sub) {
   if (!kc.isConfigured('read')) return APPS.filter(app => app.active).map(app => ({ app, access: 'unknown', level: null }));

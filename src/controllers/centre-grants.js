@@ -15,8 +15,9 @@ const submit = require('../centre/submit');
 const mail = require('../centre/mail');
 const accessRequests = require('../repositories/access-requests');
 const audit = require('../utils/audit');
-const { sendError, serverError } = require('../helpers/response');
+const { sendError } = require('../helpers/response');
 const { logRefusal } = require('../middleware/centre-auth');
+const { keycloakFailed, appGroupOrNull } = require('./centre');
 const { logger } = require('../utils/logger');
 
 const { STATUS } = accessRequests;
@@ -224,7 +225,8 @@ exports.grantAccess = async (req, res) => {
       return refuse(res, 'grant', sub, refusalReason(groups, app.name, { grant: true }));
     }
 
-    const appGroup = await keycloakAdmin.appGroup(app.group);
+    const appGroup = await appGroupOrNull(app);
+    if (!appGroup) return sendError(res, 'Application not found.', 404);
     if (!(appGroup.subGroups || []).some(group => group.name === groupName)) return sendError(res, 'Unknown access level.', 400);
     // Covers hidden and unnamed subgroups alike: anything the access-levels list leaves out.
     if (!isGrantableGroup(appGroup, groupName)) return refuse(res, 'grant', sub, 'hidden-group');
@@ -252,7 +254,7 @@ exports.grantAccess = async (req, res) => {
     await afterGrant(app, user, level, request);
     return res.status(204).send('');
   } catch (err) {
-    return serverError(res, err, '[demi-api] centre access grant failed');
+    return keycloakFailed(res, err, '[demi-api] centre access grant failed');
   }
 };
 
@@ -284,7 +286,7 @@ exports.revokeAccess = async (req, res) => {
     if (app.name === 'epic_track') await submit.removeStaffWork(user.username);
     return res.status(204).send('');
   } catch (err) {
-    return serverError(res, err, '[demi-api] centre access revoke failed');
+    return keycloakFailed(res, err, '[demi-api] centre access revoke failed');
   }
 };
 
@@ -310,7 +312,7 @@ exports.listAccessRequests = async (req, res) => {
         .sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
     return res.json(rows.map(view));
   } catch (err) {
-    return serverError(res, err, '[demi-api] centre access request list failed');
+    return keycloakFailed(res, err, '[demi-api] centre access request list failed');
   }
 };
 
@@ -347,7 +349,7 @@ exports.rejectAccessRequest = async (req, res) => {
     await sendDeniedMail(request);
     return res.json(view(decided));
   } catch (err) {
-    return serverError(res, err, '[demi-api] centre access request reject failed');
+    return keycloakFailed(res, err, '[demi-api] centre access request reject failed');
   }
 };
 
