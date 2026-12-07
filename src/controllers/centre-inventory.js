@@ -212,8 +212,7 @@ function createInventoryController({
     }
     const cert = await inventory.getCertificateInUse(req.params.id);
     if (!cert) return fail(res, 404, 'Certificate not found.');
-    const reading = await readCert(cert.host, cert.port);
-    const saved = await inventory.recordCertificateCheck(cert, reading);
+    const saved = await inventory.checkCertificate(cert, readCert);
     const view = certView(saved);
     auditEvent(req, { action: 'centre.cert.check', targetType: 'sslCertificate', targetId: cert.id, detail: { status: view.status } });
     return res.json(view);
