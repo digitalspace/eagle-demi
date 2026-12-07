@@ -151,12 +151,16 @@ param syncOutEagleEnabled = true
 param syncOutEagleNativeEnabled = true
 // Test sends documents to eagle-api; prod stays off.
 param syncOutEagleDocumentEnabled = true
-// Organizations, projects, updates, notifications and comments stay off until each kind's cutover.
-param syncOutEagleOrganizationEnabled = false
-param syncOutEagleProjectEnabled = false
-param syncOutEagleUpdateEnabled = false
-param syncOutEagleNotificationEnabled = false
-param syncOutEagleCommentEnabled = false
+// Test sends organizations to eagle-api (409 on a duplicate _id); prod stays off.
+param syncOutEagleOrganizationEnabled = true
+// Test sends projects to eagle-api (409 on a duplicate _id); prod stays off.
+param syncOutEagleProjectEnabled = true
+// Test sends updates to eagle-api (409 on a duplicate _id); prod stays off.
+param syncOutEagleUpdateEnabled = true
+// Test sends notifications to eagle-api (409 on a duplicate _id); prod stays off.
+param syncOutEagleNotificationEnabled = true
+// Test sends comments to eagle-api (409 on a duplicate _id); prod stays off.
+param syncOutEagleCommentEnabled = true
 param eagleProtectedApiBase = 'https://eagle-test.apps.silver.devops.gov.bc.ca/api'
 param engageApiBase = 'https://epic-engage-web-test.apps.gold.devops.gov.bc.ca/api'
 // Eagle List item "Time Limit Imposition", the milestone on every ENGAGE comment period in Eagle test and prod.
