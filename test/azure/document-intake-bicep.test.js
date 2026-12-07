@@ -125,9 +125,9 @@ test('the cap is 5 GB on test and 25 GB on prod', () => {
   assert.match(MAIN, /^\s+capGBPerMonth: intakeCapGBPerMonth$/m);
 });
 
-test('intake is parked on prod only', () => {
+test('intake is on in both', () => {
   assert.match(TEST_PARAMS, /^param deployDocumentIntake = true$/m);
-  assert.match(PROD_PARAMS, /^param deployDocumentIntake = false$/m);
+  assert.match(PROD_PARAMS, /^param deployDocumentIntake = true$/m);
   assert.match(MAIN,
     /^module documentIntake '\.\/modules\/document-intake\.bicep' = if \(deployFoundation && deployDocumentIntake\) \{$/m);
 });
@@ -181,7 +181,7 @@ test('the intake and documents endpoints have their own subnets and no other end
 test('intake CORS admits the DEMI frontend and the eagle-admin host', () => {
   assert.match(moduleCall(MAIN, 'documentIntake'), /^\s+allowedOrigins: union\(frontendHostNames, intakeUploadOrigins\)$/m);
   assert.match(TEST_PARAMS, /^param intakeUploadOrigins = \[\n\s+'test\.projects\.eao\.gov\.bc\.ca'\n\]$/m);
-  assert.match(PROD_PARAMS, /^param intakeUploadOrigins = \[\]$/m);
+  assert.match(PROD_PARAMS, /^param intakeUploadOrigins = \[\n\s+'projects\.eao\.gov\.bc\.ca'\n\]$/m);
 });
 
 // Local eagle-admin dev servers upload to test; a local origin on prod would open it to any localhost page.
@@ -365,20 +365,20 @@ test('the API identity ABAC condition', async (t) => {
 // demi-intake-<env> reads the tag the API identity's read gate trusts. If it could write one, a wrong
 // sweep decision could mark an unscanned file clean and the API would release it.
 test('demi-intake-<env> reads tags but can never write one', async (t) => {
-  const HEADER_DENY =
-    `( !(ActionMatches{'${BLOBS}/write'} AND SubOperationMatches{'Blob.Write.WithTagHeaders'}) ` +
-    `AND !(ActionMatches{'${BLOBS}/add/action'} AND SubOperationMatches{'Blob.Write.WithTagHeaders'}) )`;
-
-  await t.test('the Owner deny adds Set Blob Tags, with no OR branch', () => {
-    const deny = collapse(conditionText('tagWriteDeny'));
-    assert.strictEqual(deny, `( ${HEADER_DENY} AND !(ActionMatches{'${BLOBS}/tags/write'}) )`);
-    assert.doesNotMatch(deny, /\bOR\b/);
-  });
-
-  await t.test('intakeTagReader carries tagWriteDeny', () => {
+  // The role holds only blobs/tags/read (scripts/bootstrap-infra.sh), so the grant needs no condition.
+  await t.test('intakeTagReader grants the tag-read role on incoming only, with no condition', () => {
     const grant = resourceBlock(MODULE, 'intakeTagReader');
     assert.match(grant, /principalId: intakeIdentity\.properties\.principalId\n/);
-    assert.match(grant, /condition: tagWriteDeny\n {4}conditionVersion: '2\.0'/);
+    assert.match(grant, /scope: containers\[0\]\n/);
+    assert.match(MODULE, /^resource containers '[^']+' = \[for name in \[incomingContainer, /m);
+    assert.match(grant, /name: guid\(containers\[0\]\.id, intakeIdentity\.id, tagReaderRoleId\)\n/);
+    assert.match(grant, /roleDefinitions', tagReaderRoleId\)/);
+    assert.doesNotMatch(grant, /condition/);
+  });
+
+  // Owner can set tags, so a wrong sweep decision could mark a file clean.
+  await t.test('no resource in the module uses Storage Blob Data Owner', () => {
+    assert.doesNotMatch(MODULE, /blobDataOwnerRoleId|b7e6dc6d-f1e8-4753-8033-0f276bb0955b/);
   });
 
   // Reads and deletes in incoming must stay outside the clause; the copy into quarantine is its only write.
@@ -390,15 +390,18 @@ test('demi-intake-<env> reads tags but can never write one', async (t) => {
       `( ( !(ActionMatches{'${BLOBS}/write'}) AND !(ActionMatches{'${BLOBS}/add/action'}) ) ` +
       `OR ( ${CONTAINER} StringEquals 'quarantine' ) )`);
   });
+});
 
-  // Data Contributor has no blobs/tags/read, so Owner is the grant that lets the sweep read the tag.
-  await t.test('Owner is granted on incoming only', () => {
-    const grant = resourceBlock(MODULE, 'intakeTagReader');
-    assert.match(grant, /scope: containers\[0\]\n/);
-    assert.match(MODULE, /^resource containers '[^']+' = \[for name in \[incomingContainer, /m);
-    assert.strictEqual(moduleString('blobDataOwnerRoleId'), 'b7e6dc6d-f1e8-4753-8033-0f276bb0955b');
-    assert.match(grant, /roleDefinitions', blobDataOwnerRoleId\)/);
-  });
+// Role definition ids are tenant-wide, so each environment needs its own.
+test('main.bicep passes each environment its own tag-read role id', () => {
+  assert.match(MODULE, /@minLength\(36\)\n@maxLength\(36\)\nparam tagReaderRoleId string\n/);
+  assert.match(moduleCall(MAIN, 'documentIntake'), /^\s+tagReaderRoleId: intakeTagReaderRoleId$/m);
+  const roleId = (params) => {
+    const m = /^param intakeTagReaderRoleId = '([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})'$/m.exec(params);
+    assert.ok(m, 'intakeTagReaderRoleId is a GUID');
+    return m[1];
+  };
+  assert.notStrictEqual(roleId(TEST_PARAMS), roleId(PROD_PARAMS));
 });
 
 /** Every role assignment in the module, as { symbol, block }. */
@@ -428,12 +431,6 @@ test('each role assignment condition fits its role', async (t) => {
     for (const { symbol, text } of grants) {
       assert.doesNotMatch(text, /blobs\/tags\/write|Blob\.Write\.WithTagHeaders|@Request\[[^\]]*\/blobs\/tags/, symbol);
     }
-  });
-
-  await t.test('the Data Owner condition denies blobs/tags/write', () => {
-    const grants = conditionsForRole('blobDataOwnerRoleId');
-    assert.deepStrictEqual(grants.map((g) => g.symbol), ['intakeTagReader']);
-    assert.ok(grants[0].text.includes(`!(ActionMatches{'${BLOBS}/tags/write'})`), grants[0].text);
   });
 });
 
@@ -487,7 +484,7 @@ test('the API app carries every intake setting and the second identity', async (
     assert.match(resourceBlock(MODULE, 'intakeIdentity'), /name: 'demi-intake-\$\{environmentName\}'/);
   });
 
-  // ARM reads an unconditional lookup even when the ternary skips it; test and prod have no intake identity.
+  // ARM reads an unconditional lookup even when the ternary skips it.
   await t.test('looks up the intake identity only on application runs with intake on', () => {
     assert.match(resourceBlock(MAIN, 'intakeIdentityExisting'), /^resource intakeIdentityExisting '[^']+' existing = if \(deployDocumentIntake && !deployFoundation\) \{$/m);
   });

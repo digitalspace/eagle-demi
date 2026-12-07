@@ -15,17 +15,21 @@ const path = require('node:path');
 const REPO = path.resolve(__dirname, '..', '..');
 
 // The dry run calls az only for `bicep build-params`; one subnet is enough to get past it.
+// FAKE_TAG_READER_ROLE_ID, when set, becomes the param file's intakeTagReaderRoleId.
 const FAKE_AZ = `#!/usr/bin/env node
 const subnet = '/subscriptions/s/resourceGroups/net/providers/Microsoft.Network/virtualNetworks/v/subnets/a';
-console.log(JSON.stringify({ parametersJson: JSON.stringify({ parameters: { peSubnetId: { value: subnet } } }) }));
+const parameters = { peSubnetId: { value: subnet } };
+const roleId = process.env.FAKE_TAG_READER_ROLE_ID;
+if (roleId) parameters.intakeTagReaderRoleId = { value: roleId };
+console.log(JSON.stringify({ parametersJson: JSON.stringify({ parameters }) }));
 `;
 
-function dryRun() {
+function dryRun(env = {}) {
   const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'bootstrap-infra-'));
   fs.writeFileSync(path.join(bin, 'az'), FAKE_AZ, { mode: 0o755 });
   const r = spawnSync('bash', [path.join(REPO, 'scripts/bootstrap-infra.sh'), '--dry-run', '--env', 'test', 'c4b0a8-test-rg'], {
     encoding: 'utf8',
-    env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+    env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, ...env },
   });
   fs.rmSync(bin, { recursive: true, force: true });
   assert.strictEqual(r.status, 0, r.stderr);
@@ -76,6 +80,40 @@ test('the deploy role allows the classic Defender write a Defender for Storage w
 test('the deploy role cannot write VM extensions', () => {
   const actions = [...dryRun().matchAll(/^ {2}action {5}(\S+)$/gm)].map(m => m[1]);
   assert.deepStrictEqual(actions.filter(a => matches(a, 'Microsoft.Compute/virtualMachines/extensions/write')), []);
+});
+
+// The dry run prints each write with printf %q, which backslash-escapes the JSON body.
+const unquote = s => s.replace(/\\(.)/g, '$1');
+const roleDefinitionPuts = out => [...out.matchAll(/^\+ az rest --method put -o none --body ((?:\\.|[^\s\\])+) --url (\S+)$/gm)]
+  .map(m => ({ body: JSON.parse(unquote(m[1])), url: unquote(m[2]) }))
+  .filter(p => p.url.includes('/roleDefinitions/'));
+const condition = out => /^Condition \(\d+ bytes\):\n {2}(.+)$/m.exec(out)[1];
+
+// The intake sweep reads the scan-result tag with this role; any wider permission could set the tag.
+test('the intake tag-read role holds only blobs/tags/read and joins the grant condition', async (t) => {
+  const ROLE_ID = '11111111-2222-4333-8444-555555555555';
+  const withRole = dryRun({ FAKE_TAG_READER_ROLE_ID: ROLE_ID });
+  const without = dryRun();
+
+  await t.test('the role is created under the id from the param file', () => {
+    const puts = roleDefinitionPuts(withRole).filter(p => p.url.includes(`/roleDefinitions/${ROLE_ID}?`));
+    assert.strictEqual(puts.length, 1);
+    const { properties } = puts[0].body;
+    assert.strictEqual(properties.roleName, 'eagle-demi-intake-tag-read-test');
+    assert.deepStrictEqual(properties.assignableScopes, ['/subscriptions/7897ceb1-9a86-4639-87d7-7f9ff67142b3/resourceGroups/c4b0a8-test-rg']);
+    assert.deepStrictEqual(properties.permissions.map(p => p.actions), [[]]);
+    assert.deepStrictEqual(properties.permissions.map(p => p.dataActions),
+      [['Microsoft.Storage/storageAccounts/blobServices/containers/blobs/tags/read']]);
+  });
+
+  await t.test('the deploy identity may grant it', () => {
+    assert.ok(condition(withRole).includes(ROLE_ID));
+  });
+
+  await t.test('without the param, no such role and the condition is otherwise the same', () => {
+    assert.deepStrictEqual(roleDefinitionPuts(without).filter(p => p.body.properties.roleName.startsWith('eagle-demi-intake')), []);
+    assert.strictEqual(condition(without), condition(withRole).replaceAll(`${ROLE_ID}, `, ''));
+  });
 });
 
 test('the federated credentials trust the plain repo subject, which this repo presents', () => {
