@@ -40,7 +40,7 @@ param backupSweepSchedule string = ''
 @description('STORE_SYNC_SCHEDULE of the API. Gates the store sync alert the same way.')
 param storeSyncSchedule string = ''
 
-@description('Deploy the store sync alert. Off until the storeSync timers are deployed, because with no timer its absence half fires every hour.')
+@description('Deploy the store sync alert. Turn it on in an environment only after that environment has logged its first `[store-sync] pass=full` summary line, because the absence half fires whenever none was logged in its window.')
 param deployStoreSyncAlert bool = false
 
 @description('Who to tell when ingestion approaches the daily cap. Also reused by audit-logs.bicep, which cannot own the action group itself: main.bicep deploys this module first, so a shared group has to live on this side of the dependency.')
@@ -549,8 +549,8 @@ union absent, failing
   }
 }
 
-// Only the daily full pass is sure to write a summary line, so absence is judged over 26 hours;
-// failed or conflict counts on any pass are judged over the last 2.
+// Absence watches the daily pass=full line, the only pass that compares every key, so its window is
+// 26 hours and a stalled 5-minute pass alone never fires it. Failed or conflict counts: any pass, last 2 hours.
 resource storeSyncAlert 'Microsoft.Insights/scheduledQueryRules@2022-06-15' = if (deployStoreSyncAlert && !empty(storeSyncSchedule)) {
   name: 'demi-store-sync-${environmentName}'
   location: location

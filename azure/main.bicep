@@ -453,7 +453,7 @@ param trackPrincipals string = 'apim:track'
 @description('Deploy the log alert that fires when the nightly Track teams sync still finds project drift. Off until Track pushes its writes, because until then the nightly is the only writer and fires every night.')
 param deployTrackDriftAlert bool = false
 
-@description('Deploy the store sync alert. Off until the storeSync timers are deployed, because with no timer its absence half fires every hour.')
+@description('Deploy the store sync alert. Turn it on in an environment only after that environment has logged its first `[store-sync] pass=full` summary line, because the absence half fires whenever none was logged in its window.')
 param deployStoreSyncAlert bool = false
 
 @description('Deploy the log alert that fires when a bulk job fails.')
