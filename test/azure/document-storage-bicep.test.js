@@ -8,10 +8,12 @@ const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 const { resourceBlock, withoutLineComments } = require('../helpers/bicep-resource');
+const { moduleBlock } = require('../helpers/bicep-module');
 
-const MODULE = withoutLineComments(
-  fs.readFileSync(path.join(__dirname, '..', '..', 'azure', 'modules', 'document-storage.bicep'), 'utf8')
-);
+const readCode = (file) => withoutLineComments(fs.readFileSync(path.join(__dirname, '..', '..', file), 'utf8'));
+const MODULE = readCode('azure/modules/document-storage.bicep');
+const MAIN = readCode('azure/main.bicep');
+const STORAGE_CALL = moduleBlock(MAIN, './modules/document-storage.bicep');
 const ACCOUNT = resourceBlock(MODULE, 'documentStorage');
 const DEFENDER = resourceBlock(MODULE, 'defenderForStorage');
 
@@ -44,6 +46,10 @@ test('Defender scans every upload and tags the result', async (t) => {
 
   await t.test('scans on upload under the cap param', () => {
     assert.match(DEFENDER, /onUpload: \{\n {8}isEnabled: true\n {8}capGBPerMonth: capGBPerMonth\n/);
+  });
+
+  await t.test('main.bicep passes the documents cap, not the intake one', () => {
+    assert.match(STORAGE_CALL, /^\s+capGBPerMonth: documentCapGBPerMonth$/m);
   });
 
   await t.test('writes the scan result as a blob index tag', () => {
@@ -88,4 +94,12 @@ test('sync-state-<env> exists and the API identity can write it', () => {
     scope: 'syncStateContainer', roleId: BLOB_DATA_CONTRIBUTOR, principal: 'apiPrincipalId'
   });
   assert.match(MODULE, /^output syncStateContainerName string = syncStateContainer\.name$/m);
+});
+
+// main.bicep names the account in AZURE_STORAGE_ACCOUNT on runs that skip this module, so a different
+// seed points the API at an account that does not exist.
+test('main.bicep derives the account name from the same seed as the module', () => {
+  const seed = (src, symbol) => new RegExp(`^var ${symbol} = documentStorageNames\\((.+)\\)$`, 'm').exec(src)?.[1];
+  assert.ok(seed(MODULE, 'names'), 'the module names its account with documentStorageNames');
+  assert.strictEqual(seed(MAIN, 'documentNames'), seed(MODULE, 'names'));
 });

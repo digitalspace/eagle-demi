@@ -105,11 +105,13 @@ test('the API gets the documents account, the sync-state container and both sync
 });
 
 for (const [envName, params] of [['test', TEST_PARAMS], ['prod', PROD_PARAMS]]) {
-  test(`${envName} deploys the documents account and still reads documents from NRS`, () => {
+  test(`${envName} deploys the documents account, syncs it with NRS and still reads documents from NRS`, () => {
     assert.strictEqual(boolParam(params, 'deployDocumentStorage', false), true);
     assert.strictEqual(stringParam(params, 'storageBackend', 'minio'), 'minio',
       'the flip to azure is its own approved change');
     assert.strictEqual(stringParam(params, 'storeSyncSchedule'), '0 */5 * * * *');
+    assert.strictEqual(stringParam(params, 'storeSyncFullSchedule'), '0 30 2 * * *',
+      'with no full pass, a key changed in a store with no row change is never synced');
   });
 }
 
@@ -136,12 +138,3 @@ test('the store sync alert deploys where the sync runs and fires on failed, conf
   assert.match(STORE_SYNC_QUERY, /^let absent = sync \| where Message contains "pass=full" \| summarize n = count\(\) \| where n == 0 /m);
   assert.match(STORE_SYNC_QUERY, /^union absent, failing$/m);
 });
-
-// With no timer writing summary lines, the absence half fires every hour and never clears.
-const API_INDEX = readCode('api/index.js');
-for (const [envName, params] of [['test', TEST_PARAMS], ['prod', PROD_PARAMS]]) {
-  test(`${envName} turns the store sync alert on only once a timer runs the full pass`, () => {
-    if (!boolParam(params, 'deployStoreSyncAlert', false)) return;
-    assert.match(API_INDEX, /schedule: '%STORE_SYNC_FULL_SCHEDULE%'/, 'no storeSyncFull timer in api/index.js');
-  });
-}
