@@ -33,6 +33,8 @@ async function call(op, method, path, body) {
       method,
       headers: { Authorization: `Bearer ${token}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
       body: body ? JSON.stringify(body) : undefined,
+      // A followed redirect would resend the bearer token to wherever Location points.
+      redirect: 'error',
       signal: AbortSignal.timeout(TIMEOUT_MS)
     });
     status = res.status;

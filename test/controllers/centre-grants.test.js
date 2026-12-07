@@ -244,7 +244,7 @@ test('a Track revoke asks Submit to drop the staff work of the target username w
   assert.strictEqual(calls[0].init.headers.Authorization, 'Bearer submit-token');
 });
 
-test('a Submit grant creates the Submit staff user with the submit token', async (t) => {
+test('a Submit grant creates the Submit staff user with the submit token and follows no redirect', async (t) => {
   const { submitCalls: calls } = setup(t, { submit: () => ({ status: 201 }) });
 
   const res = await grant(DST_ADMIN, STAFF, { appName: 'epic_submit', groupName: 'STAFF' });
@@ -253,6 +253,7 @@ test('a Submit grant creates the Submit staff user with the submit token', async
   assert.strictEqual(calls[0].url, `${SUBMIT_URL}/api/staff/staff-user/`);
   assert.deepStrictEqual(calls[0].body, { email: 'staff@example.test', group_name: 'SUBMIT/STAFF' });
   assert.strictEqual(calls[0].init.headers.Authorization, 'Bearer submit-token');
+  assert.strictEqual(calls[0].init.redirect, 'error');
 });
 
 test('a failing Submit call does not fail the revoke', async (t) => {
@@ -529,4 +530,25 @@ test('a DST admin still changes another DST admin\'s access that keeps them DST 
 
   assert.deepStrictEqual(statuses, [204, 204, 204]);
   assert.deepStrictEqual(held(OTHER_DST_ADMIN), ['/CENTRE/SUPER_USER', '/TRACK']);
+});
+
+test('a grant leaves alone a DST admin group another admin gives the target during it, and logs that', async (t) => {
+  const afterWrite = (op, groupId, join) => { if (op === 'add' && groupId === G.centreUser.id) join(G.dst.id); };
+  const { held, warnings } = setup(t, { afterWrite });
+
+  const res = await grant(DST_ADMIN, STAFF, { appName: 'epic_centre', groupName: 'USER' });
+
+  assert.strictEqual(res.statusCode, 204);
+  assert.ok(held(STAFF).includes('/CENTRE/SUPER_USER'));
+  assert.ok(warnings.includes(`[demi-api] centre left the DST admin group sub=${DST_ADMIN} user=${STAFF}`));
+});
+
+test('a revoke leaves alone a DST admin group another admin gives the target during it', async (t) => {
+  const afterWrite = (op, groupId, join) => { if (op === 'remove' && groupId === G.centreUser.id) join(G.dst.id); };
+  const { held } = setup(t, { staffGroups: [G.centreUser], afterWrite });
+
+  const res = await revoke(DST_ADMIN, STAFF, 'epic_centre');
+
+  assert.strictEqual(res.statusCode, 204);
+  assert.deepStrictEqual(held(STAFF), ['/CENTRE/SUPER_USER']);
 });

@@ -17,6 +17,7 @@ const accessRequests = require('../repositories/access-requests');
 const audit = require('../utils/audit');
 const { sendError, serverError } = require('../helpers/response');
 const { logRefusal } = require('../middleware/centre-auth');
+const { logger } = require('../utils/logger');
 
 const { STATUS } = accessRequests;
 const { KEYCLOAK_ID } = keycloakAdmin;
@@ -36,6 +37,7 @@ const NO_REQUEST = 'Access request not found.';
 
 // Keycloak mints lower-case ids; folding case keeps two spellings of one id from acting as two users.
 const userIdOf = value => (typeof value === 'string' && KEYCLOAK_ID.test(value) ? value.toLowerCase() : null);
+const callerOf = req => String(req.user.sub).toLowerCase();
 const isRequestId = value => typeof value === 'string' && value.length > 0 && value.length <= MAX_REQUEST_ID;
 const isPlainObject = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 // Keycloak paths start with '/'; any group below the app group is one of its subgroups, the app group itself is not.
@@ -46,9 +48,12 @@ function refuse(res, route, sub, reason, message = REFUSED) {
   return sendError(res, message, 403);
 }
 
+/** True when the change is to another user in the app that holds the DST admin group. */
+const guardsDstAdmin = (sub, userId, app) => userId !== sub && inApp(app, { path: DST_ADMIN_PATH });
+
 /** True when another user would lose the DST admin group: removeAppGroups drops every app subgroup but `keepId`. */
 async function demotesOtherDstAdmin(sub, userId, app, keepId = null) {
-  if (userId === sub || !inApp(app, { path: DST_ADMIN_PATH })) return false;
+  if (!guardsDstAdmin(sub, userId, app)) return false;
   const held = await keycloakAdmin.userGroups(userId);
   return held.some(group => inApp(app, group) && group.id !== keepId && isDstAdmin([group]));
 }
@@ -90,14 +95,20 @@ async function decideOnce(request, status, decidedBy) {
   }
 }
 
-/** Reads the user's groups now and removes every subgroup of the app but `keepId`; returns the removed names. */
-async function removeAppGroups(userId, app, keepId = null) {
+/**
+ * Reads the user's groups now and removes every subgroup of the app but `keepId`; returns the removed names.
+ * Another user's DST admin group stays: one held now was added after the demotesOtherDstAdmin check.
+ */
+async function removeAppGroups(sub, userId, app, keepId = null) {
+  const spareDstAdmin = guardsDstAdmin(sub, userId, app);
   const held = (await keycloakAdmin.userGroups(userId)).filter(group => inApp(app, group) && group.id !== keepId);
-  for (const group of held) {
+  if (spareDstAdmin && isDstAdmin(held)) logger.warn(`[demi-api] centre left the DST admin group sub=${sub} user=${userId}`);
+  const removable = spareDstAdmin ? held.filter(group => !isDstAdmin([group])) : held;
+  for (const group of removable) {
     await keycloakManage.removeUserFromGroup(userId, group.id);
     keycloakAdmin.forgetGroupMembers(group.id);
   }
-  return held.map(group => group.name);
+  return removable.map(group => group.name);
 }
 
 /** Runs the Keycloak writes and records one audit row, `outcome: 'failure'` when they throw. */
@@ -159,7 +170,7 @@ function afterGrant(app, user, level, request) {
  */
 exports.grantAccess = async (req, res) => {
   if (!keycloakAdmin.isConfigured('read') || !keycloakAdmin.isConfigured('manage')) return sendError(res, UNAVAILABLE, 503);
-  const sub = String(req.user.sub);
+  const sub = callerOf(req);
   const input = grantInput(req.params, req.body);
   if (input.error) return sendError(res, input.error, 400);
   const { userId, app, groupName, accessRequestId } = input;
@@ -200,11 +211,11 @@ exports.grantAccess = async (req, res) => {
     };
     await audited(req, event, async () => {
       // Removals first: a failure part way leaves the user with less access than before, never more.
-      const removed = await removeAppGroups(userId, app, level.id);
+      const removed = await removeAppGroups(sub, userId, app, level.id);
       await keycloakManage.addUserToGroup(userId, level.id);
       keycloakAdmin.forgetGroupMembers(level.id);
       // A second pass drops a group a concurrent grant added between the first read and the add.
-      removed.push(...await removeAppGroups(userId, app, level.id));
+      removed.push(...await removeAppGroups(sub, userId, app, level.id));
       return { removed };
     });
 
@@ -218,7 +229,7 @@ exports.grantAccess = async (req, res) => {
 /** DELETE /centre/users/:userId/access/:appName. Removes the app's subgroups; the app group mapping stays. */
 exports.revokeAccess = async (req, res) => {
   if (!keycloakAdmin.isConfigured('read') || !keycloakAdmin.isConfigured('manage')) return sendError(res, UNAVAILABLE, 503);
-  const sub = String(req.user.sub);
+  const sub = callerOf(req);
   const userId = userIdOf(req.params.userId);
   if (!userId) return sendError(res, 'The user id is not valid.', 400);
   const app = MANAGED_APPS.get(req.params.appName);
@@ -235,9 +246,9 @@ exports.revokeAccess = async (req, res) => {
 
     const event = { action: 'centre.access.revoke', targetType: 'user', targetId: userId, detail: { appName: app.name } };
     await audited(req, event, async () => {
-      const removed = await removeAppGroups(userId, app);
+      const removed = await removeAppGroups(sub, userId, app);
       // A second pass drops a group a concurrent grant added after the first read.
-      removed.push(...await removeAppGroups(userId, app));
+      removed.push(...await removeAppGroups(sub, userId, app));
       return { removed };
     });
 
@@ -251,7 +262,7 @@ exports.revokeAccess = async (req, res) => {
 /** GET /centre/access-requests?status=&userId=, limited to the apps the caller administers (all for DST admin). */
 exports.listAccessRequests = async (req, res) => {
   if (!keycloakAdmin.isConfigured('read')) return sendError(res, UNAVAILABLE, 503);
-  const sub = String(req.user.sub);
+  const sub = callerOf(req);
   const query = req.query || {};
   if (Object.keys(query).some(key => !LIST_FILTERS.has(key))) return sendError(res, 'Filters are status and userId only.', 400);
   const { status } = query;
@@ -277,7 +288,7 @@ exports.listAccessRequests = async (req, res) => {
 /** POST /centre/access-requests/:id/reject. Pending requests only, by an admin of the request's app. */
 exports.rejectAccessRequest = async (req, res) => {
   if (!keycloakAdmin.isConfigured('read')) return sendError(res, UNAVAILABLE, 503);
-  const sub = String(req.user.sub);
+  const sub = callerOf(req);
   const { id } = req.params;
   if (!isRequestId(id)) return sendError(res, 'The access request id is not valid.', 400);
 
