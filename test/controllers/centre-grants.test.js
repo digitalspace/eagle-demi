@@ -484,6 +484,7 @@ test('a failed Keycloak write in a grant answers 502 and audits the failure', as
   const res = await grant(TRACK_ADMIN, STAFF, { appName: 'epic_track', groupName: 'EDITOR' });
 
   assert.strictEqual(res.statusCode, 502);
+  assert.strictEqual(res.body.error, 'Keycloak could not complete the request.');
   assert.deepStrictEqual(audits.map(event => [event.action, event.outcome]), [['centre.access.grant', 'failure']]);
 });
 

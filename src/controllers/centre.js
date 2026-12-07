@@ -16,7 +16,7 @@ const { serverError } = require('../helpers/response');
 
 // keycloak-admin logs its own failures and gives each a numeric status; anything else is a fault here.
 const keycloakFailed = (res, err, context) => (typeof err.status === 'number'
-  ? res.status(502).json({ error: 'Access levels could not be read from Keycloak.' })
+  ? res.status(502).json({ error: 'Keycloak could not complete the request.' })
   : serverError(res, err, context));
 exports.keycloakFailed = keycloakFailed;
 

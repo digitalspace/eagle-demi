@@ -382,7 +382,15 @@ if (config.centreEnabled) {
     { method: 'delete', path: '/centre/application-urls/:id', guards: [centreSession], load: () => require('../controllers/centre-inventory').deleteUrl },
     { method: 'get', path: '/centre/ssl-certificates', guards: [centreSession], load: () => require('../controllers/centre-inventory').listCertificates },
     { method: 'patch', path: '/centre/ssl-certificates/:id', guards: [centreSession], load: () => require('../controllers/centre-inventory').updateRenewal },
-    { method: 'post', path: '/centre/ssl-certificates/:id/check', guards: [centreSession], load: () => require('../controllers/centre-inventory').checkCertificate }
+    { method: 'post', path: '/centre/ssl-certificates/:id/check', guards: [centreSession], load: () => require('../controllers/centre-inventory').checkCertificate },
+    { method: 'get', path: '/centre/users', guards: [centreSession], load: () => require('../controllers/centre-users').listUsers },
+    { method: 'get', path: '/centre/users/:userId', guards: [centreSession], load: () => require('../controllers/centre-users').getUser },
+    { method: 'patch', path: '/centre/users/:userId', guards: [centreSession], load: () => require('../controllers/centre-users').setUserEnabled },
+    { method: 'put', path: '/centre/users/:userId/access', guards: [centreSession], load: () => require('../controllers/centre-grants').grantAccess },
+    { method: 'delete', path: '/centre/users/:userId/access/:appName', guards: [centreSession], load: () => require('../controllers/centre-grants').revokeAccess },
+    { method: 'get', path: '/centre/access-requests', guards: [centreSession], load: () => require('../controllers/centre-grants').listAccessRequests },
+    { method: 'post', path: '/centre/access-requests/:id/reject', guards: [centreSession], load: () => require('../controllers/centre-grants').rejectAccessRequest },
+    { method: 'get', path: '/centre/applications/:app/access-levels', guards: [centreSession], load: () => require('../controllers/centre-users').accessLevels }
   );
 }
 
