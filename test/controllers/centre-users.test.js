@@ -169,6 +169,25 @@ test('the DST admin turns another account off: only enabled reaches Keycloak, an
   assert.deepStrictEqual(audit.map(row => [row.Action, row.Outcome, row.TargetId]), [['centre.user.disable', 'success', TARGET.id]]);
 });
 
+test('a DST admin cannot turn another DST admin off, and the refusal is logged', async (t) => {
+  const writes = directory(t, { [ADMIN.id]: [DST_ADMIN], [TARGET.id]: [DST_ADMIN] });
+  const res = await call(setUserEnabled, token(ADMIN.id, ADMIN.username),
+    { params: { userId: TARGET.id }, body: { enabled: false } });
+  assert.strictEqual(res.statusCode, 403);
+  assert.deepStrictEqual(res.body, { error: 'Forbidden. Another DST admin\'s account cannot be turned off.' });
+  assert.strictEqual(writes.mock.callCount(), 0);
+  assert.deepStrictEqual(logger.warn.mock.calls.map(c => c.arguments[0]),
+    [`[demi-api] centre user-enabled refused sub=${ADMIN.id} reason=target-dst-admin`]);
+});
+
+test('a DST admin turns another DST admin on', async (t) => {
+  const writes = directory(t, { [ADMIN.id]: [DST_ADMIN], [TARGET.id]: [DST_ADMIN] });
+  const res = await call(setUserEnabled, token(ADMIN.id, ADMIN.username),
+    { params: { userId: TARGET.id }, body: { enabled: true } });
+  assert.strictEqual(res.statusCode, 204);
+  assert.deepStrictEqual(writes.mock.calls.map(c => c.arguments), [[TARGET.id, true]]);
+});
+
 test('a PATCH body with any key besides enabled is refused before Keycloak', async (t) => {
   const writes = directory(t, { [ADMIN.id]: [DST_ADMIN] });
   const res = await call(setUserEnabled, token(ADMIN.id, ADMIN.username),

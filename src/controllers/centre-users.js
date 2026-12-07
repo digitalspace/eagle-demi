@@ -177,6 +177,9 @@ exports.setUserEnabled = async (req, res) => {
     if (!user || !isCentreUser(user)) return userNotFound(res);
 
     const { enabled } = req.body;
+    if (!enabled && isDstAdmin(await kc.userGroups(userId))) {
+      return refuse(req, res, 'user-enabled', 'target-dst-admin', 'Another DST admin\'s account cannot be turned off.');
+    }
     const event = {
       action: enabled ? 'centre.user.enable' : 'centre.user.disable',
       targetType: 'user',
