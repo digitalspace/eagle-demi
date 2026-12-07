@@ -89,6 +89,17 @@ const roleDefinitionPuts = out => [...out.matchAll(/^\+ az rest --method put -o 
   .filter(p => p.url.includes('/roleDefinitions/'));
 const condition = out => /^Condition \(\d+ bytes\):\n {2}(.+)$/m.exec(out)[1];
 
+// The printed list is not what Azure receives; the PUT body is.
+test('the deploy role definition PUT carries its actions and notActions', () => {
+  const puts = roleDefinitionPuts(dryRun()).filter(p => p.body.properties.roleName === 'eagle-demi-infra-test');
+  assert.strictEqual(puts.length, 1);
+  const [permissions] = puts[0].body.properties.permissions;
+  assert.ok(permissions.actions.includes('Microsoft.Storage/*'), JSON.stringify(permissions.actions));
+  assert.ok(permissions.notActions.includes('Microsoft.Storage/storageAccounts/listkeys/action'),
+    JSON.stringify(permissions.notActions));
+  assert.deepStrictEqual(permissions.dataActions, []);
+});
+
 // The intake sweep reads the scan-result tag with this role; any wider permission could set the tag.
 test('the intake tag-read role holds only blobs/tags/read and joins the grant condition', async (t) => {
   const ROLE_ID = '11111111-2222-4333-8444-555555555555';
