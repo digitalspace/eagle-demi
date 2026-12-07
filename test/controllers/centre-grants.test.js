@@ -4,6 +4,7 @@ process.env.NODE_ENV = 'test';
 
 const test = require('node:test');
 const assert = require('node:assert');
+const config = require('../../src/config');
 const keycloakAdmin = require('../../src/centre/keycloak-admin');
 const keycloakManage = require('../../src/centre/keycloak-manage');
 const mail = require('../../src/centre/mail');
@@ -22,6 +23,7 @@ const OTHER_DST_ADMIN = '00000000-0000-4000-8000-0000000000a4';
 const STAFF = '00000000-0000-4000-8000-0000000000b1';
 const OTHER_STAFF = '00000000-0000-4000-8000-0000000000b2';
 const SERVICE_ACCOUNT = '00000000-0000-4000-8000-0000000000c1';
+const LOCAL_USER = '00000000-0000-4000-8000-0000000000c2';
 const SUBMIT_URL = 'https://submit.example.test';
 
 const group = (id, path, attributes = {}) => ({
@@ -79,12 +81,14 @@ function setup(t, {
     [OTHER_DST_ADMIN, [G.dst, G.track, G.trackViewer]],
     [STAFF, [...staffGroups]],
     [OTHER_STAFF, [G.track, G.trackViewer]],
-    [SERVICE_ACCOUNT, [G.track]]
+    [SERVICE_ACCOUNT, [G.track]],
+    [LOCAL_USER, [G.track]]
   ]);
   const users = {
     [STAFF]: { id: STAFF, username: 'b1guid@idir', firstName: 'Sam', lastName: 'Staff', email: 'staff@example.test' },
     [OTHER_STAFF]: { id: OTHER_STAFF, username: 'b2guid@idir', email: 'other@example.test' },
     [SERVICE_ACCOUNT]: { id: SERVICE_ACCOUNT, username: 'service-account-demi', email: '' },
+    [LOCAL_USER]: { id: LOCAL_USER, username: 'automated', email: '' },
     [DST_ADMIN]: { id: DST_ADMIN, username: 'a3guid@idir', email: 'dst@example.test' },
     [OTHER_DST_ADMIN]: { id: OTHER_DST_ADMIN, username: 'a4guid@idir', email: 'dst2@example.test' }
   };
@@ -406,6 +410,18 @@ test('only an IDIR user can be granted access', async (t) => {
   assert.deepStrictEqual(writes, []);
 });
 
+test('a listed local user, who has no IDIR name, can be granted access', async (t) => {
+  const { held } = setup(t);
+  const previous = config.centreLocalUsers;
+  config.centreLocalUsers = [LOCAL_USER];
+  t.after(() => { config.centreLocalUsers = previous; });
+
+  const res = await grant(TRACK_ADMIN, LOCAL_USER, { appName: 'epic_track', groupName: 'VIEWER' });
+
+  assert.strictEqual(res.statusCode, 204);
+  assert.ok(held(LOCAL_USER).includes('/TRACK/VIEWER'));
+});
+
 test('granting the level the user already holds keeps it and removes nothing', async (t) => {
   const { held, writes } = setup(t);
 
@@ -547,7 +563,7 @@ test('a revoke of another DST admin\'s EPIC.centre access is refused before any 
 test('a DST admin cannot revoke their own EPIC.centre access', async (t) => {
   const { writes, audits, warnings, held } = setup(t);
 
-  const res = await revoke(DST_ADMIN, DST_ADMIN.toUpperCase(), 'epic_centre');
+  const res = await revoke(DST_ADMIN.toUpperCase(), DST_ADMIN.toUpperCase(), 'epic_centre');
 
   assert.strictEqual(res.statusCode, 403);
   assert.deepStrictEqual(res.body, { success: false, error: 'You cannot revoke your own EPIC.centre access.' });
