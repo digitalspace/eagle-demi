@@ -392,6 +392,33 @@ test('the request list holds only the apps the caller administers, all of them f
   assert.strictEqual(staff.statusCode, 403);
 });
 
+test('the request list passes the status and userId filters on, for an app admin and for the DST admin', async (t) => {
+  setup(t, {
+    requests: [
+      request('epic_track', STAFF, '2026-12-01T00:00:00.000Z'),
+      request('epic_track', STAFF, '2026-11-01T00:00:00.000Z', { id: 'r-1', status: 'APPROVED' }),
+      request('epic_track', OTHER_STAFF, '2026-12-02T00:00:00.000Z')
+    ]
+  });
+  const filters = { status: 'PENDING', userId: STAFF };
+
+  const trackAdmin = await list(TRACK_ADMIN, filters);
+  const dstAdmin = await list(DST_ADMIN, filters);
+
+  assert.deepStrictEqual(trackAdmin.body.map(row => row.id), [`pending:epic_track:${STAFF}`]);
+  assert.deepStrictEqual(dstAdmin.body.map(row => row.id), [`pending:epic_track:${STAFF}`]);
+});
+
+test('a grant body with a field it does not take answers 400 and changes nothing', async (t) => {
+  const { writes, store } = setup(t, { requests: [request('epic_track', STAFF, '2026-12-01T00:00:00.000Z')] });
+
+  const res = await grant(TRACK_ADMIN, STAFF, { appName: 'epic_track', groupName: 'EDITOR', accessRequestID: `pending:epic_track:${STAFF}` });
+
+  assert.strictEqual(res.statusCode, 400);
+  assert.deepStrictEqual(writes, []);
+  assert.deepStrictEqual([...store.values()].map(row => row.status), ['PENDING']);
+});
+
 test('an unnamed admin subgroup is not grantable', async (t) => {
   const { writes } = setup(t);
 
