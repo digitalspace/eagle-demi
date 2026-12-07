@@ -1353,6 +1353,389 @@ paths:
         '500':
           description: The check could not be recorded. Body `{error}`.
 
+  /api/centre/users:
+    get:
+      summary: Find IDIR users and their access
+      description: >-
+        Users with an IDIR username that match the search, each with their level in the apps the
+        caller administers (every app with a Keycloak group for the DST admin). Needs an app admin
+        group. At most 30 searches a minute per caller on each server instance. Needs the Keycloak
+        read client.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: search
+          in: query
+          description: Matches username, name or email; empty or missing matches everyone. At most 2000 matches are read.
+          schema:
+            type: string
+            maxLength: 100
+      responses:
+        '200':
+          description: The matching users.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/CentreUser'
+        '400':
+          description: Another query parameter, or search is repeated or over 100 characters. Body `{error}`.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Not an IDIR login, no sub in the token, or the caller administers no app.
+        '429':
+          description: More than 30 searches in the last minute. Has a Retry-After header. Body `{error}`.
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait.
+        '500':
+          description: A fault that is not a Keycloak error. Body `{error}`.
+        '502':
+          description: Keycloak could not be read. Body `{error}`.
+        '503':
+          description: The Keycloak read client is not set, or the sign-in could not be checked. Body `{error}`.
+
+  /api/centre/users/{userId}:
+    parameters:
+      - name: userId
+        in: path
+        required: true
+        description: The user's Keycloak id, the same value as their token's sub.
+        schema:
+          type: string
+          format: uuid
+    get:
+      summary: One user and their access
+      description: >-
+        The caller may read themselves, with their level in every app. An app admin may read any user
+        who can sign in here, with the levels in the apps the admin administers (every app with a
+        Keycloak group for the DST admin). Needs the Keycloak read client.
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: The user.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CentreUser'
+        '401':
+          description: Unauthorized.
+        '403':
+          description: >-
+            Not an IDIR login, no sub in the token, or another user's id from a caller who
+            administers no app.
+        '404':
+          description: The id is not a Keycloak id, or names no user who can sign in here. Body `{error}`.
+        '500':
+          description: A fault that is not a Keycloak error. Body `{error}`.
+        '502':
+          description: Keycloak could not be read. Body `{error}`.
+        '503':
+          description: The Keycloak read client is not set, or the sign-in could not be checked. Body `{error}`.
+    patch:
+      summary: Turn a user's account on or off
+      description: >-
+        Sets the Keycloak enabled flag and nothing else. DST admin only, never on their own account,
+        and another DST admin's account cannot be turned off. Needs the Keycloak read and manage
+        clients.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [enabled]
+              additionalProperties: false
+              properties:
+                enabled:
+                  type: boolean
+      responses:
+        '204':
+          description: Changed.
+        '400':
+          description: The body is not exactly one boolean, enabled. Body `{error}`.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: >-
+            Not an IDIR login, no sub in the token, the caller's own id, a caller who is not a DST
+            admin, or turning off another DST admin.
+        '404':
+          description: The id is not a Keycloak id, or names no user who can sign in here. Body `{error}`.
+        '500':
+          description: A fault that is not a Keycloak error. Body `{error}`.
+        '502':
+          description: Keycloak could not be read or written. Body `{error}`.
+        '503':
+          description: >-
+            The Keycloak read or manage client is not set, or the sign-in could not be checked. Body
+            `{error}`.
+
+  /api/centre/users/{userId}/access:
+    put:
+      summary: Set a user's level in one app
+      description: >-
+        Leaves the user in exactly the named subgroup of the app's Keycloak group. With
+        accessRequestId it also approves that pending request and mails the user when mail is on. An
+        epic_submit grant also adds the user as EPIC.submit staff when that is set up; a failure
+        there does not fail the grant. Needs admin of the app; the DST admin may grant every app but
+        epic_compliance. Needs the Keycloak read and manage clients.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: userId
+          in: path
+          required: true
+          description: The user's Keycloak id, the same value as their token's sub.
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [appName, groupName]
+              additionalProperties: false
+              properties:
+                appName:
+                  type: string
+                  description: An app name from src/centre/catalog.js that has a Keycloak group.
+                groupName:
+                  type: string
+                  minLength: 1
+                  description: A groupName from the app's access-levels list.
+                accessRequestId:
+                  type: string
+                  maxLength: 200
+                  pattern: '^[\w:-]+$'
+                  description: A pending request by this user for this app.
+      responses:
+        '204':
+          description: The user has the level.
+        '400':
+          description: >-
+            The user id is not a Keycloak id, another key in the body, an unknown app or level, a
+            malformed request id, or a request for another user. Body `{error}`.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: >-
+            Not an IDIR login, no sub in the token, a caller who may not grant this app, a level the
+            access-levels list leaves out, or a change that takes another user's DST admin level away.
+        '404':
+          description: >-
+            The realm has no group for the app, the user cannot sign in here or does not exist, or
+            the app has no request with this id, which a decided request's pending id also gives.
+            Body `{error}`.
+        '409':
+          description: >-
+            The id names a decided request, another admin decided it at the same time, or another
+            change to the user's access ran at the same time. Body `{error}`.
+        '500':
+          description: The request store failed, or another fault that is not a Keycloak error. Body `{error}`.
+        '502':
+          description: >-
+            Keycloak could not be read or written. Body `{error}`. A write that fails part way can
+            leave the user with less access than before; a request being approved goes back to
+            pending.
+        '503':
+          description: >-
+            The Keycloak read or manage client is not set, or the sign-in could not be checked. Body
+            `{error}`.
+
+  /api/centre/users/{userId}/access/{appName}:
+    delete:
+      summary: Remove a user's access to one app
+      description: >-
+        Removes the user from every subgroup of the app's Keycloak group; a user with none gets the
+        same 204. An epic_track revoke also removes the user's staff work in EPIC.submit when that is
+        set up; a failure there does not fail the revoke. Needs admin of the app, or the DST admin.
+        Needs the Keycloak read and manage clients.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: userId
+          in: path
+          required: true
+          description: The user's Keycloak id, the same value as their token's sub.
+          schema:
+            type: string
+            format: uuid
+        - name: appName
+          in: path
+          required: true
+          description: An app name from src/centre/catalog.js that has a Keycloak group.
+          schema:
+            type: string
+      responses:
+        '204':
+          description: The user has no level in the app.
+        '400':
+          description: The user id is not a Keycloak id, or the app is unknown. Body `{error}`.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: >-
+            Not an IDIR login, no sub in the token, a caller who does not administer the app, the
+            caller's own epic_centre access, or another DST admin's epic_centre access.
+        '404':
+          description: The user cannot sign in here or does not exist. Body `{error}`.
+        '500':
+          description: A fault that is not a Keycloak error. Body `{error}`.
+        '502':
+          description: >-
+            Keycloak could not be read or written. Body `{error}`. Some of the user's groups in the
+            app may already be removed.
+        '503':
+          description: >-
+            The Keycloak read or manage client is not set, or the sign-in could not be checked. Body
+            `{error}`.
+
+  /api/centre/access-requests:
+    get:
+      summary: Access requests for the caller's apps
+      description: >-
+        Requests for the apps the caller administers (every app for the DST admin), newest first.
+        Needs an app admin group and the Keycloak read client.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: status
+          in: query
+          description: Only requests with this status.
+          schema:
+            type: string
+            enum: [PENDING, APPROVED, REJECTED]
+        - name: userId
+          in: query
+          description: Only requests by this user, named by Keycloak id.
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: The requests.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/CentreManagedAccessRequest'
+        '400':
+          description: Another query parameter, an unknown status, or a user id that is not a Keycloak id. Body `{error}`.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Not an IDIR login, no sub in the token, or the caller administers no app.
+        '500':
+          description: The request store could not be read. Body `{error}`.
+        '502':
+          description: Keycloak could not be read. Body `{error}`.
+        '503':
+          description: The Keycloak read client is not set, or the sign-in could not be checked. Body `{error}`.
+
+  /api/centre/access-requests/{id}/reject:
+    post:
+      summary: Reject a pending access request
+      description: >-
+        Marks the request rejected and mails the requester when mail is on. The rejected request has
+        a new id. Needs admin of the request's app, or the DST admin. The body is ignored. Needs the
+        Keycloak read client.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The request id, pending:<app>:<sub>; URL-encode the colons.
+          schema:
+            type: string
+            maxLength: 200
+            pattern: '^[\w:-]+$'
+      responses:
+        '200':
+          description: The rejected request.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CentreManagedAccessRequest'
+        '400':
+          description: The request id is malformed. Body `{error}`.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Not an IDIR login, no sub in the token, or the caller administers no app.
+        '404':
+          description: >-
+            No request with this id in an app the caller administers. A decided request's pending id
+            gives this too. Body `{error}`.
+        '409':
+          description: The id names a decided request, or another admin decided it at the same time. Body `{error}`.
+        '500':
+          description: The request store failed. Body `{error}`.
+        '502':
+          description: >-
+            The caller's groups could not be read from Keycloak. Body `{error}`. A failed read of the
+            requester only skips the mail.
+        '503':
+          description: The Keycloak read client is not set, or the sign-in could not be checked. Body `{error}`.
+
+  /api/centre/applications/{app}/access-levels:
+    get:
+      summary: Levels an admin can grant in one app
+      description: >-
+        The subgroups of the app's Keycloak group that have a display name and are not hidden, lowest
+        level first. Needs admin of the app, or the DST admin. Needs the Keycloak read client.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: app
+          in: path
+          required: true
+          description: An app name from src/centre/catalog.js that has a Keycloak group.
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The levels.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    groupName:
+                      type: string
+                      description: The value the grant takes.
+                    displayName:
+                      type: string
+                    level:
+                      type: integer
+                      nullable: true
+                      description: Null when the group has no whole-number level; sorted as 0.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Not an IDIR login, no sub in the token, or the caller does not administer the app.
+        '404':
+          description: An unknown app, or one with no Keycloak group. Body `{error}`.
+        '500':
+          description: A fault that is not a Keycloak error. Body `{error}`.
+        '502':
+          description: Keycloak could not be read. Body `{error}`.
+        '503':
+          description: The Keycloak read client is not set, or the sign-in could not be checked. Body `{error}`.
+
   # projects/counts: native list contract
   /api/counts:
     get:
@@ -11055,6 +11438,57 @@ components:
         createdAt:
           type: string
           format: date-time
+    CentreManagedAccessRequest:
+      allOf:
+        - $ref: '#/components/schemas/CentreAccessRequest'
+        - type: object
+          properties:
+            userId:
+              type: string
+              description: The requester's Keycloak id.
+            username:
+              type: string
+              description: Empty when the request stored none.
+            decidedAt:
+              type: string
+              format: date-time
+              description: Left out while pending.
+            decidedBy:
+              type: string
+              description: Keycloak id of the admin who decided; left out while pending.
+    CentreUser:
+      type: object
+      required: [id, username, enabled, access]
+      properties:
+        id:
+          type: string
+          description: The Keycloak id, the same value as the user's token sub.
+        username:
+          type: string
+        firstName:
+          type: string
+          description: Left out when the account has none; so are lastName and email.
+        lastName:
+          type: string
+        email:
+          type: string
+        enabled:
+          type: boolean
+        access:
+          type: array
+          description: One entry per app the caller may see where the user holds a level.
+          items:
+            type: object
+            properties:
+              appName:
+                type: string
+              groupName:
+                type: string
+              displayName:
+                type: string
+                description: The group's display name, or groupName when it has none.
+              level:
+                type: integer
     CentreApplicationUrl:
       type: object
       properties:
