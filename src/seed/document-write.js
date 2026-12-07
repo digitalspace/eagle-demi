@@ -4,6 +4,7 @@
 // on the `_etag` read with each row, so a staff edit, push or extraction that lands meanwhile wins.
 
 const { logger } = require('../utils/logger');
+const { ownedOutsideEagle } = require('../ownership/document');
 
 const MAX_LOGGED_IDS = 20;
 
@@ -17,9 +18,15 @@ function buildBatch(rawDocs, existingRows, transformOne, repos) {
   // Chunks keep their own copy of these refs (`chunks.CHUNK_PARENT_FIELDS`); patched only after the
   // write lands, so a row that failed to save never triggers a re-stamp.
   const reStamp = [];
+  const ownedIds = [];
   let preserved = 0;
   for (const raw of rawDocs) {
     const existing = existingRows && existingRows.get(String(raw._id));
+    // Rebuilding it would set `sourceSystem: 'eagle'` and drop the staff saves DEMI holds.
+    if (ownedOutsideEagle(existing)) {
+      ownedIds.push(String(raw._id));
+      continue;
+    }
     if (existing) preserved++;
     if (existing && existing._etag) etags.set(String(raw._id), existing._etag);
     const transformed = transformOne(raw, existing);
@@ -34,7 +41,11 @@ function buildBatch(rawDocs, existingRows, transformOne, repos) {
     }
     docs.push(row);
   }
-  return { docs, etags, reStamp, preserved };
+  if (ownedIds.length) {
+    logger.info(`[seed] ${ownedIds.length} documents owned by DEMI kept; Eagle copy not written`,
+      { ids: ownedIds.slice(0, MAX_LOGGED_IDS) });
+  }
+  return { docs, etags, reStamp, preserved, owned: ownedIds.length };
 }
 
 function addCounts(into, counts) {

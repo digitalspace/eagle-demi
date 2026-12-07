@@ -48,7 +48,7 @@ const COUNT_LEGS = {
   },
 
   async Document({ access, keywords, prefix }) {
-    const acl = documentsAcl(access);
+    const acl = await documentsAcl(access);
     if (acl.empty) return { count: 0 };
     // Projects are scoped on their own id; the same caller, a different index.
     const projectScope = filterFor(access, 'id');

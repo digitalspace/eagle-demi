@@ -153,7 +153,7 @@ function transformDocument(doc, projectId, listLookup, opts = {}) {
     ...carriedPending(opts.existing),
 
     updatedAt: opts.now || new Date().toISOString()
-  }, opts.existing);
+  }, opts.existing, opts.projectRead);
 }
 
 /**

@@ -19,7 +19,7 @@ const chunks = require('../../repositories/chunks');
 const { chunkMarkdown, createChunkAccumulator, hasPageMarkers, pageCountOf } =
   require('../../chunker');
 const {
-  resolveAccess, systemAccess, pageSizeFor, readForLevel, levelOfRead, heldSealed, isAnonymous
+  resolveAccess, systemAccess, pageSizeFor, readForLevel, levelOfRead, heldSealed, isAnonymous, noLadderToken
 } = require('../../helpers/access-sql');
 const { serverError } = require('../../helpers/response');
 const aiSearch = require('../../search/ai-search');
@@ -744,17 +744,14 @@ exports.updateDocument = async (req, res) => {
     // The ACL keys and `isDeleted` change only through PUT /documents/:id/published or a push,
     // which enforce the parent. Cosmos keys are dropped so a GET body PUT back is not refused.
     const {
-      id: _ignoredId, projectId: _ignoredPk,
-      read: _ignoredRead, ownRead: _ignoredOwnRead, isPublished: _ignoredPublished,
-      isDeleted: _ignoredDeleted,
+      id: _ignoredId, projectId: _ignoredPk, read: _ignoredRead, ownRead: _ignoredOwnRead, isPublished: _ignoredPublished, isDeleted: _ignoredDeleted,
       // Push bookkeeping: catalogued at vis 2, so a staff caller can see it and would otherwise be
       // able to send it back — an old stamp makes every later eagle-api push read as stale.
       eaglePushedAt: _ignoredPushedAt,
       // Server-set, dropped for the same round-trip reason: a stamped `sealedAt` makes pdf-title
       // skip the row, and a `fileSize` of 0 would slip past the bulk download byte cap.
       sealedAt: _ignoredSealedAt, fileSize: _ignoredFileSize,
-      _rid: _ignoredRid, _self: _ignoredSelf, _attachments: _ignoredAttachments,
-      _ts: _ignoredTs, _etag: _ignoredEtag,
+      _rid: _ignoredRid, _self: _ignoredSelf, _attachments: _ignoredAttachments, _ts: _ignoredTs, _etag: _ignoredEtag,
       ...changes
     } = req.body;
 
@@ -792,24 +789,20 @@ exports.updateDocument = async (req, res) => {
       // Recomputed from the MERGED name, so a rename moves the sort key with it and a row that
       // predates the key gains one on its next edit.
       displayNameSort: naturalSortKey(changes.displayName ?? current.displayName),
-      ...(ownedOutsideEagle(current) && { syncVersion: nextSyncVersion(current) }),
+      ...takeOverFields(current),
       updatedAt: new Date().toISOString()
     });
 
     // A staff edit can re-type a document too — the four List refs are catalogued at level 4, so
     // they are writable here — and its chunks carry the old values until the re-stamp lands.
-    const written = await upsertGuarded(
-      existing,
-      () => documents.getById(access, req.params.id, req.query.project),
-      buildRow);
-    // `missing`: deleted between the read and the write, so there is no row left to edit.
+    const written = await upsertGuarded(existing, () => documents.getById(access, req.params.id, req.query.project), buildRow);
     if (written.status === 'missing') return res.status(404).json({ error: 'Document not found' });
     if (written.status === 'conflict') {
       return res.status(409).json({ error: 'The document changed while this edit was being applied. Re-read it and retry.' });
     }
-    // The revision the write actually landed against, which a retry makes a different row from the
-    // one read at the top.
+    // The revision the write landed against: after a retry, not the row read at the top.
     const { saved, owed, existing: from } = written;
+    logTakeOver(from);
 
     // Field names only — see the same call in project.js for why the values do not go in.
     auditEvent(req, {
@@ -830,6 +823,10 @@ exports.updateDocument = async (req, res) => {
     return serverError(res, err, 'document controller failed');
   }
 };
+
+// A staff write takes an Eagle row over, so sync-out sends it; Eagle's echo then writes only `sources.eagle`.
+const takeOverFields = row => ({ sourceSystem: 'demi', syncVersion: nextSyncVersion(row), ...(!ownedOutsideEagle(row) && { levelThreeReleasedAt: null }) });
+const logTakeOver = row => !ownedOutsideEagle(row) && logger.info(`[Document Controller] document ${row.id} taken over from Eagle`);
 
 /**
  * Carry a document's new ACL to its index entry and its chunks; the 500 text when the chunks were
@@ -862,6 +859,28 @@ function takedownRefusal(req, { roles }, reason) {
     : [400, 'Pulling a document back from level 4 requires a non-empty reason.'];
 }
 
+function badLevelRequest({ level, confirm, reason }) {
+  if (!Number.isInteger(level) || level < 1 || level > 4) return 'level must be an integer 1-4. Level 0 is the sealed compartment and is not set here.';
+  if (level === 4 && confirm !== true) return 'Publishing to level 4 requires "confirm": true.';
+  return level === 4 && !String(reason || '').trim() ? 'Publishing to level 4 requires a non-empty "reason".' : null;
+}
+
+// `setPublished` options of a level move, plus `kept`: eagle-admin's unpublish or reject keeps a read with no
+// ladder token as stored, as eagle-api's unpublish only removes `public`.
+function levelWrite(existing, level, reason, parent) {
+  const own = Array.isArray(existing.ownRead) ? existing.ownRead : existing.read;
+  const levelHeldAt = documents.levelHoldAfter({ ...existing, read: own }, level, null);
+  const kept = level <= 2 && noLadderToken(own) && documents.EAGLE_ADMIN_HOLD_REASONS.includes(String(reason || '').trim());
+  const ownRead = kept ? own : readForLevel(level);
+  // A widen above its project is stored as the document's own level; the project cascade opens it.
+  const capped = parent?.kind === 'project' && level > levelOfRead(existing.read) && level > levelOfRead(parent.read);
+  return {
+    kept, ownRead, read: kept ? existing.read || own : (capped ? documents.constrainToProject(ownRead, parent.read) : ownRead),
+    levelHeldAt, levelHeldReason: documents.levelHeldReasonAfter(existing, levelHeldAt, reason),
+    eaoStatus: level === 4 ? 'Published' : 'Rejected', takeOver: !ownedOutsideEagle(existing), raiseVersion: true, liveOnly: true
+  };
+}
+
 /**
  * Move a document to a ladder level (docs/rbac-architecture.md §1). The ONLY route that raises a
  * level, and the only way to hide a document from the public: deletion is not for hiding.
@@ -870,54 +889,39 @@ exports.setLevel = async (req, res) => {
   try {
     const access = resolveAccess(req);
     const { level, confirm, reason } = req.body || {};
-
-    if (!Number.isInteger(level) || level < 1 || level > 4) {
-      return res.status(400).json({ error: 'level must be an integer 1-4. Level 0 is the sealed compartment and is not set here.' });
-    }
-    if (level === 4 && confirm !== true) return res.status(400).json({ error: 'Publishing to level 4 requires "confirm": true.' });
-    if (level === 4 && !String(reason || '').trim()) return res.status(400).json({ error: 'Publishing to level 4 requires a non-empty "reason".' });
+    const bad = badLevelRequest(req.body || {});
+    if (bad) return res.status(400).json({ error: bad });
 
     const existing = await documents.getById(access, req.params.id, req.query.project);
     if (!existing || existing.isDeleted === true) return res.status(404).json({ error: 'Document not found' });
 
     const from = levelOfRead(existing.read);
-    const parent = await parentOf(access, existing.projectId);
-    // A document still cannot out-rank its parent, and an unreadable parent fails closed. Only a
-    // widen is checked: an unreachable project must never block hiding a document.
-    if (level > from && level > (parent ? levelOfRead(parent.read) : 1)) {
-      return res.status(409).json({ error: 'Cannot raise a document above the level of its project.' });
-    }
+    // A parent the caller cannot read still caps; only a missing one refuses, and only a widen.
+    const parent = await parentOf(access, existing.projectId) || await parentOf(systemAccess(), existing.projectId);
+    if (!parent && level > from && level > 1) return res.status(409).json({ error: 'Cannot raise a document above the level of its project.' });
 
     // Pulling a record back from public is incident response, not a routine correction.
     const takedown = from === 4 && level < 4;
     const refusal = takedown ? takedownRefusal(req, access, reason) : null;
     if (refusal) return res.status(refusal[0]).json({ error: refusal[1] });
 
-    // DEMI does not keep Eagle's level for a document once it holds one, so only level 4 clears it.
-    const updated = await documents.setPublished(existing.id, existing.projectId, level, {
-      levelHeldAt: documents.levelHoldAfter(existing, level, null), raiseVersion: ownedOutsideEagle(existing), liveOnly: true
-    });
+    const { kept, ...write } = levelWrite(existing, level, reason, parent);
+    const updated = await documents.setPublished(existing.id, existing.projectId, level, write);
     if (!updated) return res.status(404).json({ error: 'Document not found' });
+    logTakeOver(existing);
 
-    // Before the chunk patch: the change is already applied by here, and the patch can return
-    // 500.
+    // Before the chunk patch: the change is already applied by here, and the patch can return 500.
+    const to = kept ? levelOfRead(updated.read) : level;
     auditEvent(req, {
-      action: takedown ? 'record.takedown' : (level > from ? 'record.widen' : 'record.narrow'),
-      targetType: 'document',
-      targetId: existing.id,
-      projectId: existing.projectId,
-      detail: {
-        from,
-        to: level,
-        // The alias's `confirm` is synthetic, so it is not a confirmation anybody made.
-        confirmed: confirm === true && !req[LEGACY_PUBLISH],
-        reason: reason || ''
-      }
+      action: takedown ? 'record.takedown' : (to > from ? 'record.widen' : 'record.narrow'),
+      targetType: 'document', targetId: existing.id, projectId: existing.projectId,
+      // The alias's `confirm` is synthetic, so it is not a confirmation anybody made.
+      detail: { from, to, confirmed: confirm === true && !req[LEGACY_PUBLISH], reason: reason || '' }
     });
     await syncOut.enqueueQuietly(updated, { kind: DOCUMENT });
 
-    const acl = updated.read?.length ? updated.read : readForLevel(level);
-    const aclFailure = await applyAcl(existing.id, acl, { isPublished: level === 4 });
+    const acl = Array.isArray(updated.read) ? updated.read : write.read;
+    const aclFailure = await applyAcl(existing.id, acl, { isPublished: acl.includes('public') });
     if (aclFailure) return res.status(500).json({ success: false, error: aclFailure });
 
     return res.json(redactForAccess('documents', updated, access));
@@ -933,10 +937,7 @@ exports.setLevel = async (req, res) => {
 exports.setDocumentPublished = (req, res) => {
   const body = req.body || {};
   const published = body.isPublished === true || body.isPublished === 'true';
-  logger.warn('[Document Controller] deprecated PUT /documents/:id/published — use PUT /:id/level', {
-    documentId: req.params.id, isPublished: published
-  });
-
+  logger.warn('[Document Controller] deprecated PUT /documents/:id/published — use PUT /:id/level', { documentId: req.params.id, isPublished: published });
   const reason = 'legacy PUT /documents/:id/published';
   req[LEGACY_PUBLISH] = true;
   req.body = published ? { level: 4, confirm: true, reason } : { level: 2, reason };
@@ -1207,24 +1208,23 @@ exports.deleteDocument = async (req, res) => {
   }
 };
 
-/** The flag half of DELETE: Eagle-held rows answer 409, since eagle-api owns their delete. */
+/** The flag half of DELETE. An Eagle row is taken over, so sync-out narrows Eagle's copy too. */
 async function flagDeleted(req, res, existing, access) {
-  if (!ownedOutsideEagle(existing)) {
-    return res.status(409).json({ error: `Document ${existing.id} is held in Eagle; delete it through eagle-api.` });
-  }
   const written = await upsertGuarded(existing, () => documents.getById(access, existing.id, existing.projectId), (current) => {
     if (!current || current.isDeleted === true) return null;
     const now = new Date().toISOString();
     const read = documents.constrainToProject(current.read, documents.DELETED_CEILING);
+    const held = documents.levelHoldAfter(current, levelOfRead(read), null);
     return {
       ...current, isDeleted: true, read, ownRead: read, isPublished: read.includes('public'),
-      levelHeldAt: documents.levelHoldAfter(current, levelOfRead(read), null) ?? current.levelHeldAt,
-      deletedAt: now, deletedBy: req.user?.preferred_username || '', syncVersion: nextSyncVersion(current), updatedAt: now
+      levelHeldAt: held ?? current.levelHeldAt, ...(held && { levelHeldReason: null }),
+      deletedAt: now, deletedBy: req.user?.preferred_username || '', ...takeOverFields(current), updatedAt: now
     };
   });
   if (written.status === 'missing') return res.status(404).json({ error: 'Document not found' });
   if (written.status === 'conflict') return res.status(409).json({ error: 'The document changed while it was being deleted. Retry the delete.' });
   const { saved } = written;
+  logTakeOver(written.existing);
   auditEvent(req, {
     action: 'document.delete', targetType: 'document', targetId: saved.id, projectId: saved.projectId,
     detail: { displayName: saved.displayName, flagged: true }

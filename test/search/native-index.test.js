@@ -354,6 +354,7 @@ test('keyword list over the index', async (t) => {
 
 // Paged mode: the documents index pages and counts; Cosmos re-reads the page's ids.
 const { documentsAcl } = require('../../src/search/document-query');
+const { forgetParents } = require('../../src/repositories/parent-gate');
 const { logger } = require('../../src/utils/logger');
 
 const DOCS = Array.from({ length: 12 }, (_, i) => ({
@@ -380,17 +381,25 @@ const DOC_SPEC = {
   searchOptions: INDEX_MAPS.documents.options
 };
 const docList = listHandler(DOC_SPEC);
+const STAFF_NOTIFICATION = { id: 'n1', read: ['staff', 'sysadmin'] };
 const STAFF_USER = { realm_access: { roles: ['staff'] } };
 
-/** The index answers `ids` with `count`; Cosmos answers the `@xid` rows it was asked for, reversed. */
-function fakeDocStores(t, { ids = ['d3', 'd1', 'd2'], count = ids.length } = {}) {
+/**
+ * The index answers `ids` with `count`; Cosmos answers the `@xid` rows it was asked for, reversed,
+ * and the notification gate's parent read with `notifications`, unrecorded.
+ */
+function fakeDocStores(t, { ids = ['d3', 'd1', 'd2'], count = ids.length, notifications = [] } = {}) {
   const searches = [];
   const queries = [];
+  forgetParents();
+  t.after(() => forgetParents());
   t.mock.method(aiSearch, 'searchDocumentIds', async (opts) => {
     searches.push(opts);
     return { ids, count };
   });
   t.mock.method(cosmos, 'query', async (container, spec) => {
+    if (container === 'notifications') return { items: structuredClone(notifications) };
+    if (container === 'projects') return { items: [] };
     queries.push(spec);
     if (spec.query.includes('COUNT(1)')) return { items: [DOCS.length] };
     const asked = spec.parameters.filter(p => p.name.startsWith('@xid')).map(p => p.value);
@@ -449,7 +458,7 @@ test('documents list over the paged index', async (t) => {
   await t.test('the filter is the ACL, the update-image and deleted clauses, searchVis, then the mapped filters', async (t) => {
     const { searches } = fakeDocStores(t);
     await callDocs('q=report&legislation=2002&legislation=2018');
-    assert.strictEqual(searches[0].filter, `(${documentsAcl(ANON).filter}) and (documentSource ne 'UPDATE')` +
+    assert.strictEqual(searches[0].filter, `(${(await documentsAcl(ANON)).filter}) and (documentSource ne 'UPDATE')` +
       ' and (isDeleted ne true) and (searchVis ge 4) and ((legislation eq 2002 or legislation eq 2018))');
   });
 
@@ -679,6 +688,12 @@ test('documents list over the paged index', async (t) => {
     assert.strictEqual(queries.length, 0);
   });
 
+  await t.test('an anonymous index read leaves out documents under a staff-only notification', async (t) => {
+    const { searches } = fakeDocStores(t, { notifications: [STAFF_NOTIFICATION] });
+    await callDocs('q=report&count=true');
+    assert.ok(searches[0].filter.includes("(not search.in(projectId, 'n1', ','))"), searches[0].filter);
+  });
+
   await t.test('a caller that can match nothing sends no request', async (t) => {
     const { searches, queries } = fakeDocStores(t);
     const nothing = { tier: TIER.SCOPED, projectScope: [], roles: [] };
@@ -705,6 +720,18 @@ test('documents store choice', async (t) => {
     await callDocs('ids=d1,d2');
     assert.strictEqual(searches.length, 0);
   });
+
+  // `cosmosServes` reads skip the index filter, so the gate rides on their SQL.
+  for (const qs of ['project=n1&count=true', 'ids=d1&count=true']) {
+    await t.test(`anonymous ${qs} hides the staff-only notification in list and count`, async (t) => {
+      const { searches, queries } = fakeDocStores(t, { notifications: [STAFF_NOTIFICATION] });
+      await callDocs(qs);
+      assert.strictEqual(searches.length, 0);
+      assert.deepStrictEqual(queries.map(sql => /COUNT\(1\)/.test(sql.query)).sort(), [false, true]);
+      assert.deepStrictEqual(queries.map(sql => sql.parameters.find(p => p.name === '@hiddenNotifications')?.value),
+        [['n1'], ['n1']]);
+    });
+  }
 
   await t.test('no project= reads the index', async (t) => {
     const { searches } = fakeDocStores(t);

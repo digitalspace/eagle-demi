@@ -3,8 +3,8 @@
 const { resolveAccess } = require('../../helpers/access-sql');
 const { redactAllForAccess } = require('../../vis/redact');
 const { logger } = require('../../utils/logger');
-const { filterFor } = require('../../helpers/access-odata');
 const aiSearch = require('../../search/ai-search');
+const { chunksAcl } = require('../../search/document-query');
 const documentsRepo = require('../../repositories/documents');
 const projectsRepo = require('../../repositories/projects');
 const chunksRepo = require('../../repositories/chunks');
@@ -25,7 +25,7 @@ exports.summarize = async (req, res) => {
   try {
     const access = resolveAccess(req);
     // Chunks again, so the same document field as the chunk search in `exports.search` (search.js).
-    const { filter, empty } = filterFor(access, 'projectId', 'documentId');
+    const { filter, empty } = await chunksAcl(access);
 
     // Same fail-closed branch as the chunk search, for the same reason: a caller who may see
     // nothing cannot be expressed as a filter, and issuing one without would summarise everything.

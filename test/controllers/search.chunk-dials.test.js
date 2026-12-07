@@ -13,7 +13,10 @@ const aiSearch = require('../../src/search/ai-search');
 const projectsRepo = require('../../src/repositories/projects');
 const chunksRepo = require('../../src/repositories/chunks');
 const summarizer = require('../../src/ai/summarize');
-const { storedDocuments, DIALLED_DOCUMENT } = require('../helpers/stored-documents');
+const { storedContainers, DIALLED_DOCUMENT } = require('../helpers/stored-documents');
+
+// The notification gate's parent-row read finds no notification, so it hides nothing.
+const storedDocuments = (t, documents) => storedContainers(t, { documents, projects: [], notifications: [] });
 
 const STAFF = { realm_access: { roles: ['staff'] } };
 const CHUNK_HIT = { chunkId: 'd1::p1::c0', documentId: 'd1', projectId: 'p1', pageNumber: 1, snippet: '<mark>water</mark>' };
