@@ -257,10 +257,13 @@ param deployDocumentIntake bool = false
 @minValue(1)
 param intakeCapGBPerMonth int = 5
 
-// Its own param because five other modules put their endpoints on privateEndpointSubnetId, and
-// changing that would move them all.
+// Intake and documents have their own params because four other modules put their endpoints on
+// privateEndpointSubnetId, and changing that would move them all.
 @description('Subnet for the intake account private endpoint. Empty uses privateEndpointSubnetId.')
 param intakePrivateEndpointSubnetId string = ''
+
+@description('Subnet for the documents account private endpoint. Empty uses privateEndpointSubnetId.')
+param documentPrivateEndpointSubnetId string = ''
 
 @description('Hostnames (no scheme), besides frontendHostNames, whose browsers PUT uploads straight to the intake account, e.g. the eagle-admin host.')
 param intakeUploadOrigins array = []
@@ -779,7 +782,7 @@ module documentStorage './modules/document-storage.bicep' = if (deployFoundation
     location: location
     environmentName: environmentName
     tags: defaultTags
-    peSubnetId: privateEndpointSubnetId
+    peSubnetId: empty(documentPrivateEndpointSubnetId) ? privateEndpointSubnetId : documentPrivateEndpointSubnetId
     apiPrincipalId: identityPrincipalId
     readerPrincipalId: readerPrincipalId
     capGBPerMonth: documentCapGBPerMonth
