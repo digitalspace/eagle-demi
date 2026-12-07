@@ -11,6 +11,7 @@ const kcManage = require('../centre/keycloak-manage');
 const { APPS } = require('../centre/catalog');
 const { appLevels, canAdminApp, isDstAdmin, grantableLevels } = require('../centre/access-model');
 const { logRefusal } = require('../middleware/centre-auth');
+const { keycloakFailed } = require('./centre');
 const { auditEvent } = require('../utils/audit');
 const { logger } = require('../utils/logger');
 
@@ -91,13 +92,6 @@ async function memberGroups(apps) {
   return byUser;
 }
 
-function failed(res, err, context) {
-  // keycloak-admin sets status on its own failures and has logged the line for them already.
-  if (err && err.status !== undefined) return res.status(502).json({ error: 'The user directory did not answer.' });
-  logger.error(context, { error: err && err.message, stack: err && err.stack });
-  return res.status(500).json({ error: 'Internal server error.' });
-}
-
 /**
  * Per-`sub` fixed window over the list, which fans out to Keycloak once per subgroup.
  * The window is per Function instance, so each added instance raises the real limit.
@@ -138,7 +132,7 @@ exports.listUsers = async (req, res) => {
     const [users, byUser] = await Promise.all([kc.searchUsers(search.trim()), memberGroups(apps)]);
     return res.json(users.filter(isIdirName).map(user => userRow(user, accessIn(apps, byUser.get(user.id) || []))));
   } catch (err) {
-    return failed(res, err, '[demi-api] centre users list failed');
+    return keycloakFailed(res, err, '[demi-api] centre users list failed');
   }
 };
 
@@ -155,7 +149,7 @@ exports.getUser = async (req, res) => {
     if (!user || (!self && !isCentreUser(user))) return userNotFound(res);
     return res.json(userRow(user, accessIn(apps, await kc.userGroups(userId))));
   } catch (err) {
-    return failed(res, err, '[demi-api] centre user read failed');
+    return keycloakFailed(res, err, '[demi-api] centre user read failed');
   }
 };
 
@@ -195,7 +189,7 @@ exports.setUserEnabled = async (req, res) => {
     auditEvent(req, event);
     return res.status(204).send('');
   } catch (err) {
-    return failed(res, err, '[demi-api] centre user enable failed');
+    return keycloakFailed(res, err, '[demi-api] centre user enable failed');
   }
 };
 
@@ -210,6 +204,6 @@ exports.accessLevels = async (req, res) => {
     if (!group) return res.status(404).json({ error: 'Application not found.' });
     return res.json(grantableLevels(group).map(({ groupName, name, level }) => ({ groupName, displayName: name, level })));
   } catch (err) {
-    return failed(res, err, '[demi-api] centre access levels failed');
+    return keycloakFailed(res, err, '[demi-api] centre access levels failed');
   }
 };
