@@ -16,9 +16,24 @@ const { serverError } = require('../helpers/response');
 
 // keycloak-admin logs its own failures and gives each a numeric status; anything else is a fault here.
 const keycloakFailed = (res, err, context) => (typeof err.status === 'number'
-  ? res.status(502).json({ error: 'Access levels could not be read from Keycloak.' })
+  ? res.status(502).json({ error: 'Keycloak could not complete the request.' })
   : serverError(res, err, context));
 exports.keycloakFailed = keycloakFailed;
+
+/** Keycloak mints lower-case ids; folding case keeps two spellings of one id from acting as two users. */
+exports.userIdOf = value => (typeof value === 'string' && kc.KEYCLOAK_ID.test(value) ? value.toLowerCase() : null);
+
+const isIdirName = user => String(user.username || '').toLowerCase().endsWith('@idir');
+exports.isIdirName = isIdirName;
+
+/** A Keycloak user centreSession admits: an IDIR name, or a DEMI_CENTRE_LOCAL_USERS id, which has none. */
+exports.isCentreUser = user => isIdirName(user) || config.centreLocalUsers.includes(String(user.id).toLowerCase());
+
+/** The app group with its subgroups, or null when the realm has no such group. */
+exports.appGroupOrNull = app => kc.appGroup(app.group).catch((err) => {
+  if (err.status === 404) return null;
+  throw err;
+});
 
 /** Every active app when the read client is off (phase 2's list), else the user's tiles (C2). */
 async function tiles(sub) {

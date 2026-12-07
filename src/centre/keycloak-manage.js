@@ -4,13 +4,7 @@
 
 const keycloakAdmin = require('./keycloak-admin');
 
-// Keycloak mints user and group ids as UUIDs; checking the shape keeps caller text out of the URL path.
-const KEYCLOAK_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-function keycloakId(name, value) {
-  if (typeof value !== 'string' || !KEYCLOAK_ID.test(value)) throw new Error(`centre Keycloak ${name} is not a Keycloak id`);
-  return value;
-}
+const { keycloakId } = keycloakAdmin;
 
 /** One instance per process; tests pass an admin built with a fake `fetch`. */
 function createKeycloakManage({ admin = keycloakAdmin } = {}) {

@@ -17,10 +17,23 @@ const TIMEOUT_MS = 10000;
 const USER_SEARCH_MAX = 2000;
 // group children come back one page at a time, 10 by default.
 const CHILDREN_MAX = 100;
+// Short, so a membership change made outside DEMI shows within a minute.
+const MEMBERS_CACHE_MS = 60 * 1000;
+
+// Keycloak mints user and group ids as UUIDs. encodeURIComponent leaves '.' and '..' alone, so the
+// shape check is what keeps caller text from moving a path.
+const KEYCLOAK_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const isKeycloakId = value => typeof value === 'string' && KEYCLOAK_ID.test(value);
+
+function keycloakId(name, value) {
+  if (!isKeycloakId(value)) throw new Error(`centre Keycloak ${name} is not a Keycloak id`);
+  return value;
+}
 
 const CLIENTS = {
   read: () => ({ clientId: centre.kcReadClientId, clientSecret: centre.kcReadClientSecret }),
-  manage: () => ({ clientId: centre.kcManageClientId, clientSecret: centre.kcManageClientSecret })
+  manage: () => ({ clientId: centre.kcManageClientId, clientSecret: centre.kcManageClientSecret }),
+  submit: () => ({ clientId: centre.kcSubmitClientId, clientSecret: centre.kcSubmitClientSecret })
 };
 
 function credentials(kind) {
@@ -46,7 +59,7 @@ function createKeycloakAdmin({ fetch = (...args) => globalThis.fetch(...args), n
     return err;
   }
 
-  /** Client-credentials token for 'read' or 'manage', cached until 30 s before it expires. */
+  /** Client-credentials token for 'read', 'manage' or 'submit', cached until 30 s before it expires. */
   async function clientToken(kind, { fresh = false } = {}) {
     const held = tokens.get(kind);
     if (!fresh && held && held.expiresAt > now()) return held.token;
@@ -70,6 +83,8 @@ function createKeycloakAdmin({ fetch = (...args) => globalThis.fetch(...args), n
 
   /** An Admin API call under `/admin/realms/<realm>`; `allow404` returns null for a missing object. */
   async function adminCall(kind, op, path, { method = 'GET', body, allow404 = false } = {}) {
+    // The submit token is for EPIC.submit alone; it never goes to the Admin API.
+    if (kind === 'submit') throw new Error('centre Keycloak submit client is not for the Admin API');
     if (!isConfigured(kind)) throw new Error(`centre Keycloak ${kind} client is not configured`);
     const url = `${config.keycloakUrl.replace(/\/+$/, '')}/admin/realms/${config.keycloakRealm}${path}`;
     const send = async (fresh) => {
@@ -79,6 +94,9 @@ function createKeycloakAdmin({ fetch = (...args) => globalThis.fetch(...args), n
           method,
           headers: { Authorization: `Bearer ${token}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
           body: body ? JSON.stringify(body) : undefined,
+          // A redirect means a wrong URL: fail. fetch keeps the bearer token on a same-origin hop and
+          // drops it on a cross-origin one, so following would only hide the fault.
+          redirect: 'error',
           signal: AbortSignal.timeout(TIMEOUT_MS)
         });
       } catch (err) {
@@ -93,37 +111,51 @@ function createKeycloakAdmin({ fetch = (...args) => globalThis.fetch(...args), n
     return res.status === 204 ? null : res.json();
   }
 
-  async function cached(key, load) {
+  async function cached(key, load, ms = CACHE_MS) {
     const hit = cache.get(key);
     if (hit && hit.expiresAt > now()) return hit.value;
     const value = await load();
-    if (value !== null) cache.set(key, { value, expiresAt: now() + CACHE_MS });
+    if (value !== null) cache.set(key, { value, expiresAt: now() + ms });
     return value;
+  }
+
+  /** Pages stop at `max` rows, so a full page may mean rows were left out. */
+  function warnIfFull(op, rows, max) {
+    if (rows.length === max) logger.warn(`[demi-api] centre keycloak ${op} returned ${max} rows, the most asked for; any more are missing`);
+    return rows;
   }
 
   const read = (op, path, options) => adminCall('read', op, path, options);
 
   /** The groups the user is a direct member of, with attributes (level, display_name, hide_in_centre). */
-  const userGroups = sub => read('user-groups', `/users/${enc(sub)}/groups?briefRepresentation=false`);
+  const userGroups = async sub => read('user-groups', `/users/${keycloakId('user id', sub)}/groups?briefRepresentation=false`);
 
-  /** A top-level app group with `subGroups` holding its children with attributes; cached 300 s. */
+  /** A top-level app group with `subGroups` holding its children with attributes; cached 300 s. A missing group rejects with status 404. */
   const appGroup = name => cached(`group:${name}`, async () => {
-    const group = await read('group', `/group-by-path/${enc(name)}`);
+    const group = await read('group', `/group-by-path/${enc(name)}`, { allow404: true });
+    // A realm may lack a catalog group, so the miss is the caller's call, not an error line.
+    if (!group) throw Object.assign(new Error(`centre keycloak group ${name} not found`), { status: 404 });
     const subGroups = await read('group-children',
-      `/groups/${enc(group.id)}/children?briefRepresentation=false&max=${CHILDREN_MAX}`);
-    return { ...group, subGroups };
+      `/groups/${keycloakId('group id', group.id)}/children?briefRepresentation=false&max=${CHILDREN_MAX}`);
+    return { ...group, subGroups: warnIfFull('group-children', subGroups, CHILDREN_MAX) };
   });
 
   /** Users matching `search` on username, name or email; every user when it is empty. */
-  const searchUsers = search => read('users',
-    `/users?max=${USER_SEARCH_MAX}${search ? `&search=${enc(search)}` : ''}`);
+  const searchUsers = async search => warnIfFull('users', await read('users',
+    `/users?max=${USER_SEARCH_MAX}${search ? `&search=${enc(search)}` : ''}`), USER_SEARCH_MAX);
 
-  /** One user by Keycloak id (the same value as their token `sub`), or null. */
-  const getUser = id => read('user', `/users/${enc(id)}`, { allow404: true });
+  /** One user by Keycloak id (the same value as their token `sub`), or null; a malformed id is a missing user. */
+  const getUser = async id => (isKeycloakId(id) ? read('user', `/users/${id}`, { allow404: true }) : null);
 
-  const groupMembers = groupId => read('group-members', `/groups/${enc(groupId)}/members`);
+  /** The group's members, cached 60 s. Keycloak pages them 100 at a time unless asked for more. */
+  const groupMembers = async groupId => cached(`members:${keycloakId('group id', groupId)}`, async () =>
+    warnIfFull('group-members', await read('group-members', `/groups/${groupId}/members?max=${USER_SEARCH_MAX}`), USER_SEARCH_MAX),
+  MEMBERS_CACHE_MS);
 
-  return { clientToken, adminCall, userGroups, appGroup, searchUsers, getUser, groupMembers };
+  /** Drops the cached members of a group; call it after adding or removing a member. */
+  const forgetGroupMembers = groupId => { cache.delete(`members:${groupId}`); };
+
+  return { clientToken, adminCall, userGroups, appGroup, searchUsers, getUser, groupMembers, forgetGroupMembers };
 }
 
-module.exports = { isConfigured, createKeycloakAdmin, ...createKeycloakAdmin() };
+module.exports = { KEYCLOAK_ID, keycloakId, isConfigured, createKeycloakAdmin, ...createKeycloakAdmin() };

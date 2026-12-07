@@ -173,17 +173,25 @@ test('audit writer', async (t) => {
     // A Keycloak service account carries a `sub` too, so checking `sub` first would record a
     // shared client secret as a person. Track and ENGAGE-style callers use this path.
     sent = [];
-    audit.auditEvent({ headers: {}, socket: {}, user: { sub: 'kc-sa-9', preferred_username: 'service-account-track-sync', realm_access: { roles: ['staff'] } } },
+    audit.auditEvent({ headers: {}, socket: {}, user: { sub: 'kc-sa-9', preferred_username: 'service-account-track-sync', azp: 'track-sync', client_id: 'track-sync', realm_access: { roles: ['staff'] } } },
       { action: 'project.update', targetId: 'p3' });
     await audit.flush();
     assert.strictEqual(sent[0].rows[0].ActorType, 'service', 'a service account is not a person');
 
-    // ...and the same via the clientId claim, for tokens without the username mapper.
+    // ...and the same via the older clientId claim, for tokens without the username mapper.
     sent = [];
     audit.auditEvent({ headers: {}, socket: {}, user: { sub: 'kc-sa-10', clientId: 'engage-api', realm_access: { roles: ['staff'] } } },
       { action: 'project.update', targetId: 'p4' });
     await audit.flush();
     assert.strictEqual(sent[0].rows[0].ActorType, 'service');
+
+    // A person can pick their own username; one shaped like a service account is still a person.
+    sent = [];
+    audit.auditEvent({ headers: {}, socket: {}, user: { sub: 'kc-human-2', preferred_username: 'service-account-track-sync', azp: 'eagle-admin-console', realm_access: { roles: ['staff'] } } },
+      { action: 'project.update', targetId: 'p6' });
+    await audit.flush();
+    assert.strictEqual(sent[0].rows[0].ActorType, 'user');
+    assert.strictEqual(sent[0].rows[0].ActorId, 'kc-human-2');
 
     // A real person named 'internal-service' keeps their identity rather than being laundered
     // into the shared-credential bucket.
