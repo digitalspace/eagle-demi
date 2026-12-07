@@ -1,9 +1,10 @@
-// Root template for one DEMI environment. Never deployed by CI. The VNet belongs to the landing
-// zone in another resource group, so no VNet is declared here and subnet ids are parameters.
+// Root template for one DEMI environment, deployed by .github/workflows/infra.yaml. The VNet
+// belongs to the landing zone in another resource group, so subnet ids are parameters.
 
 targetScope = 'resourceGroup'
 
 import { intakeContainers } from './modules/document-intake.bicep'
+import { documentStorageNames } from './modules/document-storage.bicep'
 
 @description('Target Azure region')
 param location string = 'canadacentral'
@@ -235,17 +236,34 @@ param apiFlexSubnetId string = ''
 @description('Deploy the Phase 3b document storage account. Off: dev still reads MinIO.')
 param deployDocumentStorage bool = false
 
-@description('Deploy the document intake staging account, the only account Defender for Storage scans.')
+@description('Defender malware scanning cap on the documents account, GB per month')
+@minValue(1)
+param documentCapGBPerMonth int = 10000
+
+@description('Object storage the API reads documents from: minio is the NRS object store, azure the documents account.')
+@allowed([ 'minio', 'azure' ])
+param storageBackend string = 'minio'
+
+@description('NCRONTAB schedule of the store sync between NRS and the documents account, e.g. `0 */5 * * * *`. Empty runs it never. Read only when deployDocumentStorage is true.')
+param storeSyncSchedule string = ''
+
+@description('NCRONTAB schedule of the daily full store sync, e.g. `0 30 2 * * *`. Empty runs it never. Read only when storeSyncSchedule is set.')
+param storeSyncFullSchedule string = ''
+
+@description('Deploy the document intake staging account, where uploads wait for a Defender for Storage scan.')
 param deployDocumentIntake bool = false
 
 @description('Defender malware scanning cap on the intake account, GB per month')
 @minValue(1)
 param intakeCapGBPerMonth int = 5
 
-// Its own param because five other modules put their endpoints on privateEndpointSubnetId, and
-// changing that would move them all.
+// Intake and documents have their own params because four other modules put their endpoints on
+// privateEndpointSubnetId, and changing that would move them all.
 @description('Subnet for the intake account private endpoint. Empty uses privateEndpointSubnetId.')
 param intakePrivateEndpointSubnetId string = ''
+
+@description('Subnet for the documents account private endpoint. Empty uses privateEndpointSubnetId.')
+param documentPrivateEndpointSubnetId string = ''
 
 @description('Hostnames (no scheme), besides frontendHostNames, whose browsers PUT uploads straight to the intake account, e.g. the eagle-admin host.')
 param intakeUploadOrigins array = []
@@ -434,6 +452,9 @@ param trackPrincipals string = 'apim:track'
 
 @description('Deploy the log alert that fires when the nightly Track teams sync still finds project drift. Off until Track pushes its writes, because until then the nightly is the only writer and fires every night.')
 param deployTrackDriftAlert bool = false
+
+@description('Deploy the store sync alert. Turn it on in an environment only after that environment has logged its first `[store-sync] pass=full` summary line, because the absence half fires whenever none was logged in its window.')
+param deployStoreSyncAlert bool = false
 
 @description('Deploy the log alert that fires when a bulk job fails.')
 param deployBulkDownloadPoisonAlert bool = false
@@ -674,6 +695,9 @@ var intakeIdentityId = !deployDocumentIntake ? '' : (deployFoundation ? document
 var intakeIdentityClientId = !deployDocumentIntake ? '' : (deployFoundation ? documentIntake!.outputs.intakeIdentityClientId : intakeIdentityExisting!.properties.clientId)
 var backupSweepIdentityId = empty(backupSweepSchedule) ? '' : backupSweepIdentityExisting!.id
 var backupSweepIdentityClientId = empty(backupSweepSchedule) ? '' : backupSweepIdentityExisting!.properties.clientId
+var documentNames = documentStorageNames(environmentName, resourceGroup().id)
+// The sync needs the documents account, so a schedule without it runs nothing.
+var effectiveStoreSyncSchedule = deployDocumentStorage ? storeSyncSchedule : ''
 
 // 1. User-assigned identity, the principal for every data plane. It outlives the app, so a redeploy
 // keeps its role assignments, and the app names it with AZURE_CLIENT_ID.
@@ -758,9 +782,10 @@ module documentStorage './modules/document-storage.bicep' = if (deployFoundation
     location: location
     environmentName: environmentName
     tags: defaultTags
-    peSubnetId: privateEndpointSubnetId
+    peSubnetId: empty(documentPrivateEndpointSubnetId) ? privateEndpointSubnetId : documentPrivateEndpointSubnetId
     apiPrincipalId: identityPrincipalId
     readerPrincipalId: readerPrincipalId
+    capGBPerMonth: documentCapGBPerMonth
   }
 }
 
@@ -802,6 +827,8 @@ module observability './modules/observability.bicep' = if (deployFoundation) {
     syncProjectsSchedule: syncProjectsSchedule
     syncTeamsSchedule: syncTeamsSchedule
     backupSweepSchedule: backupSweepSchedule
+    storeSyncSchedule: effectiveStoreSyncSchedule
+    deployStoreSyncAlert: deployStoreSyncAlert
   }
 }
 
@@ -946,6 +973,12 @@ module apiFunctionFlex './modules/api-function-flex.bicep' = if (!empty(apiFlexS
     backupSweepIdentityClientId: backupSweepIdentityClientId
     backupSweepSchedule: backupSweepSchedule
     backupSweepFullSchedule: empty(backupSweepSchedule) ? '' : backupSweepFullSchedule
+    storageBackend: storageBackend
+    documentStorageAccount: deployDocumentStorage ? documentNames.account : ''
+    documentStorageContainer: deployDocumentStorage ? documentNames.documents : ''
+    storeSyncStateContainer: deployDocumentStorage ? documentNames.syncState : ''
+    storeSyncSchedule: effectiveStoreSyncSchedule
+    storeSyncFullSchedule: empty(effectiveStoreSyncSchedule) ? '' : storeSyncFullSchedule
     ssoAudience: ssoAudience
     trustedProxyIps: trustedProxyIps
     edgeSecretUri: edgeSecretUri

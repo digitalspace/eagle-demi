@@ -1,4 +1,4 @@
-// Intake staging account, the only DEMI account with Defender on. No Event Grid topic: policy refuses a
+// Intake staging account, scanned by Defender on upload. No Event Grid topic: policy refuses a
 // public one and Defender cannot deliver to a private one, so intakeScanSweep polls the result tag.
 
 @description('Location for the intake resources')

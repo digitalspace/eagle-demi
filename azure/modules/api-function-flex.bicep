@@ -74,7 +74,7 @@ param cosmosEndpoint string = ''
 @description('Cosmos database holding the DEMI containers')
 param cosmosDatabase string = 'demi'
 
-@description('Object storage the API reads documents from. minio in dev; azure once Phase 3b lands.')
+@description('Object storage the API reads documents from: minio is the NRS object store, azure the documents account.')
 @allowed([ 'minio', 'azure' ])
 param storageBackend string = 'minio'
 
@@ -178,6 +178,21 @@ param backupSweepSchedule string = ''
 
 @description('NCRONTAB schedule of the daily full backup sweep. Empty runs it never.')
 param backupSweepFullSchedule string = ''
+
+@description('Documents storage account the azure backend and the store sync use. Empty when it is not deployed.')
+param documentStorageAccount string = ''
+
+@description('Documents container in documentStorageAccount.')
+param documentStorageContainer string = ''
+
+@description('Container in documentStorageAccount holding the store sync records.')
+param storeSyncStateContainer string = ''
+
+@description('NCRONTAB schedule of the store sync timer. Empty runs it never.')
+param storeSyncSchedule string = ''
+
+@description('NCRONTAB schedule of the daily full store sync. Empty runs it never.')
+param storeSyncFullSchedule string = ''
 
 @description('Expected JWT aud claim. Empty disables audience verification.')
 param ssoAudience string = ''
@@ -1292,6 +1307,26 @@ resource apiFunctionApp 'Microsoft.Web/sites@2023-12-01' = {
         {
           name: 'BACKUP_SWEEP_FULL_SCHEDULE'
           value: backupSweepFullSchedule
+        }
+        {
+          name: 'AZURE_STORAGE_ACCOUNT'
+          value: documentStorageAccount
+        }
+        {
+          name: 'AZURE_STORAGE_CONTAINER'
+          value: documentStorageContainer
+        }
+        {
+          name: 'STORE_SYNC_STATE_CONTAINER'
+          value: storeSyncStateContainer
+        }
+        {
+          name: 'STORE_SYNC_SCHEDULE'
+          value: storeSyncSchedule
+        }
+        {
+          name: 'STORE_SYNC_FULL_SCHEDULE'
+          value: storeSyncFullSchedule
         }
         {
           name: 'INTAKE_STORAGE_ACCOUNT'

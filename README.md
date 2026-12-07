@@ -1717,12 +1717,17 @@ Two API timers copy missing originals into that container:
 Two more API timers keep the NRS bucket and the Azure documents container in step, copying in both
 directions:
 
-| Timer | Setting | Reads |
-|---|---|---|
-| `storeSync` | `STORE_SYNC_SCHEDULE` | keys of rows changed in the last 2 hours |
-| `storeSyncFull` | `STORE_SYNC_FULL_SCHEDULE` | every key in either store or in the sync-state container |
+| Timer | Setting | Test and prod | Reads |
+|---|---|---|---|
+| `storeSync` | `STORE_SYNC_SCHEDULE` | `0 */5 * * * *` | keys of rows changed in the last 2 hours |
+| `storeSyncFull` | `STORE_SYNC_FULL_SCHEDULE` | `0 30 2 * * *` | every key in either store or in the sync-state container |
 
-- A timer is registered only when its setting is non-empty. The bicep files set neither.
+- A timer is registered only when its setting is non-empty. Schedules run in UTC.
+- The bicep parameters are `storeSyncSchedule` and `storeSyncFullSchedule`. Both are set only where
+  `deployDocumentStorage` is true. An empty `storeSyncSchedule` turns both timers off.
+- Alert `demi-store-sync-<env>` fires when a summary line has `failed` or `conflict` above 0, or
+  when no `pass=full` summary line arrives for 26 hours. It is off until `deployStoreSyncAlert` is
+  true. Set it in an environment only after that environment logs its first full pass.
 - The job needs `AZURE_STORAGE_ACCOUNT`, `AZURE_STORAGE_CONTAINER`, `STORE_SYNC_STATE_CONTAINER` and
   an empty `MINIO_KEY_PREFIX`, plus the `MINIO_*` settings for the NRS bucket. Without them each
   run logs an error and does nothing.
