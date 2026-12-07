@@ -17,8 +17,8 @@ const PROD_PARAMS = read('main.prod.bicepparam');
 
 const CENTRE_BOOLS = ['deployCentreData', 'centreEnabled', 'centreMail'];
 const CENTRE_STRINGS = [
-  'centreClients', 'centreAudiences', 'centreLocalUsers', 'centreKcReadClientId', 'centreKcManageClientId',
-  'centreDstEmail', 'centreWebUrl', 'centreSubmitApiUrl', 'centreSslCheckSchedule', 'centreSslRecipients',
+  'centreClients', 'centreAudiences', 'centreLocalUsers', 'centreKcReadClientId', 'centreKcClientUuid',
+  'centreKcManageClientId', 'centreDstEmail', 'centreWebUrl', 'centreSubmitApiUrl', 'centreSslCheckSchedule', 'centreSslRecipients',
 ];
 
 // An unwired param only warns `no-unused-params`, and the module default is off.
@@ -46,6 +46,7 @@ for (const [settingName, value] of [
   ['DEMI_CENTRE_AUDIENCES', 'centreAudiences'],
   ['DEMI_CENTRE_LOCAL_USERS', 'centreLocalUsers'],
   ['DEMI_CENTRE_KC_READ_CLIENT_ID', 'centreKcReadClientId'],
+  ['DEMI_CENTRE_KC_CLIENT_UUID', 'centreKcClientUuid'],
   ['DEMI_CENTRE_KC_MANAGE_CLIENT_ID', 'centreKcManageClientId'],
   ['DEMI_CENTRE_MAIL', "centreMail ? 'true' : ''"],
   ['DEMI_CENTRE_DST_EMAIL', 'centreDstEmail'],

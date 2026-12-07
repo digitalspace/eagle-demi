@@ -134,6 +134,9 @@ param centreLocalUsers string = ''
 @description('Keycloak client id the centre reads groups and users with; sets DEMI_CENTRE_KC_READ_CLIENT_ID. Empty is off.')
 param centreKcReadClientId string = ''
 
+@description('Keycloak internal id (uuid) of the epic-centre client; sets DEMI_CENTRE_KC_CLIENT_UUID. Empty reads no epic-centre client roles.')
+param centreKcClientUuid string = ''
+
 @description('Key Vault URI of that client secret. Empty leaves DEMI_CENTRE_KC_READ_CLIENT_SECRET blank.')
 param centreKcReadSecretUri string = ''
 
@@ -1250,6 +1253,10 @@ resource apiFunctionApp 'Microsoft.Web/sites@2023-12-01' = {
         {
           name: 'DEMI_CENTRE_KC_READ_CLIENT_ID'
           value: centreKcReadClientId
+        }
+        {
+          name: 'DEMI_CENTRE_KC_CLIENT_UUID'
+          value: centreKcClientUuid
         }
         {
           name: 'DEMI_CENTRE_KC_READ_CLIENT_SECRET'

@@ -7,7 +7,6 @@
 
 const config = require('../config');
 const { centre } = require('./settings');
-const { APPS } = require('./catalog');
 const { clientCredentialsToken } = require('../services/keycloak-client-token');
 const { logger } = require('../utils/logger');
 
@@ -18,7 +17,11 @@ const TIMEOUT_MS = 10000;
 const USER_SEARCH_MAX = 2000;
 // group children come back one page at a time, 10 by default.
 const CHILDREN_MAX = 100;
-const CENTRE_CLIENT_ID = APPS.find(app => app.name === 'epic_centre').clientId;
+
+// Keycloak mints user and group ids as UUIDs. encodeURIComponent leaves '.' and '..' alone, so the
+// shape check is what keeps caller text from moving a path.
+const KEYCLOAK_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const isKeycloakId = value => typeof value === 'string' && KEYCLOAK_ID.test(value);
 
 const CLIENTS = {
   read: () => ({ clientId: centre.kcReadClientId, clientSecret: centre.kcReadClientSecret }),
@@ -116,15 +119,22 @@ function createKeycloakAdmin({ fetch = (...args) => globalThis.fetch(...args), n
     return { ...group, subGroups };
   });
 
-  /** The `epic-centre` client's uuid, or null when the realm has none; cached 300 s. */
-  const centreClientUuid = () => cached('client:centre', async () => {
-    const clients = await read('client', `/clients?clientId=${enc(CENTRE_CLIENT_ID)}`);
-    return (clients[0] && clients[0].id) || null;
-  });
+  let uuidWarned = false;
+
+  /** The `epic-centre` client's uuid from settings, or null (one warning) when it is unset or malformed. */
+  function centreClientUuid() {
+    const uuid = centre.kcCentreClientUuid;
+    if (isKeycloakId(uuid)) return uuid;
+    if (!uuidWarned) {
+      uuidWarned = true;
+      logger.warn('[demi-api] centre keycloak DEMI_CENTRE_KC_CLIENT_UUID is unset or not a uuid; epic-centre client roles read as none');
+    }
+    return null;
+  }
 
   /** Names of the user's effective `epic-centre` client roles, composites included. */
   async function userClientRoles(sub) {
-    const uuid = await centreClientUuid();
+    const uuid = centreClientUuid();
     if (!uuid) return [];
     const roles = await read('client-roles', `/users/${enc(sub)}/role-mappings/clients/${enc(uuid)}/composite`);
     return roles.map(role => role.name);
