@@ -40,6 +40,7 @@ param documentCapGBPerMonth = 10000
 param storageBackend = 'minio'
 param storeSyncSchedule = '0 */5 * * * *'
 param storeSyncFullSchedule = '0 30 2 * * *'
+param deployStoreSyncAlert = true
 
 // ── Extraction job ────────────────────────────────────────────────────────────────────────────
 // snet-demi-extract-test (10.46.52.192/27) needs an NSG, delegation to Microsoft.App/environments
