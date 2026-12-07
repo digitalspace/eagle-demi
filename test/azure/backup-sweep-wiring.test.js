@@ -139,7 +139,8 @@ test('the store sync alert deploys where the sync runs and fires on failed, conf
   assert.match(STORE_SYNC_QUERY, /^union absent, failing$/m);
 });
 
-test('prod leaves the store sync alert off', () => {
+test('the store sync alert is on in test and off in prod', () => {
+  assert.strictEqual(boolParam(TEST_PARAMS, 'deployStoreSyncAlert', false), true);
   assert.match(MAIN, /^param deployStoreSyncAlert bool = false$/m);
   assert.strictEqual(boolParam(PROD_PARAMS, 'deployStoreSyncAlert', false), false,
     'the absence half fires until prod has logged its first full pass');
