@@ -18,8 +18,8 @@ const USER_SEARCH_MAX = 2000;
 // group children come back one page at a time, 10 by default.
 const CHILDREN_MAX = 100;
 
-// The client uuid setting goes into a request path, and encodeURIComponent leaves '.' and '..'
-// alone, so the setting must be a uuid first.
+// Keycloak mints user and group ids as UUIDs. encodeURIComponent leaves '.' and '..' alone, so the
+// shape check is what keeps caller text from moving a path.
 const KEYCLOAK_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const isKeycloakId = value => typeof value === 'string' && KEYCLOAK_ID.test(value);
 
