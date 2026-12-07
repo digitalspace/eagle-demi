@@ -43,12 +43,13 @@ async function notify(recipient, due, urls, send, at) {
   const result = await send(TEMPLATE_ID, recipient, digest(pending, urls, at));
   if (result !== OUTCOME.SENT) return result;
   const hash = recipientHash(recipient);
-  try {
-    for (const { id, certificate, notice, occurrence } of pending) {
+  for (const { id, certificate, notice, occurrence } of pending) {
+    try {
       await inventory.recordNotice({ id, certificateId: certificate.id, notice, occurrence, recipientHash: hash, messageId: null, sentAt: at.toISOString() });
+    } catch (err) {
+      logger.error(`[demi-api] centre ssl notice not logged, resent next run recipient=${hash} cert=${certificate.id} notice=${notice}`,
+        { error: err.message, stack: err.stack });
     }
-  } catch (err) {
-    logger.error(`[demi-api] centre ssl notice not logged, resent next run recipient=${hash}`, { error: err.message, stack: err.stack });
   }
   return result;
 }
@@ -96,7 +97,8 @@ async function run(opts = {}, deps = {}) {
     await checkAndNotify(ctx, summary);
   } finally {
     logger.info(line());
-    await inventory.releaseLease(holder);
+    await inventory.releaseLease(holder).catch(err =>
+      logger.warn(`[demi-api] centre ssl lease release failed holder=${holder}`, { error: err.message, stack: err.stack }));
   }
   return summary;
 }

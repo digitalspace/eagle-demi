@@ -9,7 +9,6 @@
 const crypto = require('node:crypto');
 const cosmos = require('../db/cosmos-nosql');
 const { recordCheck } = require('../centre/cert-status');
-const { readCertificate } = require('../centre/tls-check');
 const { writeGuarded, raced } = require('../helpers/etag-write');
 const { logger } = require('../utils/logger');
 
@@ -228,7 +227,7 @@ async function recordCertificateCheck(cert, reading, now = new Date()) {
 }
 
 /** Handshake with the certificate's origin and store what it read. */
-async function checkCertificate(cert, readCert = readCertificate, now = new Date()) {
+async function checkCertificate(cert, readCert, now = new Date()) {
   return recordCertificateCheck(cert, await readCert(cert.host, cert.port), now);
 }
 

@@ -19,7 +19,7 @@ async function setup(t, urls = ['https://track.example.ca/']) {
   t.mock.method(logger, 'info', line => lines.push(line));
   t.mock.method(logger, 'warn', () => {});
   t.mock.method(logger, 'error', () => {});
-  const { rows } = fakeStore(t);
+  const { rows, failNextCreate } = fakeStore(t);
   for (const [i, url] of urls.entries()) await inventory.createUrl({ appName: `app${i}`, environment: 'TEST', url });
   const reads = [];
   const mails = [];
@@ -29,7 +29,7 @@ async function setup(t, urls = ['https://track.example.ca/']) {
     send: async (templateId, to, data) => { mails.push({ templateId, to, data }); return outcome; }
   });
   const notices = () => [...rows.values()].filter(row => row.kind === 'notice');
-  return { rows, lines, reads, mails, deps, notices };
+  return { rows, lines, reads, mails, deps, notices, failNextCreate };
 }
 
 test('a run holding no lease checks nothing and logs lease=skipped', async (t) => {
@@ -41,6 +41,16 @@ test('a run holding no lease checks nothing and logs lease=skipped', async (t) =
   assert.deepStrictEqual(reads, []);
   assert.strictEqual(summary.lease, 'skipped');
   assert.deepStrictEqual(lines, ['[demi-api] centre ssl run checked=0 failed=0 due=0 sent=0 mailFailed=0 lease=skipped']);
+});
+
+test('a lease left past its expiry by a crashed run is taken over', async (t) => {
+  const { rows, reads, deps } = await setup(t);
+  rows.set('lease|ssl-run', { id: 'ssl-run', kind: 'lease', holder: 'crashed', expiresAt: '2026-12-07T12:59:59.000Z', _etag: 'x' });
+
+  const summary = await run({}, deps());
+
+  assert.deepStrictEqual(reads, ['track.example.ca']);
+  assert.strictEqual(summary.lease, 'taken');
 });
 
 test('a mail notify did not accept logs no notice, so the next run sends it', async (t) => {
@@ -90,4 +100,23 @@ test('a host whose check throws does not stop the others', async (t) => {
   assert.strictEqual(summary.failed, 2);
   assert.strictEqual(rows.get('cert|cert:track.example.ca:443').lastChecked, NOW.toISOString());
   assert.strictEqual(rows.has('lease|ssl-run'), false);
+});
+
+test('a notice that fails to log is the only one sent again', async (t) => {
+  const { mails, deps, failNextCreate } = await setup(t, ['https://a.example.ca/', 'https://b.example.ca/', 'https://c.example.ca/']);
+  failNextCreate('notice');
+
+  await run({}, deps());
+  await run({}, deps());
+
+  assert.strictEqual(mails.length, 2);
+  assert.strictEqual(mails[1].data.items.length, 1);
+});
+
+test('a failed lease release does not hide the error that ended the run', async (t) => {
+  const { deps } = await setup(t);
+  t.mock.method(inventory, 'listCertificatesInUse', async () => { throw new Error('query failed'); });
+  t.mock.method(inventory, 'releaseLease', async () => { throw new Error('release failed'); });
+
+  await assert.rejects(run({}, deps()), /query failed/);
 });
