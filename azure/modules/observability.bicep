@@ -37,6 +37,12 @@ param syncTeamsSchedule string = ''
 @description('BACKUP_SWEEP_SCHEDULE of the API. Gates the backup sweep alert the same way.')
 param backupSweepSchedule string = ''
 
+@description('STORE_SYNC_SCHEDULE of the API. Gates the store sync alert the same way.')
+param storeSyncSchedule string = ''
+
+@description('Deploy the store sync alert. Turn it on in an environment only after that environment has logged its first `[store-sync] pass=full` summary line, because the absence half fires whenever none was logged in its window.')
+param deployStoreSyncAlert bool = false
+
 @description('Who to tell when ingestion approaches the daily cap. Also reused by audit-logs.bicep, which cannot own the action group itself: main.bicep deploys this module first, so a shared group has to live on this side of the dependency.')
 param contactEmails array = [
   'Daniel.T.Truong@gov.bc.ca'
@@ -524,6 +530,49 @@ let span = 3h;
 let sweep = AppTraces | where TimeGenerated > ago(span) and Message startswith "[backup-sweep]" | extend failures = toint(extract("failed=([0-9]+)", 1, Message)) | where isnotnull(failures);
 let absent = sweep | summarize n = count() | where n == 0 | project problem = "no backup sweep summary line";
 let failing = sweep | where failures > 0 | summarize n = count() | where n > 0 | project problem = strcat(n, " sweep run(s) with failed copies");
+union absent, failing
+'''
+          timeAggregation: 'Count'
+          operator: 'GreaterThan'
+          threshold: 0
+          failingPeriods: {
+            numberOfEvaluationPeriods: 1
+            minFailingPeriodsToAlert: 1
+          }
+        }
+      ]
+    }
+    autoMitigate: true
+    actions: {
+      actionGroups: [ alertGroup.id ]
+    }
+  }
+}
+
+// Absence watches the daily pass=full line, the only pass that compares every key, so its window is
+// 26 hours and a stalled 5-minute pass alone never fires it. Failed or conflict counts: any pass, last 2 hours.
+resource storeSyncAlert 'Microsoft.Insights/scheduledQueryRules@2022-06-15' = if (deployStoreSyncAlert && !empty(storeSyncSchedule)) {
+  name: 'demi-store-sync-${environmentName}'
+  location: location
+  tags: tags
+  kind: 'LogAlert'
+  properties: {
+    displayName: 'DEMI store sync stalled, failing or in conflict'
+    description: 'In the last 26 hours the store sync wrote no `[store-sync] pass=full` summary line, or in the last 2 hours a `[store-sync]` summary line had failed or conflict above 0. A conflict means a key changed on both NRS and the documents account since the last sync and was left alone; it is never resolved automatically. Check the storeSync and storeSyncFull functions on the demi-api function app for the keys and the error.'
+    severity: 2
+    enabled: true
+    scopes: [ workspace.id ]
+    evaluationFrequency: 'PT1H'
+    windowSize: 'P2D'
+    criteria: {
+      allOf: [
+        {
+          query: '''
+let span = 26h;
+let recent = 2h;
+let sync = AppTraces | where TimeGenerated > ago(span) and Message startswith "[store-sync]";
+let absent = sync | where Message contains "pass=full" | summarize n = count() | where n == 0 | project problem = "no full store sync summary line";
+let failing = sync | where TimeGenerated > ago(recent) | extend failures = toint(extract("failed=([0-9]+)", 1, Message)), conflicts = toint(extract("conflict=([0-9]+)", 1, Message)) | where failures > 0 or conflicts > 0 | summarize n = count() | where n > 0 | project problem = strcat(n, " store sync pass(es) with failed or conflicting keys");
 union absent, failing
 '''
           timeAggregation: 'Count'

@@ -142,11 +142,15 @@ function moduleCall(source, symbol) {
 const subnet = (name) => '/subscriptions/7897ceb1-9a86-4639-87d7-7f9ff67142b3/resourceGroups/c4b0a8-test-networking' +
   `/providers/Microsoft.Network/virtualNetworks/c4b0a8-test-vwan-spoke/subnets/${name}`;
 
-// The shared endpoint subnet on test is full; moving the shared param would move five live endpoints.
-test('the intake endpoint has its own subnet and no other endpoint moves', async (t) => {
+// The shared endpoint subnet on test is full; moving the shared param would move four live endpoints.
+test('the intake and documents endpoints have their own subnets and no other endpoint moves', async (t) => {
   await t.test('test puts the intake endpoint on the privateEndpoint subnet', () => {
     assert.ok(TEST_PARAMS.includes(`param intakePrivateEndpointSubnetId = '${subnet('privateEndpoint')}'\n`));
     assert.ok(TEST_PARAMS.includes(`param privateEndpointSubnetId = '${subnet('c4b0a8-test-cond-ext-pe-subnet')}'\n`));
+  });
+
+  await t.test('test puts the documents endpoint on snet-demi-pe-test', () => {
+    assert.ok(TEST_PARAMS.includes(`param documentPrivateEndpointSubnetId = '${subnet('snet-demi-pe-test')}'\n`));
   });
 
   await t.test('an empty intake subnet falls back to the shared one', () => {
@@ -154,11 +158,20 @@ test('the intake endpoint has its own subnet and no other endpoint moves', async
       /^\s+peSubnetId: empty\(intakePrivateEndpointSubnetId\) \? privateEndpointSubnetId : intakePrivateEndpointSubnetId$/m);
   });
 
+  await t.test('an empty documents subnet falls back to the shared one', () => {
+    assert.match(moduleCall(MAIN, 'documentStorage'),
+      /^\s+peSubnetId: empty\(documentPrivateEndpointSubnetId\) \? privateEndpointSubnetId : documentPrivateEndpointSubnetId$/m);
+  });
+
+  await t.test('prod sets no documents subnet', () => {
+    assert.doesNotMatch(PROD_PARAMS, /^param documentPrivateEndpointSubnetId\b/m);
+  });
+
   await t.test('every other endpoint still reads privateEndpointSubnetId', () => {
     const others = [...MAIN.matchAll(/^\s+peSubnetId: (.+)$/gm)].map((m) => m[1])
-      .filter((v) => !v.includes('intakePrivateEndpointSubnetId'));
+      .filter((v) => !/intakePrivateEndpointSubnetId|documentPrivateEndpointSubnetId/.test(v));
     assert.deepStrictEqual(others, [
-      'privateEndpointSubnetId', 'privateEndpointSubnetId', 'privateEndpointSubnetId', 'privateEndpointSubnetId',
+      'privateEndpointSubnetId', 'privateEndpointSubnetId', 'privateEndpointSubnetId',
       "deployFoundryPrivateEndpoint ? privateEndpointSubnetId : ''"
     ]);
   });

@@ -3,7 +3,8 @@
 const assert = require('node:assert');
 
 /** The `module` call in `main` that deploys `modulePath`, up to the next module call. */
-const moduleBlock = (main, modulePath) => main.split(/^module /m).find(b => b.includes(`'${modulePath}'`));
+// slice(1) skips the text before the first call, where an `import` can name the same path.
+const moduleBlock = (main, modulePath) => main.split(/^module /m).slice(1).find(b => b.includes(`'${modulePath}'`));
 
 /** The value an app setting is given, skipping comment lines between name and value. */
 const settingValue = (src, name) =>

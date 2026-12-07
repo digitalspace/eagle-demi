@@ -6,7 +6,7 @@ const fs = require('fs');
 const path = require('path');
 
 const { withoutLineComments } = require('../helpers/bicep-resource');
-const { moduleBlock, settingValue, stringParam } = require('../helpers/bicep-module');
+const { moduleBlock, settingValue, stringParam, boolParam } = require('../helpers/bicep-module');
 const { summaryLine } = require('../../src/jobs/backup-sweep');
 
 const ROOT = path.join(__dirname, '..', '..');
@@ -82,4 +82,59 @@ test('the backup sweep alert fires on failed copies and on 3 hours with no summa
   assert.match(BACKUP_SWEEP_QUERY, /^let absent = sweep \| summarize n = count\(\) \| where n == 0 /m);
   assert.match(BACKUP_SWEEP_QUERY, /^union absent, failing$/m,
     'drop absent and silence never alerts, drop failing and failures never do');
+});
+
+// The store sync and the azure backend read these; a setting missing from the template is wiped by
+// the next infra deploy, because appSettings is a whole-collection PUT.
+test('the API gets the documents account, the sync-state container and both sync schedules', () => {
+  const wiring = {
+    AZURE_STORAGE_ACCOUNT: ['documentStorageAccount', "deployDocumentStorage ? documentNames.account : ''"],
+    AZURE_STORAGE_CONTAINER: ['documentStorageContainer', "deployDocumentStorage ? documentNames.documents : ''"],
+    STORE_SYNC_STATE_CONTAINER: ['storeSyncStateContainer', "deployDocumentStorage ? documentNames.syncState : ''"],
+    STORE_SYNC_SCHEDULE: ['storeSyncSchedule', 'effectiveStoreSyncSchedule'],
+    STORE_SYNC_FULL_SCHEDULE: ['storeSyncFullSchedule', "empty(effectiveStoreSyncSchedule) ? '' : storeSyncFullSchedule"],
+    STORAGE_BACKEND: ['storageBackend', 'storageBackend']
+  };
+  for (const [setting, [param, passed]] of Object.entries(wiring)) {
+    assert.strictEqual(settingValue(API_MODULE, setting), param, `${setting} is not set from ${param}`);
+    const call = new RegExp(`^\\s+${param}: (.+)$`, 'm').exec(API_CALL)?.[1];
+    assert.strictEqual(call, passed, `main.bicep passes ${param} wrong`);
+  }
+  assert.match(MAIN, /^var effectiveStoreSyncSchedule = deployDocumentStorage \? storeSyncSchedule : ''$/m,
+    'a sync with no documents account to write to must not run');
+});
+
+for (const [envName, params] of [['test', TEST_PARAMS], ['prod', PROD_PARAMS]]) {
+  test(`${envName} deploys the documents account, syncs it with NRS and still reads documents from NRS`, () => {
+    assert.strictEqual(boolParam(params, 'deployDocumentStorage', false), true);
+    assert.strictEqual(stringParam(params, 'storageBackend', 'minio'), 'minio',
+      'the flip to azure is its own approved change');
+    assert.strictEqual(stringParam(params, 'storeSyncSchedule'), '0 */5 * * * *');
+    assert.strictEqual(stringParam(params, 'storeSyncFullSchedule'), '0 30 2 * * *',
+      'with no full pass, a key changed in a store with no row change is never synced');
+  });
+}
+
+const STORE_SYNC_ALERT = OBSERVABILITY.split(/^resource /m)
+  .find(b => b.includes("name: 'demi-store-sync-${environmentName}'"));
+const STORE_SYNC_QUERY = /query: '''\n([\s\S]+?)'''/.exec(STORE_SYNC_ALERT ?? '')?.[1] ?? '';
+
+test('the store sync alert deploys where the sync runs and fires on failed, conflict or no full pass', () => {
+  assert.ok(STORE_SYNC_ALERT, 'no demi-store-sync rule in observability.bicep');
+  assert.match(STORE_SYNC_ALERT, /= if \(deployStoreSyncAlert && !empty\(storeSyncSchedule\)\) \{/);
+  assert.match(OBSERVABILITY_CALL, /^\s+storeSyncSchedule: effectiveStoreSyncSchedule$/m);
+  assert.match(OBSERVABILITY_CALL, /^\s+deployStoreSyncAlert: deployStoreSyncAlert$/m);
+  assert.strictEqual(/^let span = (\S+);$/m.exec(STORE_SYNC_QUERY)?.[1], '26h', 'one daily full pass plus slack for a late one');
+  assert.strictEqual(/^let recent = (\S+);$/m.exec(STORE_SYNC_QUERY)?.[1], '2h');
+  assert.match(STORE_SYNC_QUERY, /^let sync = AppTraces \| where TimeGenerated > ago\(span\) /m);
+  assert.match(STORE_SYNC_QUERY, /^let failing = sync \| where TimeGenerated > ago\(recent\) /m);
+  const line = '[store-sync] pass=full present=9 toAzure=0 toNrs=0 conflict=2 held=0 deferred=0 failed=3';
+  assert.ok(line.startsWith(/startswith "([^"]+)"/.exec(STORE_SYNC_QUERY)?.[1]));
+  for (const [counter, value] of [['failed', '3'], ['conflict', '2']]) {
+    const pattern = new RegExp(`extract\\("(${counter}=[^"]+)", 1, Message\\)`).exec(STORE_SYNC_QUERY)?.[1];
+    assert.strictEqual(new RegExp(pattern ?? '$^').exec(line)?.[1], value, `${counter} count not extracted`);
+  }
+  assert.match(STORE_SYNC_QUERY, /\| where failures > 0 or conflicts > 0 \|/);
+  assert.match(STORE_SYNC_QUERY, /^let absent = sync \| where Message contains "pass=full" \| summarize n = count\(\) \| where n == 0 /m);
+  assert.match(STORE_SYNC_QUERY, /^union absent, failing$/m);
 });
