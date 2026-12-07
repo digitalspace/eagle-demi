@@ -22,12 +22,15 @@ const { STATUS } = accessRequests;
 const { KEYCLOAK_ID } = keycloakAdmin;
 // Apps with a Keycloak group and an admin group; the public apps have neither.
 const MANAGED_APPS = new Map(APPS.filter(app => app.group && app.adminPath).map(app => [app.name, app]));
+const DST_ADMIN_PATH = MANAGED_APPS.get('epic_centre').adminPath;
 const MAX_REQUEST_ID = 200;
 const GRANT_FIELDS = new Set(['appName', 'groupName', 'accessRequestId']);
 const LIST_FILTERS = new Set(['status', 'userId']);
 
 const UNAVAILABLE = 'Access administration is not available.';
 const REFUSED = 'You cannot manage access to this application.';
+const OTHER_DST_ADMIN = 'Another DST admin\'s access cannot be changed here.';
+const OWN_CENTRE = 'You cannot revoke your own EPIC.centre access.';
 const DECIDED = 'This access request has already been handled.';
 const NO_REQUEST = 'Access request not found.';
 
@@ -38,9 +41,16 @@ const isPlainObject = value => Boolean(value) && typeof value === 'object' && !A
 // Keycloak paths start with '/'; any group below the app group is one of its subgroups, the app group itself is not.
 const inApp = (app, group) => String(group.path || '').replace(/^\//, '').startsWith(`${app.group}/`);
 
-function refuse(res, route, sub, reason) {
+function refuse(res, route, sub, reason, message = REFUSED) {
   logRefusal(route, { sub }, reason);
-  return sendError(res, REFUSED, 403);
+  return sendError(res, message, 403);
+}
+
+/** True when another user would lose the DST admin group: removeAppGroups drops every app subgroup but `keepId`. */
+async function demotesOtherDstAdmin(sub, userId, app, keepId = null) {
+  if (userId === sub || !inApp(app, { path: DST_ADMIN_PATH })) return false;
+  const held = await keycloakAdmin.userGroups(userId);
+  return held.some(group => inApp(app, group) && group.id !== keepId && isDstAdmin([group]));
 }
 
 function refusalReason(groups, appName, { grant = false } = {}) {
@@ -168,6 +178,10 @@ exports.grantAccess = async (req, res) => {
 
     const user = await targetUser(userId);
     if (!user) return sendError(res, 'User not found.', 404);
+    // Before the request is decided and before any Keycloak write or mail.
+    if (await demotesOtherDstAdmin(sub, userId, app, level.id)) {
+      return refuse(res, 'grant', sub, 'target-dst-admin', OTHER_DST_ADMIN);
+    }
 
     let request = null;
     if (accessRequestId !== undefined) {
@@ -213,9 +227,11 @@ exports.revokeAccess = async (req, res) => {
   try {
     const groups = await keycloakAdmin.userGroups(sub);
     if (!canAdminApp(groups, app.name)) return refuse(res, 'revoke', sub, refusalReason(groups, app.name));
+    if (userId === sub && app.name === 'epic_centre') return refuse(res, 'revoke', sub, 'self-revoke-centre', OWN_CENTRE);
 
     const user = await targetUser(userId);
     if (!user) return sendError(res, 'User not found.', 404);
+    if (await demotesOtherDstAdmin(sub, userId, app)) return refuse(res, 'revoke', sub, 'target-dst-admin', OTHER_DST_ADMIN);
 
     const event = { action: 'centre.access.revoke', targetType: 'user', targetId: userId, detail: { appName: app.name } };
     await audited(req, event, async () => {

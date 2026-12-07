@@ -465,3 +465,68 @@ test('a revoke removes a subgroup a concurrent grant added during it', async (t)
 
   assert.deepStrictEqual(held(STAFF), ['/PUBLIC/VIEWER', '/TRACK']);
 });
+
+const ANOTHER_DST = { success: false, error: 'Another DST admin\'s access cannot be changed here.' };
+
+test('a grant that would take another DST admin out of the DST admin group is refused before its request, Keycloak or mail', async (t) => {
+  const { writes, store, sent, audits, warnings, submitCalls } = setup(t, {
+    requests: [request('epic_centre', OTHER_DST_ADMIN, '2026-12-01T00:00:00.000Z')]
+  });
+
+  const res = await grant(DST_ADMIN, OTHER_DST_ADMIN,
+    { appName: 'epic_centre', groupName: 'USER', accessRequestId: `pending:epic_centre:${OTHER_DST_ADMIN}` });
+
+  assert.strictEqual(res.statusCode, 403);
+  assert.deepStrictEqual(res.body, ANOTHER_DST);
+  assert.deepStrictEqual(writes, []);
+  assert.deepStrictEqual([...store.values()].map(row => row.status), ['PENDING']);
+  assert.deepStrictEqual([sent, audits, submitCalls], [[], [], []]);
+  assert.ok(warnings.includes(`[demi-api] centre grant refused sub=${DST_ADMIN} reason=target-dst-admin`));
+});
+
+test('a revoke of another DST admin\'s EPIC.centre access is refused before any Keycloak write', async (t) => {
+  const { writes, audits, warnings, held } = setup(t);
+
+  const res = await revoke(DST_ADMIN, OTHER_DST_ADMIN, 'epic_centre');
+
+  assert.strictEqual(res.statusCode, 403);
+  assert.deepStrictEqual(res.body, ANOTHER_DST);
+  assert.deepStrictEqual([writes, audits], [[], []]);
+  assert.ok(held(OTHER_DST_ADMIN).includes('/CENTRE/SUPER_USER'));
+  assert.ok(warnings.includes(`[demi-api] centre revoke refused sub=${DST_ADMIN} reason=target-dst-admin`));
+});
+
+test('a DST admin cannot revoke their own EPIC.centre access', async (t) => {
+  const { writes, audits, warnings, held } = setup(t);
+
+  const res = await revoke(DST_ADMIN, DST_ADMIN.toUpperCase(), 'epic_centre');
+
+  assert.strictEqual(res.statusCode, 403);
+  assert.deepStrictEqual(res.body, { success: false, error: 'You cannot revoke your own EPIC.centre access.' });
+  assert.deepStrictEqual([writes, audits], [[], []]);
+  assert.deepStrictEqual(held(DST_ADMIN), ['/CENTRE/SUPER_USER']);
+  assert.ok(warnings.includes(`[demi-api] centre revoke refused sub=${DST_ADMIN} reason=self-revoke-centre`));
+});
+
+test('a DST admin may grant themselves access, EPIC.centre included', async (t) => {
+  const { held } = setup(t);
+
+  const track = await grant(DST_ADMIN, DST_ADMIN, { appName: 'epic_track', groupName: 'VIEWER' });
+  const centreLevel = await grant(DST_ADMIN, DST_ADMIN, { appName: 'epic_centre', groupName: 'USER' });
+
+  assert.deepStrictEqual([track.statusCode, centreLevel.statusCode], [204, 204]);
+  assert.deepStrictEqual(held(DST_ADMIN), ['/CENTRE/USER', '/TRACK/VIEWER']);
+});
+
+test('a DST admin still changes another DST admin\'s access that keeps them DST admin', async (t) => {
+  const { held } = setup(t);
+
+  const statuses = [
+    (await grant(DST_ADMIN, OTHER_DST_ADMIN, { appName: 'epic_track', groupName: 'EDITOR' })).statusCode,
+    (await grant(DST_ADMIN, OTHER_DST_ADMIN, { appName: 'epic_centre', groupName: 'SUPER_USER' })).statusCode,
+    (await revoke(DST_ADMIN, OTHER_DST_ADMIN, 'epic_track')).statusCode
+  ];
+
+  assert.deepStrictEqual(statuses, [204, 204, 204]);
+  assert.deepStrictEqual(held(OTHER_DST_ADMIN), ['/CENTRE/SUPER_USER', '/TRACK']);
+});
