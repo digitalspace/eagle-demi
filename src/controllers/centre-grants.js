@@ -16,7 +16,7 @@ const mail = require('../centre/mail');
 const accessRequests = require('../repositories/access-requests');
 const audit = require('../utils/audit');
 const { sendError, serverError } = require('../helpers/response');
-const { logger } = require('../utils/logger');
+const { logRefusal } = require('../middleware/centre-auth');
 
 const { STATUS } = accessRequests;
 const { KEYCLOAK_ID } = keycloakAdmin;
@@ -38,13 +38,8 @@ const isPlainObject = value => Boolean(value) && typeof value === 'object' && !A
 // Keycloak paths start with '/'; any group below the app group is one of its subgroups, the app group itself is not.
 const inApp = (app, group) => String(group.path || '').replace(/^\//, '').startsWith(`${app.group}/`);
 
-/** One warn line per refusal, `sub` only: the eagle-admin-console token puts a first name in the username. */
-function logRefusal(route, sub, reason) {
-  logger.warn(`[demi-api] centre ${route} refused sub=${sub} reason=${reason}`);
-}
-
 function refuse(res, route, sub, reason) {
-  logRefusal(route, sub, reason);
+  logRefusal(route, { sub }, reason);
   return sendError(res, REFUSED, 403);
 }
 
@@ -278,7 +273,7 @@ exports.rejectAccessRequest = async (req, res) => {
     if (!request) return sendError(res, NO_REQUEST, 404);
     // Same answer as a missing id, so an admin of one app cannot probe another app's requests.
     if (!canAdminApp(groups, request.appName)) {
-      logRefusal('reject', sub, 'other-app');
+      logRefusal('reject', { sub }, 'other-app');
       return sendError(res, NO_REQUEST, 404);
     }
     if (request.status !== STATUS.PENDING) return sendError(res, DECIDED, 409);
