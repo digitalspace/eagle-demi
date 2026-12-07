@@ -70,18 +70,18 @@ exports.me = async (req, res) => {
   const capabilities = [];
   if (canAdmin(roles)) capabilities.push('ops');
   if (roles.includes('sysadmin')) capabilities.push('eagle-admin');
+  let groups = [];
   let adminApps = [];
   if (kc.isConfigured('read')) {
     try {
-      const sub = String(user.sub);
-      const [groups, clientRoles] = await Promise.all([kc.userGroups(sub), kc.userClientRoles(sub)]);
-      capabilities.push(...model.capabilities(groups, clientRoles));
+      groups = await kc.userGroups(String(user.sub));
       // canAdminApp counts the DST admin as admin of every app, which adminApps() alone does not.
       adminApps = APPS.filter(app => model.canAdminApp(groups, app.name)).map(app => app.name);
     } catch (err) {
       return keycloakFailed(res, err, '[demi-api] centre me failed');
     }
   }
+  capabilities.push(...model.capabilities(groups, model.centreClientRoles(user)));
   const username = String(user.preferred_username || '').toLowerCase();
   return res.json({ username, name: user.name || null, email: user.email || null, capabilities, adminApps });
 };

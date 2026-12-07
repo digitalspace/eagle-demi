@@ -99,12 +99,13 @@ test('on test every listed app launches at an https URL', async (t) => {
   }
 });
 
-const callMe = async (roles, sub = A.sub) => {
+const callMe = async (roles, claims = {}) => {
   const res = mockRes();
-  await me({ user: { sub, preferred_username: 'ABC123@idir', name: 'A B', email: 'a@b.ca', realm_access: { roles } } }, res);
+  await me({ user: { sub: A.sub, preferred_username: 'ABC123@idir', name: 'A B', email: 'a@b.ca', realm_access: { roles }, ...claims } }, res);
   assert.strictEqual(res.statusCode, 200);
   return res.body;
 };
+const centreRoles = (...roles) => ({ resource_access: { 'epic-centre': { roles } } });
 
 test('GET /centre/me without the read client derives capabilities from realm roles only', async () => {
   assert.deepStrictEqual(await callMe([]),
@@ -114,22 +115,26 @@ test('GET /centre/me without the read client derives capabilities from realm rol
   assert.deepStrictEqual((await callMe(['sysadmin'])).capabilities, ['ops', 'eagle-admin']);
 });
 
-test('GET /centre/me lists every administered app for the DST admin and reads client roles by sub', async (t) => {
+test('GET /centre/me without the read client grants ssl-view from the token with no Keycloak call', async (t) => {
+  const fetch = t.mock.method(globalThis, 'fetch', async () => assert.fail('no Keycloak call'));
+  const body = await callMe([], centreRoles('view_ssl_info'));
+  assert.deepStrictEqual(body.capabilities, ['ssl-view']);
+  assert.strictEqual(fetch.mock.callCount(), 0);
+});
+
+test('GET /centre/me lists every administered app for the DST admin', async (t) => {
   readClientOn(t);
   t.mock.method(kc, 'userGroups', async () => [group('/CENTRE/SUPER_USER')]);
-  const roleCalls = t.mock.method(kc, 'userClientRoles', async () => []);
   // A realm role of the same name is not the epic-centre client role.
   const body = await callMe(['ai_search_user']);
-  assert.deepStrictEqual(roleCalls.mock.calls.map(call => call.arguments), [[A.sub]]);
   assert.deepStrictEqual(body.capabilities, ['access-admin', 'dst-admin']);
   assert.deepStrictEqual(body.adminApps, APPS.filter(app => app.adminPath).map(app => app.name));
 });
 
-test('GET /centre/me grants ai-search from the epic-centre client role', async (t) => {
+test('GET /centre/me grants ai-search from the epic-centre client role in the token', async (t) => {
   readClientOn(t);
   t.mock.method(kc, 'userGroups', async () => [group('/TRACK/INSTANCE_ADMIN')]);
-  t.mock.method(kc, 'userClientRoles', async () => ['ai_search_user']);
-  const body = await callMe([]);
+  const body = await callMe([], centreRoles('ai_search_user'));
   assert.deepStrictEqual(body.capabilities, ['access-admin', 'ai-search']);
   assert.deepStrictEqual(body.adminApps, ['epic_track']);
 });

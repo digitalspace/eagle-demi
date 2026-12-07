@@ -2,19 +2,18 @@
 
 /**
  * eagle-centre service inventory: application URLs and the certificates they use (C12, C13), behind
- * centreSession. Reads need `ssl-view`, writes `ssl-edit`, both from the caller's `epic-centre` client roles.
+ * centreSession. Reads need `ssl-view`, writes `ssl-edit`, both from the `epic-centre` client roles in the
+ * caller's token.
  */
 
 const inventory = require('../repositories/service-inventory');
-const keycloakAdmin = require('../centre/keycloak-admin');
-const { capabilities } = require('../centre/access-model');
+const { capabilities, centreClientRoles } = require('../centre/access-model');
 const { certificateStatus, isPlatformManaged } = require('../centre/cert-status');
 const { readCertificate } = require('../centre/tls-check');
 const { logRefusal } = require('../middleware/centre-auth');
 const { serverError } = require('../helpers/response');
 const { raced } = require('../helpers/etag-write');
 const { auditEvent } = require('../utils/audit');
-const { logger } = require('../utils/logger');
 
 const RENEWAL_STATUSES = ['NONE', 'TICKET_CREATED', 'ORDERED', 'PLANNED'];
 const CHECK_LIMIT = 10;
@@ -105,30 +104,13 @@ function checkLimiter(clock) {
   };
 }
 
-/** Tests pass a fake certificate reader, role lookup and clock. */
-function createInventoryController({
-  readCert = readCertificate,
-  clientRoles = sub => keycloakAdmin.userClientRoles(sub),
-  clock = () => Date.now()
-} = {}) {
+/** Tests pass a fake certificate reader and clock. */
+function createInventoryController({ readCert = readCertificate, clock = () => Date.now() } = {}) {
   const takeCheck = checkLimiter(clock);
 
   /** Answers the refusal and returns false unless the caller holds `capability`. */
-  async function permitted(req, res, route, capability) {
-    if (!keycloakAdmin.isConfigured('read')) {
-      fail(res, 503, 'Centre access lookups are not configured.');
-      return false;
-    }
-    let roles;
-    try {
-      roles = await clientRoles(String(req.user.sub));
-    } catch (err) {
-      // keycloak-admin logs its own failures, which carry a status.
-      if (err.status === undefined) logger.error(`[demi-api] centre ${route} role lookup failed`, { error: err.message, stack: err.stack });
-      fail(res, 502, 'Could not read your access from Keycloak.');
-      return false;
-    }
-    if (capabilities([], roles).includes(capability)) return true;
+  function permitted(req, res, route, capability) {
+    if (capabilities([], centreClientRoles(req.user)).includes(capability)) return true;
     logRefusal(route, req.user, 'role');
     fail(res, 403, 'Forbidden.');
     return false;
@@ -136,7 +118,7 @@ function createInventoryController({
 
   const handler = (route, capability, run) => async (req, res) => {
     try {
-      if (!(await permitted(req, res, route, capability))) return res;
+      if (!permitted(req, res, route, capability)) return res;
       return await run(req, res, String(req.user.sub));
     } catch (err) {
       if (raced(err)) return fail(res, 409, 'This row was changed by someone else. Reload and try again.');

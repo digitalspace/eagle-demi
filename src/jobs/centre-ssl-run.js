@@ -77,7 +77,7 @@ async function checkAndNotify(deps, summary) {
  * One run under the `ssl-run` lease; a run that finds the lease held does nothing. `deps` lets tests
  * pass a certificate reader, a mail sender and a clock.
  */
-async function run(opts = {}, deps = {}) {
+async function run(_opts = {}, deps = {}) {
   const ctx = {
     readCert: deps.readCert || readCertificate,
     send: deps.send || sendMail,
