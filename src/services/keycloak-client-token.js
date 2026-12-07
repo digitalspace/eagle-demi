@@ -11,6 +11,8 @@ async function clientCredentialsToken({ issuer, clientId, clientSecret, timeoutM
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({ grant_type: 'client_credentials', client_id: clientId, client_secret: clientSecret }),
+    // A 307 or 308 would resend the body, secret included, to the Location host.
+    redirect: 'error',
     ...(timeoutMs ? { signal: AbortSignal.timeout(timeoutMs) } : {})
   });
   if (!res.ok) throw new Error(`token for ${clientId}: HTTP ${res.status}`);

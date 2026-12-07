@@ -14,6 +14,7 @@ const UNRESOLVED = '@Microsoft.KeyVault(SecretUri=https://x.vault.azure.net/secr
 for (const [name, key] of [
   ['DEMI_CENTRE_KC_READ_CLIENT_SECRET', 'kcReadClientSecret'],
   ['DEMI_CENTRE_KC_MANAGE_CLIENT_SECRET', 'kcManageClientSecret'],
+  ['DEMI_CENTRE_KC_SUBMIT_CLIENT_SECRET', 'kcSubmitClientSecret'],
 ]) {
   test(`${name} unresolved reads as unset and is named, never as the reference text`, (t) => {
     useEnv(t, { [name]: UNRESOLVED });
@@ -28,8 +29,13 @@ for (const [name, key] of [
 }
 
 // A child, because the report is written once when config and the logger first load.
-test('the boot report names both unresolved centre secrets and never prints the reference', () => {
-  const env = { ...process.env, DEMI_CENTRE_KC_READ_CLIENT_SECRET: UNRESOLVED, DEMI_CENTRE_KC_MANAGE_CLIENT_SECRET: UNRESOLVED };
+test('the boot report names each unresolved centre secret and never prints the reference', () => {
+  const env = {
+    ...process.env,
+    DEMI_CENTRE_KC_READ_CLIENT_SECRET: UNRESOLVED,
+    DEMI_CENTRE_KC_MANAGE_CLIENT_SECRET: UNRESOLVED,
+    DEMI_CENTRE_KC_SUBMIT_CLIENT_SECRET: UNRESOLVED
+  };
   delete env.ENVIRONMENT;
   const res = spawnSync(process.execPath, ['-e', "require('./src/config'); require('./src/utils/logger');"],
     { cwd: path.resolve(__dirname, '..', '..'), encoding: 'utf8', timeout: 60000, env });
@@ -37,6 +43,7 @@ test('the boot report names both unresolved centre secrets and never prints the 
   assert.strictEqual(res.status, 0, output);
   assert.match(output, /DEMI_CENTRE_KC_READ_CLIENT_SECRET/);
   assert.match(output, /DEMI_CENTRE_KC_MANAGE_CLIENT_SECRET/);
+  assert.match(output, /DEMI_CENTRE_KC_SUBMIT_CLIENT_SECRET/);
   assert.doesNotMatch(output, /vault\.azure\.net/, 'the value must never be logged');
 });
 

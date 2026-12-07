@@ -75,12 +75,13 @@ function actorFor(req) {
   // A registry key: its own principal, with its own roles, expiry and revocation.
   if (user.keyId) return { id: user.keyId, name, type: 'api-key' };
 
-  // Keycloak service account (client_credentials). It also carries `sub`, so it is checked
-  // before the person branch, or a shared client secret would be filed as a person.
-  if (user.clientId || name.startsWith('service-account-')) {
+  // Keycloak service account (client_credentials): checked before the person branch, as it carries `sub`.
+  // Keyed on the client id claim Keycloak writes only for that grant, never the user-settable username.
+  const clientId = user.clientId || user.client_id;
+  if (clientId) {
     return {
-      id: user.sub || user.clientId || name,
-      name: name || `service-account-${user.clientId}`,
+      id: user.sub || clientId,
+      name: name || `service-account-${clientId}`,
       type: 'service'
     };
   }

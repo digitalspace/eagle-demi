@@ -29,6 +29,16 @@ test('clientCredentialsToken', async (t) => {
     }]);
   });
 
+  await t.test('never follows a redirect with the secret in the body', async () => {
+    let init;
+    const fetch = async (_url, i) => {
+      init = i;
+      return Response.json({ access_token: 'tok' });
+    };
+    await clientCredentialsToken({ issuer: ISSUER, clientId: 'c', clientSecret: 's', fetch });
+    assert.strictEqual(init.redirect, 'error');
+  });
+
   await t.test('a 2xx without access_token throws', async () => {
     const fetch = async () => Response.json({ expires_in: 300 });
     await assert.rejects(clientCredentialsToken({ issuer: ISSUER, clientId: 'c', clientSecret: 's', fetch }),

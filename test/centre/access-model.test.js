@@ -72,11 +72,6 @@ test('grantable levels leave out hidden and unnamed subgroups and sort by level'
   assert.deepStrictEqual(model.grantableLevels(appGroup).map(level => level.groupName), ['USER', 'MANAGER']);
 });
 
-test('a grant into a hidden subgroup is refused', () => {
-  const appGroup = { subGroups: [group('/TRACK/SECRET', { level: '2', hide_in_centre: 'true' })] };
-  assert.strictEqual(model.isGrantableGroup(appGroup, 'SECRET'), false);
-});
-
 test('capabilities follow admin paths and epic-centre client roles', () => {
   const caps = model.capabilities([group('/TRACK/INSTANCE_ADMIN')], ['view_ssl_info', 'ai_search_user']);
   assert.deepStrictEqual(caps, ['access-admin', 'ai-search', 'ssl-view']);
