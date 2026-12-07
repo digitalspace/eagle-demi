@@ -7,7 +7,7 @@
 
 const { APPS } = require('../centre/catalog');
 const { centre } = require('../centre/settings');
-const { canAdminApp, adminApps, isDstAdmin, isGrantableGroup, grantableLevels } = require('../centre/access-model');
+const { canAdminApp, adminApps, isDstAdmin, grantableLevels } = require('../centre/access-model');
 const keycloakAdmin = require('../centre/keycloak-admin');
 const keycloakManage = require('../centre/keycloak-manage');
 const submit = require('../centre/submit');
@@ -223,9 +223,9 @@ exports.grantAccess = async (req, res) => {
     const appGroup = await appGroupOrNull(app);
     if (!appGroup) return sendError(res, 'Application not found.', 404);
     if (!(appGroup.subGroups || []).some(group => group.name === groupName)) return sendError(res, 'Unknown access level.', 400);
-    // Covers hidden and unnamed subgroups alike: anything the access-levels list leaves out.
-    if (!isGrantableGroup(appGroup, groupName)) return refuse(res, 'grant', sub, 'hidden-group');
     const level = grantableLevels(appGroup).find(candidate => candidate.groupName === groupName);
+    // Covers hidden and unnamed subgroups alike: anything the access-levels list leaves out.
+    if (!level) return refuse(res, 'grant', sub, 'hidden-group');
 
     const user = await targetUser(userId);
     if (!user) return sendError(res, 'User not found.', 404);

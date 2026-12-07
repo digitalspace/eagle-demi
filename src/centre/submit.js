@@ -18,13 +18,12 @@ function offReason(base) {
   return null;
 }
 
-/** @returns {Promise<'sent'|'off'|'failed'>} */
 async function call(op, method, path, body) {
   const base = centre.submitApiUrl;
   const off = offReason(base);
   if (off) {
     logger.warn(`[demi-api] centre submit skipped reason=${off} op=${op}`);
-    return 'off';
+    return;
   }
   let status = 0;
   try {
@@ -40,10 +39,8 @@ async function call(op, method, path, body) {
     });
     status = res.status;
     if (!res.ok) throw new Error(`Submit answered ${status}`);
-    return 'sent';
   } catch (err) {
     logger.warn(`[demi-api] centre submit failed op=${op} status=${status}`, { error: err.message, stack: err.stack });
-    return 'failed';
   }
 }
 

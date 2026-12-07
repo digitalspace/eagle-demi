@@ -81,11 +81,6 @@ function grantableLevels(appGroup) {
     .sort((a, b) => (a.level || 0) - (b.level || 0));
 }
 
-/** A grant may only target a level `grantableLevels` lists, so a hand-built request cannot reach any other group. */
-function isGrantableGroup(appGroup, groupName) {
-  return grantableLevels(appGroup).some(level => level.groupName === groupName);
-}
-
 /**
  * The `epic-centre` client role names in a verified token payload (C11). A service token (one with
  * `client_id` or `clientId`) and a missing or malformed claim give none.
@@ -110,6 +105,6 @@ function capabilities(groups, clientRoles) {
 }
 
 module.exports = {
-  appLevels, tileApps, isDstAdmin, adminApps, canAdminApp, grantableLevels, isGrantableGroup, centreClientRoles,
+  appLevels, tileApps, isDstAdmin, adminApps, canAdminApp, grantableLevels, centreClientRoles,
   capabilities
 };
