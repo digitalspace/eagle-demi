@@ -110,25 +110,59 @@ function organizationEagleValues(eagle) {
 
 const stamped = (v) => (v !== null && typeof v === 'object' ? Object.keys(v).length > 0 : hasValue(v));
 
-/**
- * Every id the row's audit rows may name. A relinked Track row keeps its twin's `eagleId`, and the twin
- * (`eagle-<eagleId>`, or one `foldedInto` it) held the staff edits the fold carried over.
- */
-function auditIds(kind, row, foldedFrom) {
-  const ids = [row.id, ...(foldedFrom.get(String(row.id)) || [])];
-  if (kind === 'project' && hasValue(row.eagleId)) ids.push(eagleOnlyProjectId(String(row.eagleId)));
-  return ids;
-}
-
-/** Why DEMI must keep this row: every staff-write trace it carries. */
-function staffReasons(kind, row, { touched, foldedFrom }) {
+/** The staff-write traces stored on the row itself. */
+function rowTraces(kind, row) {
   const reasons = [];
   if (kind === 'project' && isDemiOwnedProject(row)) reasons.push('demiOwnedAt');
   if (kind === 'project' && stamped(row[STAFF_EDITED_AT])) reasons.push(STAFF_EDITED_AT);
   if (kind === 'organization' && row.sourceSystem === 'demi') reasons.push("sourceSystem 'demi'");
   if (typeof row.syncVersion === 'number' && row.syncVersion > 0) reasons.push('syncVersion');
-  if (auditIds(kind, row, foldedFrom).some(id => touched.has(keyOf(kind, id)))) reasons.push('audit event');
   return reasons;
+}
+
+/**
+ * Track rows and their Eagle twins as linked sets: `foldedInto` and `eagle-<eagleId>` (how the Track sync finds a
+ * twin) join them. Ids no stored row holds stay in, as audit rows outlive a twin the reconcile removed.
+ */
+function linkedSets(projectRows) {
+  const parent = new Map();
+  const root = (id) => { let r = String(id); while (parent.has(r)) r = parent.get(r); return r; };
+  const join = (a, b) => { const [x, y] = [root(a), root(b)]; if (x !== y) parent.set(x, y); };
+  const linksOf = (row) => [row.foldedInto, hasValue(row.eagleId) && eagleOnlyProjectId(String(row.eagleId))]
+    .filter(Boolean).map(String);
+  for (const row of projectRows) linksOf(row).forEach(id => join(row.id, id));
+
+  const sets = new Map();
+  for (const row of projectRows) {
+    const set = sets.get(root(row.id)) || { ids: new Set(), rows: [] };
+    [String(row.id), ...linksOf(row)].forEach(id => set.ids.add(id));
+    set.rows.push(row);
+    sets.set(root(row.id), set);
+  }
+  return [...sets.values()];
+}
+
+/**
+ * Why DEMI must keep each row, by key. A trace on any row of a linked set keeps the whole set: a staff edit on the
+ * Track row never reaches its twin's fields (`src/domain/cac.js` writes one row), so the twin's copy is stale too.
+ */
+function staffReasonsByKey(projectRows, orgRows, touched) {
+  const out = new Map();
+  for (const { ids, rows } of linkedSets(projectRows)) {
+    const hits = [...ids].filter(id => touched.has(keyOf('project', id)));
+    for (const row of rows) {
+      const linked = (id) => (id === String(row.id) ? '' : `linked ${keyOf('project', id)}: `);
+      out.set(keyOf('project', row.id), [
+        ...rows.flatMap(other => rowTraces('project', other).map(r => `${linked(String(other.id))}${r}`)),
+        ...hits.map(id => `${linked(id)}audit event`)
+      ]);
+    }
+  }
+  for (const row of orgRows) {
+    const audited = touched.has(keyOf('organization', row.id)) ? ['audit event'] : [];
+    out.set(keyOf('organization', row.id), [...rowTraces('organization', row), ...audited]);
+  }
+  return out;
 }
 
 /** Rows the Eagle copy speaks for; a native row Eagle never mirrored has nothing to re-copy. */
@@ -142,10 +176,9 @@ function inScope(kind, row) {
  * One row's verdict: `copy` (with `changes`), `kept` (staff wrote it), `listed` (no Eagle copy or a doubtful one),
  * `same` or `out`. Any doubt lists the row; only a clean, unedited, differing row is copied.
  */
-function judge(kind, row, audit) {
+function judge(kind, row, reasons) {
   if (!inScope(kind, row)) return { verdict: 'out' };
   const eagle = row.sources && row.sources.eagle;
-  const reasons = staffReasons(kind, row, audit);
   if (!eagle || typeof eagle !== 'object') return { verdict: 'listed', reasons: ['no sources.eagle', ...reasons] };
 
   const { values, doubt } = kind === 'project' ? projectEagleValues(eagle) : organizationEagleValues(eagle);
@@ -175,18 +208,15 @@ function summaryLine(s) {
 
 /** Logs every row it does not find `same`, and returns the copies by key. */
 function judgeAll(projectRows, orgRows, touched, summary) {
-  const foldedFrom = new Map();
-  for (const { id, foldedInto } of projectRows) {
-    if (foldedInto) foldedFrom.set(String(foldedInto), [...(foldedFrom.get(String(foldedInto)) || []), id]);
-  }
+  const staff = staffReasonsByKey(projectRows, orgRows, touched);
   const copies = new Map();
   for (const [kind, rows] of [['project', projectRows], ['organization', orgRows]]) {
     for (const row of rows) {
-      const { verdict, reasons, changes } = judge(kind, row, { touched, foldedFrom });
+      const key = keyOf(kind, row.id);
+      const { verdict, reasons, changes } = judge(kind, row, staff.get(key));
       if (verdict === 'out') continue;
       summary[verdict]++;
       if (verdict === 'same') continue;
-      const key = keyOf(kind, row.id);
       if (verdict === 'copy') copies.set(key, { kind, row, changes });
       // The prior value is in the line, so the dry-run output kept with the run is the undo record.
       logger.info(`${TAG} ${verdict} ${key}${reasons ? ` (${reasons.join('; ')})` : ''}` +

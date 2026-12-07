@@ -22,11 +22,14 @@ const mirrored = (id, extra = {}) => ({
 });
 const PIN_CHANGE = { pins: { from: [], to: [PIN] } };
 
-/** The rows of a `distinct TargetType, TargetId` answer that the KQL's action filter lets through. */
+/** The rows of a `distinct TargetType, TargetId` answer that the KQL's target and action filters let through. */
 function auditAnswer(query, rows) {
-  const excluded = ((query.match(/Action !in \(([^)]*)\)/) || [])[1] || '').match(/'[^']+'/g) || [];
+  const listed = (re) => ((query.match(re) || [])[1] || '').match(/'[^']+'/g) || [];
+  const types = listed(/TargetType in \(([^)]*)\)/);
+  const excluded = listed(/Action !in \(([^)]*)\)/);
   const suffixes = [...query.matchAll(/Action endswith '([^']+)'/g)].map(m => m[1]);
   return rows
+    .filter(r => types.includes(`'${r.TargetType}'`))
     .filter(r => !excluded.includes(`'${r.Action}'`) && !suffixes.some(s => r.Action.endsWith(s)))
     .map(({ TargetType, TargetId }) => ({ TargetType, TargetId }));
 }
@@ -83,6 +86,8 @@ test('recopyEagleFields', async (t) => {
         'organization:o1': { read: { from: ['staff'], to: ['public', 'staff'] }, isPublished: { from: false, to: true } }
       }
     });
+    const reviewed = deps.readFile();
+    deps.readFile = () => `# reviewed 2026-12-07\n\n${reviewed}\n\n`;
 
     const summary = await recopyEagleFields(LIVE, deps);
 
@@ -127,6 +132,28 @@ test('recopyEagleFields', async (t) => {
       name: 'an edit on a twin folded into this Track row', row: mirrored('208'),
       extraRows: [{ id: 'eagle-eY', eagleId: 'eY', sourceSystem: 'eagle', foldedInto: '208', sources: {} }],
       targets: [target('eagle-eY')]
+    },
+    {
+      // The ids file holds the twin's exact dry-run changes, so only the verdict can stop the write.
+      name: 'a CAC unpublish audited only on the Track row it is folded into',
+      row: {
+        id: 'eagle-eZ', eagleId: 'eZ', sourceSystem: 'eagle', foldedInto: '209', projectCACPublished: false,
+        sources: { eagle: { _id: 'eZ', projectCACPublished: true } }
+      },
+      extraRows: [mirrored('209', { eagleId: 'eZ', sources: { track: { id: '209' }, eagle: { _id: 'eZ' } } })],
+      targets: [target('209', 'project.cac.update')],
+      changes: { projectCACPublished: { from: false, to: true } }
+    },
+    {
+      name: 'a staffEditedAt stamp only on the Track row it is folded into',
+      row: { id: 'eagle-eW', eagleId: 'eW', sourceSystem: 'eagle', foldedInto: '210', sources: { eagle: { pins: [PIN] } } },
+      extraRows: [mirrored('210', { eagleId: 'eW', staffEditedAt: { name: '2026-11-20T00:00:00Z' }, sources: { track: {}, eagle: {} } })],
+      changes: { pins: { from: null, to: [PIN] } }
+    },
+    {
+      name: 'an organization audit event and no other trace', kind: 'organization',
+      row: { id: 'o3', kind: 'Organization', sourceSystem: 'eagle', read: ['staff'], sources: { eagle: { read: ['public'] } } },
+      targets: [target('o3', 'organization.unpublish', 'organization')]
     }
   ];
   for (const c of kept) {
@@ -135,7 +162,7 @@ test('recopyEagleFields', async (t) => {
       const { deps, calls } = harness(t, {
         [kind === 'project' ? 'projectRows' : 'orgRows']: [c.row, ...(c.extraRows || [])],
         audit: { targets: c.targets || [] },
-        ids: { [`${kind}:${c.row.id}`]: {} }
+        ids: { [`${kind}:${c.row.id}`]: c.changes || {} }
       });
 
       const summary = await recopyEagleFields(LIVE, deps);
