@@ -278,6 +278,9 @@ reads `contentExtracted`, `contentExtractedAt`, `contentPageCount` and `contentE
 of each partition before writing it and puts them back on any document it already holds; new ids
 start unextracted. The run reports `preserved`.
 
+A re-seed skips a document DEMI owns, because a staff write took it over from Eagle. It logs how many
+rows it kept and does not write Eagle's copy over them.
+
 The projects stage **resolves the Eagle slot into the same shape the push sends**. eagle-api pushes
 `proponentId`, `proponentName`, `pins` as `[{_id, name, province}]`, `applicableRegulation` and
 `featuredDocuments` on every project write, but nothing re-pushes rows that were seeded before that
@@ -381,6 +384,9 @@ not compared, including a legacy Update with a missing `read` that takes its par
 (`docs/public-read-backfill.md`). This script does not rewrite them, and nothing writes back to
 Eagle. Do not repair them with a full document re-push: it replaces whole rows and undoes
 DEMI-side changes.
+
+A document DEMI took over counts as the copy of its Eagle id, so Eagle's record is not `eagleOnly`.
+The row stays out of `aclMismatch`, because DEMI sets its read.
 
 One line is what a log alert matches:
 
@@ -692,7 +698,7 @@ Routes moved from eagle-api, one line per ported object under its `port:` anchor
 `GET`, `POST` and `DELETE /projects/:id/cac`, `PUT /projects/:id/cac/publish` and `/unpublish`, and `POST /projects/:id/cac/members/remove` (all staff, sysadmin) are served by DEMI; no caller yet (eagle-api's admin CAC handlers are gone, eagle-admin moves at the flip). Members live only in eagle-notify, so `GET` answers `projectCAC`, `projectCACPublished` and `cacEmail` with no member list. Delete and member removal end the subscriptions in eagle-notify first, keyed by the project's Eagle id, and write nothing if that fails: 502 when eagle-notify fails, 503 when `NOTIFY_API_BASE` or `NOTIFY_API_KEY` is unset (these calls fail closed, unlike Update notifications). Differences: a member is named by `{ "address" }`, not an id; an address eagle-notify does not know answers 200 as already removed; delete also sets `projectCACPublished` false; publish refuses with 409 a project with no CAC; `cacEmail` must be an email; an unknown project is 404.
 
 <!-- port: document-feature -->
-`PUT /documents/:id` with `isFeatured` (any write credential, as for every document write) features or unfeatures a document; eagle-admin still calls eagle-api `/document/:id/feature` and `/unfeature` until the flip, and an Eagle push still sets `isFeatured` as sent. As in eagle-api, a project holds at most 5 featured documents (`FEATURED_DOCUMENTS_MAX`). Differences: the cap is a 409 with `{ error, limit }`, not a 403; re-sending `isFeatured: true` on a featured document is not refused, and a document Eagle deleted does not count; `isFeatured` other than true or false is a 400.
+`PUT /documents/:id` with `isFeatured` (any write credential, as for every document write) features or unfeatures a document; eagle-admin still calls eagle-api `/document/:id/feature` and `/unfeature` until the flip, and an Eagle push sets `isFeatured` as sent on a row Eagle owns. As in eagle-api, a project holds at most 5 featured documents (`FEATURED_DOCUMENTS_MAX`). Differences: the cap is a 409 with `{ error, limit }`, not a 403; re-sending `isFeatured: true` on a featured document is not refused, and a document Eagle deleted does not count; `isFeatured` other than true or false is a 400. `PUT /documents/:id`, `PUT /documents/:id/level` and `DELETE /documents/:id` take over a document Eagle mirrors, and sync-out sends the change to Eagle when `SYNC_OUT_EAGLE_DOCUMENT_ENABLED` is on. A level move writes `eaoStatus` (`Published` at level 4, `Rejected` below). A widen above the project is stored in `ownRead` while `read` stays capped, so it answers 200, not 409. `DELETE` flags the document, with no 409 for an Eagle row. `node src/scripts/release-document-takeover.js` returns taken-over documents to Eagle (`docs/eagle-api-port.md`, "Release taken-over documents to Eagle").
 
 ### Track team sync
 

@@ -110,8 +110,13 @@ A parent sealed by an Eagle push (level 0, no `sealedAt`) is no ceiling for an U
 `ceilingRead` helper uses that parent's Eagle read minus compliance instead, so the Update can land
 at level 2 or 4 under a stored level-0 parent.
 
-A comment period or document under a `ProjectNotification` keeps its own `eagleBaseAcl` read
-uncapped (`comment-period.js`, `document.js`). An Update under a notification is capped by it.
+A comment period or document under a `ProjectNotification` keeps its own read uncapped
+(`comment-period.js`, `document.js`). An Update under a notification is capped by it.
+
+Every document reader (list, detail, download, search, count, suggest and passages) hides a
+document under a notification while the caller cannot read its notification, because the
+notification's `read` decides. A credential naming the document, or a project-scope credential
+naming the notification, still opens it.
 
 A row DEMI sealed (`POST /sealed` stamps `sealedAt`) stays sealed until released. A row sealed by a
 push has no `sealedAt`, and its next push derives it again from Eagle's read and the parent.
@@ -134,7 +139,8 @@ A ladder read under a parent with no ladder token keeps only the parent's privil
 left with no names becomes `['sysadmin']`, never `[]`. Updates follow the same cap (`readUnder` in
 `helpers/update-parent.js`), except that an empty Update read stays `[]`.
 
-A document's `ownRead` is Eagle's base read, so `read` and `ownRead` differ only by the parent cap.
+A document's `ownRead` is its own level: Eagle's base read for a pushed row, the requested level
+for a row staff wrote. `read` and `ownRead` differ only by the parent cap.
 The `--reverse` mode of `src/scripts/backfill-eagle-ladder.js` strips a `staff` token Eagle never
 sent; see the README section "Eagle read ladder backfill".
 
@@ -150,9 +156,12 @@ On every other move `reason` is optional, because the audit row carries actor, t
 Nothing else widens automatically: no job or merge raises a record's level, and an Eagle push
 stores the read Eagle sent (above).
 
-A document cannot out-rank its project, nor a comment period, nor a comment its period, and a
-project's change cascades to all three. A document or period parented by a `ProjectNotification`
-has no such ceiling, since a notification carries no access list, so it keeps the read Eagle sent.
+The `read` of a document or comment period cannot out-rank its project, nor a comment's its
+period, and a project's change cascades to all three. A document's requested level is kept in
+`ownRead`, while its effective `read`, index entry and chunks stay capped by its project.
+
+A document or period parented by a `ProjectNotification` has no such ceiling, so it keeps its own
+read. Document readers still hide the document while the caller cannot read its notification.
 
 The parent is decided in one place, `helpers/parent-admit.js`, and a notification wins over a
 project row carrying the same id. Some Track projects hold a `ProjectNotification` `_id` in
