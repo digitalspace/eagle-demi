@@ -3,7 +3,6 @@
 // Loads EPIC.centre's application URLs, certificates and sent SSL notices into `serviceInventory`.
 // Input: one psql `\copy (select * from <table>) to '<table>.csv' csv header` file per table in --dir.
 
-const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const { parseArgs } = require('util');
@@ -11,10 +10,11 @@ const cosmos = require('../db/cosmos-nosql');
 const inventory = require('../repositories/service-inventory');
 const { raced } = require('../helpers/etag-write');
 const { parseCsv } = require('./parity-eagle');
+const { noticeId, recipientHash } = require('../centre/ssl-notices');
 const { logger } = require('../utils/logger');
 
 const { CONTAINER, KIND, SLOT_TAKEN, parseOrigin } = inventory;
-const NOTICE_KIND = 'notice';
+const NOTICE_KIND = KIND.NOTICE;
 
 const TABLES = {
   application_urls: ['id', 'app_name', 'environment', 'url', 'is_active', 'created_date', 'created_by'],
@@ -40,7 +40,6 @@ const BOOLEAN = { t: true, true: true, f: false, false: false, '': false };
 
 const refuse = (message) => { throw new Error(message); };
 const skip = reason => Object.assign(new Error(reason), { skipReason: reason });
-const sha256 = text => crypto.createHash('sha256').update(text).digest('hex');
 /** The trimmed cell, or null when empty or only spaces, as the create and update routes read text. */
 const blank = value => (value === undefined ? null : value.trim() || null);
 
@@ -57,14 +56,6 @@ function utc(value) {
 function sourceId(row) {
   if (!/^\d+$/.test(row.id || '')) throw skip('bad-id');
   return row.id;
-}
-
-/** The notice timer stores and looks up the recipient by this hash, never the address. */
-const recipientHash = recipient => sha256(String(recipient).trim().toLowerCase());
-
-/** One row per (certificate, notice, occurrence, recipient), so a create's 409 means already sent. */
-function noticeId(certificateId, notice, occurrence, recipient) {
-  return `notice:${sha256([certificateId, notice, occurrence, recipientHash(recipient)].join('\n'))}`;
 }
 
 function readTable(dir, table) {

@@ -53,6 +53,7 @@ GUARDED=(
   BACKUP_SWEEP_FULL_SCHEDULE=backupSweepFull
   STORE_SYNC_SCHEDULE=storeSync
   STORE_SYNC_FULL_SCHEDULE=storeSyncFull
+  CENTRE_SSL_CHECK_SCHEDULE=centreSslRun
 )
 
 # The settings change restarts the host; wait until it serves again before reading what it registered.

@@ -93,6 +93,14 @@ const TIMERS = [
     exportsFor: run => ({ run }),
     args: [{ full: true }],
     failure: { message: '[store-sync] run failed', meta: {} }
+  },
+  {
+    name: 'centreSslRun',
+    setting: 'CENTRE_SSL_CHECK_SCHEDULE',
+    module: '../src/jobs/centre-ssl-run',
+    exportsFor: run => ({ run }),
+    args: [{}],
+    failure: { message: '[centre-ssl-run] run failed', meta: {} }
   }
 ];
 
