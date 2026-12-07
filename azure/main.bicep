@@ -109,10 +109,6 @@ param centreLocalUsers string = ''
 @description('Keycloak client id the centre reads groups and users with. Empty is off.')
 param centreKcReadClientId string = ''
 
-// Not a secret: the id inside Keycloak admin URLs. Set per environment, so DEMI needs no client read role.
-@description('Keycloak internal id (uuid) of the epic-centre client. Empty reads no epic-centre client roles.')
-param centreKcClientUuid string = ''
-
 // Set only once the client exists and Key Vault holds `centre-kc-manage-secret`.
 @description('Keycloak client id the centre changes group membership and users with. Empty is off.')
 param centreKcManageClientId string = ''
@@ -962,7 +958,6 @@ module apiFunctionFlex './modules/api-function-flex.bicep' = if (!empty(apiFlexS
     centreAudiences: centreAudiences
     centreLocalUsers: centreLocalUsers
     centreKcReadClientId: centreKcReadClientId
-    centreKcClientUuid: centreKcClientUuid
     centreKcReadSecretUri: centreKcReadSecretUri
     centreKcManageClientId: centreKcManageClientId
     centreKcManageSecretUri: centreKcManageSecretUri

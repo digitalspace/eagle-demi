@@ -7,7 +7,6 @@ const { secretFromEnv, principalsFromEnv, intFromEnv, envTrim } = require('../co
 const centre = {
   get kcReadClientId() { return envTrim('DEMI_CENTRE_KC_READ_CLIENT_ID'); },
   get kcReadClientSecret() { return secretFromEnv('DEMI_CENTRE_KC_READ_CLIENT_SECRET').trim(); },
-  get kcCentreClientUuid() { return envTrim('DEMI_CENTRE_KC_CLIENT_UUID'); },
   get kcManageClientId() { return envTrim('DEMI_CENTRE_KC_MANAGE_CLIENT_ID'); },
   get kcManageClientSecret() { return secretFromEnv('DEMI_CENTRE_KC_MANAGE_CLIENT_SECRET').trim(); },
   get mail() { return envTrim('DEMI_CENTRE_MAIL') === 'true'; },

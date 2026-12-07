@@ -83,26 +83,12 @@ test('the app group and its children are cached for 300 s', async (t) => {
   assert.strictEqual(seen.admin.filter(p => p.startsWith('/group-by-path')).length, 2);
 });
 
-const CENTRE_UUID = '3f2b8c1e-5d4a-4e6b-9c7d-0a1b2c3d4e5f';
-
-test('client roles are read through the configured epic-centre uuid, with no client lookup', async (t) => {
-  useEnv(t, { DEMI_CENTRE_KC_CLIENT_UUID: CENTRE_UUID });
-  const { kc, seen } = fakeKeycloak(t, {
-    [`/users/abc/role-mappings/clients/${CENTRE_UUID}/composite`]: () => json([{ name: 'edit_app_url' }])
+test('client roles are read through the epic-centre client uuid', async (t) => {
+  const { kc } = fakeKeycloak(t, {
+    '/clients?clientId=epic-centre': () => json([{ id: 'uuid-centre', clientId: 'epic-centre' }]),
+    '/users/abc/role-mappings/clients/uuid-centre/composite': () => json([{ name: 'edit_app_url' }])
   });
   assert.deepStrictEqual(await kc.userClientRoles('abc'), ['edit_app_url']);
-  assert.deepStrictEqual(seen.admin.filter(p => p.startsWith('/clients')), []);
-});
-
-test('an unset or malformed epic-centre uuid reads no client roles, makes no call and warns once', async (t) => {
-  const warn = t.mock.method(logger, 'warn', () => {});
-  useEnv(t, { DEMI_CENTRE_KC_CLIENT_UUID: '' });
-  const { kc, seen } = fakeKeycloak(t, {});
-  assert.deepStrictEqual(await kc.userClientRoles('abc'), []);
-  process.env.DEMI_CENTRE_KC_CLIENT_UUID = '../../users';
-  assert.deepStrictEqual(await kc.userClientRoles('abc'), []);
-  assert.deepStrictEqual(seen.admin, []);
-  assert.strictEqual(warn.mock.callCount(), 1);
 });
 
 test('a user is read by Keycloak id', async (t) => {
