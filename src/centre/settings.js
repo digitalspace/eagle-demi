@@ -9,6 +9,8 @@ const centre = {
   get kcReadClientSecret() { return secretFromEnv('DEMI_CENTRE_KC_READ_CLIENT_SECRET').trim(); },
   get kcManageClientId() { return envTrim('DEMI_CENTRE_KC_MANAGE_CLIENT_ID'); },
   get kcManageClientSecret() { return secretFromEnv('DEMI_CENTRE_KC_MANAGE_CLIENT_SECRET').trim(); },
+  get kcSubmitClientId() { return envTrim('DEMI_CENTRE_KC_SUBMIT_CLIENT_ID'); },
+  get kcSubmitClientSecret() { return secretFromEnv('DEMI_CENTRE_KC_SUBMIT_CLIENT_SECRET').trim(); },
   get mail() { return envTrim('DEMI_CENTRE_MAIL') === 'true'; },
   get dstEmail() { return envTrim('DEMI_CENTRE_DST_EMAIL'); },
   get webUrl() { return envTrim('DEMI_CENTRE_WEB_URL').replace(/\/+$/, ''); },

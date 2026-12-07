@@ -14,6 +14,7 @@ const UNRESOLVED = '@Microsoft.KeyVault(SecretUri=https://x.vault.azure.net/secr
 for (const [name, key] of [
   ['DEMI_CENTRE_KC_READ_CLIENT_SECRET', 'kcReadClientSecret'],
   ['DEMI_CENTRE_KC_MANAGE_CLIENT_SECRET', 'kcManageClientSecret'],
+  ['DEMI_CENTRE_KC_SUBMIT_CLIENT_SECRET', 'kcSubmitClientSecret'],
 ]) {
   test(`${name} unresolved reads as unset and is named, never as the reference text`, (t) => {
     useEnv(t, { [name]: UNRESOLVED });

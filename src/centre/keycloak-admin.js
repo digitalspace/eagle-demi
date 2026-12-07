@@ -32,7 +32,8 @@ function keycloakId(name, value) {
 
 const CLIENTS = {
   read: () => ({ clientId: centre.kcReadClientId, clientSecret: centre.kcReadClientSecret }),
-  manage: () => ({ clientId: centre.kcManageClientId, clientSecret: centre.kcManageClientSecret })
+  manage: () => ({ clientId: centre.kcManageClientId, clientSecret: centre.kcManageClientSecret }),
+  submit: () => ({ clientId: centre.kcSubmitClientId, clientSecret: centre.kcSubmitClientSecret })
 };
 
 function credentials(kind) {
@@ -58,7 +59,7 @@ function createKeycloakAdmin({ fetch = (...args) => globalThis.fetch(...args), n
     return err;
   }
 
-  /** Client-credentials token for 'read' or 'manage', cached until 30 s before it expires. */
+  /** Client-credentials token for 'read', 'manage' or 'submit', cached until 30 s before it expires. */
   async function clientToken(kind, { fresh = false } = {}) {
     const held = tokens.get(kind);
     if (!fresh && held && held.expiresAt > now()) return held.token;
@@ -82,6 +83,8 @@ function createKeycloakAdmin({ fetch = (...args) => globalThis.fetch(...args), n
 
   /** An Admin API call under `/admin/realms/<realm>`; `allow404` returns null for a missing object. */
   async function adminCall(kind, op, path, { method = 'GET', body, allow404 = false } = {}) {
+    // The submit token is for EPIC.submit alone; it never goes to the Admin API.
+    if (kind === 'submit') throw new Error('centre Keycloak submit client is not for the Admin API');
     if (!isConfigured(kind)) throw new Error(`centre Keycloak ${kind} client is not configured`);
     const url = `${config.keycloakUrl.replace(/\/+$/, '')}/admin/realms/${config.keycloakRealm}${path}`;
     const send = async (fresh) => {

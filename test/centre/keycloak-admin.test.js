@@ -138,6 +138,13 @@ test('an id that is not a Keycloak id never reaches a URL', async (t) => {
   assert.deepStrictEqual(seen.admin, []);
 });
 
+test('the submit client never reaches the Admin API, not even for a token', async (t) => {
+  const { kc, seen } = fakeKeycloak(t, { [`/users/${USER}`]: () => json({ id: USER }) });
+  useEnv(t, { DEMI_CENTRE_KC_SUBMIT_CLIENT_ID: 'demi-centre-submit' });
+  await assert.rejects(kc.adminCall('submit', 'user', `/users/${USER}`), /not for the Admin API/);
+  assert.deepStrictEqual([seen.mints, seen.admin], [0, []]);
+});
+
 test('a page that comes back full logs one warn line', async (t) => {
   const warn = t.mock.method(logger, 'warn', () => {});
   const rows = Array.from({ length: 2000 }, () => ({ id: USER }));

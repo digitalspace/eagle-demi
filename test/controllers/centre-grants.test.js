@@ -18,6 +18,7 @@ const { grantAccess, revokeAccess, listAccessRequests, rejectAccessRequest } = r
 const TRACK_ADMIN = '00000000-0000-4000-8000-0000000000a1';
 const PUBLIC_ADMIN = '00000000-0000-4000-8000-0000000000a2';
 const DST_ADMIN = '00000000-0000-4000-8000-0000000000a3';
+const OTHER_DST_ADMIN = '00000000-0000-4000-8000-0000000000a4';
 const STAFF = '00000000-0000-4000-8000-0000000000b1';
 const OTHER_STAFF = '00000000-0000-4000-8000-0000000000b2';
 const SERVICE_ACCOUNT = '00000000-0000-4000-8000-0000000000c1';
@@ -40,13 +41,15 @@ const G = {
   complianceViewer: group('10000000-0000-4000-8000-000000000007', 'COMPLIANCE/VIEWER', { level: '1', display_name: 'Viewer' }),
   publicAdmin: group('10000000-0000-4000-8000-000000000008', 'PUBLIC/INSTANCE_ADMIN'),
   publicViewer: group('10000000-0000-4000-8000-000000000009', 'PUBLIC/VIEWER', { level: '1', display_name: 'Viewer' }),
-  dst: group('10000000-0000-4000-8000-00000000000a', 'CENTRE/SUPER_USER')
+  dst: group('10000000-0000-4000-8000-00000000000a', 'CENTRE/SUPER_USER', { level: '9', display_name: 'DST admin' }),
+  centreUser: group('10000000-0000-4000-8000-00000000000b', 'CENTRE/USER', { level: '1', display_name: 'User' })
 };
 const APP_GROUPS = {
   TRACK: { id: G.track.id, subGroups: [G.trackViewer, G.trackEditor, G.trackHidden, G.trackAdmin] },
   SUBMIT: { id: 'g-submit', subGroups: [G.submitStaff] },
   COMPLIANCE: { id: 'g-compliance', subGroups: [G.complianceViewer] },
-  PUBLIC: { id: 'g-public', subGroups: [G.publicAdmin, G.publicViewer] }
+  PUBLIC: { id: 'g-public', subGroups: [G.publicAdmin, G.publicViewer] },
+  CENTRE: { id: 'g-centre', subGroups: [G.centreUser, G.dst] }
 };
 const ALL_GROUPS = Object.values(G);
 
@@ -64,6 +67,7 @@ function setup(t, {
   useEnv(t, {
     DEMI_CENTRE_KC_READ_CLIENT_ID: 'demi-centre-read',
     DEMI_CENTRE_KC_MANAGE_CLIENT_ID: 'demi-centre-manage',
+    DEMI_CENTRE_KC_SUBMIT_CLIENT_ID: 'demi-centre-submit',
     DEMI_CENTRE_SUBMIT_API_URL: SUBMIT_URL,
     DEMI_CENTRE_MAIL: 'true',
     ...env
@@ -72,6 +76,7 @@ function setup(t, {
     [TRACK_ADMIN, [G.track, G.trackAdmin]],
     [PUBLIC_ADMIN, [G.publicAdmin]],
     [DST_ADMIN, [G.dst]],
+    [OTHER_DST_ADMIN, [G.dst, G.track, G.trackViewer]],
     [STAFF, [...staffGroups]],
     [OTHER_STAFF, [G.track, G.trackViewer]],
     [SERVICE_ACCOUNT, [G.track]]
@@ -79,7 +84,9 @@ function setup(t, {
   const users = {
     [STAFF]: { id: STAFF, username: 'b1guid@idir', firstName: 'Sam', lastName: 'Staff', email: 'staff@example.test' },
     [OTHER_STAFF]: { id: OTHER_STAFF, username: 'b2guid@idir', email: 'other@example.test' },
-    [SERVICE_ACCOUNT]: { id: SERVICE_ACCOUNT, username: 'service-account-demi', email: '' }
+    [SERVICE_ACCOUNT]: { id: SERVICE_ACCOUNT, username: 'service-account-demi', email: '' },
+    [DST_ADMIN]: { id: DST_ADMIN, username: 'a3guid@idir', email: 'dst@example.test' },
+    [OTHER_DST_ADMIN]: { id: OTHER_DST_ADMIN, username: 'a4guid@idir', email: 'dst2@example.test' }
   };
   const store = new Map(requests.map(row => [row.id, row]));
 
@@ -226,7 +233,7 @@ test('revoke removes every subgroup of the app and keeps the app group mapping',
   assert.deepStrictEqual(audits.map(event => [event.action, event.targetId]), [['centre.access.revoke', STAFF]]);
 });
 
-test('a Track revoke asks Submit to drop the staff work of the target username with the manage token', async (t) => {
+test('a Track revoke asks Submit to drop the staff work of the target username with the submit token', async (t) => {
   const { submitCalls: calls } = setup(t);
 
   await revoke(TRACK_ADMIN, STAFF, 'epic_track');
@@ -234,10 +241,10 @@ test('a Track revoke asks Submit to drop the staff work of the target username w
   assert.strictEqual(calls.length, 1);
   assert.strictEqual(calls[0].url, `${SUBMIT_URL}/api/staff-user-works/user/b1guid%40idir`);
   assert.strictEqual(calls[0].init.method, 'DELETE');
-  assert.strictEqual(calls[0].init.headers.Authorization, 'Bearer manage-token');
+  assert.strictEqual(calls[0].init.headers.Authorization, 'Bearer submit-token');
 });
 
-test('a Submit grant creates the Submit staff user with the manage token', async (t) => {
+test('a Submit grant creates the Submit staff user with the submit token', async (t) => {
   const { submitCalls: calls } = setup(t, { submit: () => ({ status: 201 }) });
 
   const res = await grant(DST_ADMIN, STAFF, { appName: 'epic_submit', groupName: 'STAFF' });
@@ -245,7 +252,7 @@ test('a Submit grant creates the Submit staff user with the manage token', async
   assert.strictEqual(res.statusCode, 204);
   assert.strictEqual(calls[0].url, `${SUBMIT_URL}/api/staff/staff-user/`);
   assert.deepStrictEqual(calls[0].body, { email: 'staff@example.test', group_name: 'SUBMIT/STAFF' });
-  assert.strictEqual(calls[0].init.headers.Authorization, 'Bearer manage-token');
+  assert.strictEqual(calls[0].init.headers.Authorization, 'Bearer submit-token');
 });
 
 test('a failing Submit call does not fail the revoke', async (t) => {
@@ -258,16 +265,22 @@ test('a failing Submit call does not fail the revoke', async (t) => {
   assert.ok(warnings.includes('[demi-api] centre submit failed op=remove-staff-work status=503'));
 });
 
-test('with no Submit URL the grant succeeds, sends nothing to Submit and logs the skip', async (t) => {
-  const { held, warnings, submitCalls: calls } = setup(t, { env: { DEMI_CENTRE_SUBMIT_API_URL: '' } });
+for (const [reason, env] of [
+  ['submit-off', { DEMI_CENTRE_SUBMIT_API_URL: '' }],
+  ['submit-url-not-https', { DEMI_CENTRE_SUBMIT_API_URL: 'http://submit.example.test' }],
+  ['submit-client-unset', { DEMI_CENTRE_KC_SUBMIT_CLIENT_ID: '' }]
+]) {
+  test(`with ${reason} the grant succeeds, sends nothing to Submit and logs the skip`, async (t) => {
+    const { held, warnings, submitCalls: calls } = setup(t, { env });
 
-  const res = await grant(DST_ADMIN, STAFF, { appName: 'epic_submit', groupName: 'STAFF' });
+    const res = await grant(DST_ADMIN, STAFF, { appName: 'epic_submit', groupName: 'STAFF' });
 
-  assert.strictEqual(res.statusCode, 204);
-  assert.ok(held(STAFF).includes('/SUBMIT/STAFF'));
-  assert.strictEqual(calls.length, 0);
-  assert.ok(warnings.includes('[demi-api] centre submit skipped reason=submit-off op=create-staff-user'));
-});
+    assert.strictEqual(res.statusCode, 204);
+    assert.ok(held(STAFF).includes('/SUBMIT/STAFF'));
+    assert.strictEqual(calls.length, 0);
+    assert.ok(warnings.includes(`[demi-api] centre submit skipped reason=${reason} op=create-staff-user`));
+  });
+}
 
 test('a grant with a pending request for that user approves it and mails the grant', async (t) => {
   const { store, sent, audits } = setup(t, { requests: [request('epic_track', STAFF, '2026-12-01T00:00:00.000Z')] });
