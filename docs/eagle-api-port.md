@@ -151,6 +151,8 @@ Each ported route's entry also carries a role column, which the test checks agai
 
 - The document consumer PUTs a row whose `eagleId` was linked by staff, or whose create has landed. A minted row whose create has not landed is POSTed again.
 - A document with no `eagleId` is POSTed to eagle-api's `POST /document/stored` under a minted id, as JSON, only when `SYNC_OUT_EAGLE_NATIVE_ENABLED` is `true`. The body holds the PUT fields plus `project`, `internalURL`, `documentFileName`, `internalExt` and `passedAVCheck`. eagle-api points its record at the object DEMI stored, so no bytes are sent.
+- The create body holds the row's `documentSource` when it is set. A blank, `null` or absent source sends no key. eagle-api's PUT ignores the field, so the create is its only send.
+- eagle-api answers 400 for an unknown source, a source that does not fit the parent, or a notification parent with no source.
 - A document under a notification also sends its `documentAuthor`, because eagle-api's PUT ignores the field and cannot add it later. A comment attachment sends none, because there the field holds the commenter's name.
 - `documentFileName` is the row's `documentFileName`, else its `displayName`, else the `s3Key` file name. `internalExt` is `fileExt`, else the `s3Key` extension. A row with no `s3Key`, or no type in `fileExt` or the `s3Key`, makes no call and fails.
 - The create body never holds `edrmsRecordNumber`, because eagle-api's unique sparse index on it would collide on two empty strings.
@@ -237,7 +239,7 @@ Each ported route's entry also carries a role column, which the test checks agai
 | Option | Effect |
 |---|---|
 | `--kind <kind>` | One kind: `comment`, `commentPeriod`, `document`, `notification`, `organization`, `project` or `update`. Default: all seven. |
-| `--eagle-notification-documents` | Set it when the deployed eagle-api accepts a notification as a document's parent. Without it a document under a notification is `would-fail`. |
+| `--eagle-notification-documents` | Set it when the deployed eagle-api accepts a notification as a document's parent and stores the sent `documentSource`. With it, a document stores its sent source. One with an unknown source, a source that does not fit its parent, or no source under a notification is `would-fail`. Without it a document under a notification is `would-fail`, and one under a project stores a blank source. |
 | `--json` | Prints one JSON array on stdout, one entry per kind. |
 | `--help` | Prints the usage and exits 0. |
 

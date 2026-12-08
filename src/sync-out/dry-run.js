@@ -11,6 +11,7 @@ const { refId } = require('../seed/transform');
 const { logger } = require('../utils/logger');
 const { COMMENT, COMMENT_PERIOD, DOCUMENT, NOTIFICATION, ORGANIZATION, PROJECT, UPDATE } = require('./kinds');
 const { consumersOf } = require('./index');
+const { documentSourceOf } = require('./dry-run-source');
 const eagle = require('./eagle');
 
 const TAG = '[sync-out dry run]';
@@ -84,10 +85,8 @@ async function parentOf(state, { kind }, body) {
     return { refused: refusal(400, `comment period ${body.period} does not exist`) };
   }
   if (kind !== DOCUMENT) return {};
-  if (await lookup(state, 'Project', body.project)) return { fields: { documentSource: '', isFeatured: false } };
-  if (!await lookup(state, 'ProjectNotification', body.project)) return { refused: refusal(400, `project ${body.project} does not exist`) };
-  if (!state.notificationDocuments) return { refused: refusal(400, 'this eagle-api accepts only a project parent') };
-  return { fields: { documentSource: 'PROJECT-NOTIFICATION', isFeatured: false } };
+  const { refused, documentSource } = await documentSourceOf(state, body, schema => lookup(state, schema, body.project));
+  return refused ? { refused: refusal(400, refused) } : { fields: { documentSource, isFeatured: false } };
 }
 
 async function createRecord(state, route, query, body) {

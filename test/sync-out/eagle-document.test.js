@@ -450,7 +450,7 @@ test('sync-out of documents to Eagle', async (t) => {
     assert.deepStrictEqual(result, { status: 'sent', eagleId: row.eagleId });
   });
 
-  await t.test('a row with no fileExt or documentFileName POSTs its name and type from displayName and s3Key, and nothing Eagle sets itself',
+  await t.test('a row with no fileExt, documentFileName or documentSource POSTs its name and type from displayName and s3Key, and nothing Eagle sets itself',
     async (tt) => {
       useEnv(tt, NATIVE_ENV);
       const store = wireStore(tt, nativeRow());
@@ -467,7 +467,7 @@ test('sync-out of documents to Eagle', async (t) => {
         internalExt: 'pdf',
         passedAVCheck: false,
         _id: store.row.eagleId
-      }, 'no edrmsRecordNumber, mimeType, internalMime or documentSource');
+      }, 'no edrmsRecordNumber, mimeType or internalMime, and no documentSource the row lacks');
     });
 
   await t.test('a row with a documentFileName POSTs that file name, not its displayName', async (tt) => {

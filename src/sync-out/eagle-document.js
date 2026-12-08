@@ -161,7 +161,10 @@ const authorFor = (row, parent) => (parent.kind === NOTIFICATION && row.document
   ? { documentAuthor: row.documentAuthor }
   : {});
 
-/** The create body for `/document/stored`. eagle-api's download needs both the file name and the type. */
+/**
+ * The create body for `/document/stored`. eagle-api's download needs both the file name and the type. The source is
+ * sent only as stored; eagle-api's PUT ignores it, so it is set here or never.
+ */
 const storedBodyFor = (row, parent) => ({
   ...bodyFor(row),
   project: parent.eagleId,
@@ -169,6 +172,7 @@ const storedBodyFor = (row, parent) => ({
   documentFileName: row.documentFileName || row.displayName || path.posix.basename(row.s3Key),
   internalExt: internalExtOf(row),
   passedAVCheck: row.scanStatus === 'clean',
+  ...(row.documentSource ? { documentSource: row.documentSource } : {}),
   ...authorFor(row, parent)
 });
 
