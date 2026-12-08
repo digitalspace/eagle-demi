@@ -6,12 +6,12 @@
  */
 
 const documents = require('../repositories/documents');
-const projects = require('../repositories/projects');
 const chunks = require('../repositories/chunks');
 const cosmos = require('../db/cosmos-nosql');
 const sources = require('../seed/sources');
 const { resolveListLabel, listRefId } = require('../seed/transform');
 const { systemAccess } = require('../helpers/access-sql');
+const { settleChunks } = require('../jobs/settle-chunks');
 
 const DEFAULT_PAGE_SIZE = 200;
 
@@ -72,13 +72,39 @@ function planPatch(doc, fields, now) {
 }
 
 /**
+ * Settle each document the re-stamp landed on and count its fate in `tally`; one not proved right is named in
+ * `pendingLeftRaised`. Never throws: one document must not stop the run.
+ * @param {object} restamp  what `chunks.reStampAfterWrite` returned for `docs`
+ * @returns {Promise<number>} documents that could not be checked
+ */
+async function settleStamped(repositories, access, docs, restamp, tally, onError) {
+  const walked = new Map(docs.map(doc => [String(doc.id), doc]));
+  let unchecked = 0;
+  for (const id of restamp.stampedDocumentIds) {
+    const doc = walked.get(String(id));
+    try {
+      const { status, reraised } = await settleChunks(repositories, access, doc);
+      if (reraised) tally.pendingLeftRaised.push(String(id));
+      else if (status === 'conflict') tally.pendingConflicts++;
+      else if (status === 'missing') tally.pendingMissed++;
+      else tally.pendingCleared++;
+    } catch (err) {
+      unchecked++;
+      tally.pendingLeftRaised.push(String(id));
+      onError(doc, err);
+    }
+  }
+  tally.pendingLeftRaised.push(...restamp.failedDocumentIds);
+  return unchecked;
+}
+
+/**
  * @param {string[]} argv
  * @param {object} [opts]  test seam: {documents, sources, chunks, bulkVerified, now}
  */
 async function backfill(argv = [], opts = {}) {
   const args = parseArgs(argv);
   const documentsRepo = opts.documents || documents;
-  const projectsRepo = opts.projects || projects;
   const src = opts.sources || sources;
   const chunksRepo = opts.chunks || chunks;
   // documentsRepo, not the module, so an injected repository is also the one written to.
@@ -108,6 +134,7 @@ async function backfill(argv = [], opts = {}) {
     pendingCleared: 0,
     pendingConflicts: 0,
     pendingMissed: 0,
+    settleFailed: 0,
     // Ids, not a count, so they can be repaired.
     pendingLeftRaised: [],
     statusCounts: {},
@@ -134,6 +161,12 @@ async function backfill(argv = [], opts = {}) {
   // partition -> newest pending token, which guards its chunk patches.
   const pendingStampedAt = new Map();
   let reStampErrorsLogged = 0;
+  // console, not the logger: run by hand on the devbox, its output is the report.
+  const errorOf = what => (doc, err) => {
+    if (++reStampErrorsLogged <= chunks.MAX_LOGGED_RESTAMP_ERRORS) {
+      console.error(`[backfill] ${what} failed for ${doc.id}: ${err.message}`);
+    }
+  };
   const reStamp = async (projectId, failedIds = []) => {
     const docs = pendingReStamp.get(projectId) || [];
     const stampedAt = pendingStampedAt.get(projectId);
@@ -143,32 +176,15 @@ async function backfill(argv = [], opts = {}) {
     const result = await chunksRepo.reStampAfterWrite(access, docs, failedIds, {
       // Newer-only: a slow partition cannot put stale values back.
       stampedAt,
-      // console, not the logger: run by hand on the devbox, its output is the report.
-      onError: (doc, err) => {
-        if (++reStampErrorsLogged <= chunks.MAX_LOGGED_RESTAMP_ERRORS) {
-          console.error(`[backfill] chunk re-stamp failed for ${doc.id}: ${err.message}`);
-        }
-      }
+      onError: errorOf('chunk re-stamp')
     });
     summary.documentsReStamped += result.stamped;
     summary.reStampFailedDocuments += result.failedDocuments;
     summary.reStampFailedChunks += result.failedChunks;
     summary.reStampSkipped += result.skipped;
 
-    // Guarded on this run's token: a write that landed meanwhile owns a newer flag, which must stay.
-    const stamped = new Map(docs.map(d => [String(d.id), d]));
-    for (const id of result.stampedDocumentIds) {
-      // The row's own projectId, never the bucket name.
-      const doc = stamped.get(String(id));
-      const outcome = await documentsRepo.setParentFieldsPending(
-        doc.id, doc.projectId, false, { pendingAt: doc.parentFieldsPendingAt });
-      if (outcome.status === 'cleared') summary.pendingCleared++;
-      else if (outcome.status === 'conflict') summary.pendingConflicts++;
-      else summary.pendingMissed++;
-    }
-    // Left raised deliberately: their chunks hold a mix of old and new values, which is the state
-    // the repair exists for.
-    summary.pendingLeftRaised.push(...result.failedDocumentIds);
+    summary.settleFailed += await settleStamped({ documents: documentsRepo, chunks: chunksRepo }, access, docs,
+      result, summary, errorOf('chunk check after the re-stamp'));
   };
   const flush = async (projectId) => {
     const operations = pending.get(projectId) || [];
@@ -188,9 +204,8 @@ async function backfill(argv = [], opts = {}) {
   };
 
   // One query per partition: a cross-partition `ORDER BY` read returns no continuation token, so
-  // paging stops after one page. `''` is a real partition holding documents with no project.
-  const projectPage = await projectsRepo.listVisible(access, {});
-  const partitions = ['', ...projectPage.items.map(p => String(p.id))];
+  // paging stops after one page. Named by the documents: a notification partitions its own.
+  const partitions = await documentsRepo.listDistinctProjectIds(access);
   const expected = await documentsRepo.countVisible(access, { sourceSystem: 'eagle' });
 
   for (const partition of partitions) {
@@ -301,14 +316,14 @@ async function backfill(argv = [], opts = {}) {
   return summary;
 }
 
-/** Non-zero on a partial run: a rejected write, or a walk that missed a partition. */
+/** Non-zero on a partial run: a rejected write, chunks nobody could check, or a walk that missed a partition. */
 function exitCodeFor(summary) {
   const incomplete = summary.expected !== undefined && summary.scanned !== summary.expected;
-  return summary.failed || incomplete ? 1 : 0;
+  return summary.failed || summary.settleFailed || incomplete ? 1 : 0;
 }
 
 module.exports = {
-  parseArgs, listFieldsFor, planPatch, backfill, exitCodeFor, DEFAULT_BATCH
+  parseArgs, listFieldsFor, planPatch, settleStamped, backfill, exitCodeFor, DEFAULT_BATCH
 };
 
 if (require.main === module) {

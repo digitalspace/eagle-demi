@@ -92,7 +92,8 @@ const proponent = (eagleId = ORG_EAGLE_ID) =>
 const message = (overrides = {}) =>
   ({ kind: PROJECT, consumer: 'eagle', id: ROW_ID, projectId: ROW_ID, attempt: 1, ...overrides });
 const run = (msg = message(), maxAttempts = 3) => syncOut.run(msg, { maxAttempts });
-const accept = body => ({ body: { _id: body._id } });
+/** eagle-api stores every new project staff-only. */
+const accept = body => ({ body: { _id: body._id, read: PRIVATE_ACL } });
 const logged = (level, text) => logger[level].mock.calls.filter(c => String(c.arguments[0]).includes(text));
 const rowOf = store => store.rows('projects').find(r => r.id === ROW_ID);
 /** Call a project route on `ROW_ID` as staff; it must answer 200. */
@@ -158,7 +159,7 @@ test('sync-out of DEMI-created projects', async (t) => {
     // A staff edit, as writeRow stores it: the stored row in place, one version on.
     const stored = rowOf(store);
     Object.assign(stored, { name: 'Nicomen Wind Energy (renamed)', syncVersion: stored.syncVersion + 1 });
-    const later = wireEagle(tt, { [`PUT /project/${posted}`]: {} });
+    const later = wireEagle(tt, { [`PUT /project/${posted}`]: { body: { read: PUBLIC_ACL } } });
 
     assert.strictEqual((await run()).status, 'sent');
     assert.deepStrictEqual(keys(later), [`PUT /project/${posted}`], 'no level call: Eagle is already public');
@@ -199,7 +200,7 @@ test('sync-out of DEMI-created projects', async (t) => {
     assert.deepStrictEqual(await run(), { retryQueued: 2 });
     assert.deepStrictEqual(rowOf(store).read, PUBLIC_ACL);
 
-    const retry = wireEagle(tt, { 'PUT *': {} });
+    const retry = wireEagle(tt, { 'PUT *': { body: { read: PRIVATE_ACL } } });
     assert.strictEqual((await run(message({ attempt: 2 }))).status, 'sent');
     assert.deepStrictEqual(keys(retry), [`PUT /project/${posted}`, `PUT /project/${posted}/publish`]);
   });
@@ -292,7 +293,7 @@ test('sync-out of DEMI-created projects', async (t) => {
     wireQueue(tt);
     const expected = await eagleProjectConsumer.bodyFor(row, {});
     const put = `PUT /project/${EAGLE_ID}`;
-    const calls = wireEagle(tt, { [put]: {}, [`${put}/publish`]: {} });
+    const calls = wireEagle(tt, { [put]: { body: { read: PRIVATE_ACL } }, [`${put}/publish`]: {} });
 
     const result = await run();
 
@@ -302,6 +303,37 @@ test('sync-out of DEMI-created projects', async (t) => {
     assert.deepStrictEqual(result, { status: 'sent', eagleId: EAGLE_ID }, 'the same legislation year on both sides sends');
     assert.strictEqual(logged('info', 'sending DEMI-owned Eagle project').length, 1);
   });
+
+  for (const [label, answer] of [['as public', { read: PUBLIC_ACL }], ['with no level', {}]]) {
+    await t.test(`a staff-only project Eagle answers ${label} is unpublished, though the stored copy says staff-only`, async (tt) => {
+      mirrorStore(tt, [ownedProject(), proponent()]);
+      wireQueue(tt);
+      const put = `PUT /project/${EAGLE_ID}`;
+      const calls = wireEagle(tt, { 'PUT *': { body: answer } });
+
+      assert.strictEqual((await run()).status, 'sent');
+
+      assert.deepStrictEqual(keys(calls), [put, `${put}/unpublish`]);
+    });
+  }
+
+  for (const { label, post, eagleRead, level } of [
+    { label: 'answered 409, public in Eagle, unpublishes', post: { status: 409 }, eagleRead: PUBLIC_ACL, level: ['unpublish'] },
+    { label: 'answered 409, staff-only in Eagle, makes no level call', post: { status: 409 }, eagleRead: PRIVATE_ACL, level: [] },
+    { label: 'answered without an id, staff-only in Eagle, makes no level call', post: {}, eagleRead: PRIVATE_ACL, level: [] }
+  ]) {
+    await t.test(`a staff-only project's create ${label}`, async (tt) => {
+      mirrorStore(tt, [nativeProject(), proponent()]);
+      wireQueue(tt);
+      const calls = wireEagle(tt, { 'POST /project': post, 'PUT *': { body: { read: eagleRead } } });
+
+      const { status, eagleId } = await run();
+
+      assert.strictEqual(status, 'sent');
+      const put = `PUT /project/${eagleId}`;
+      assert.deepStrictEqual(keys(calls), ['POST /project', put, ...level.map(action => `${put}/${action}`)]);
+    });
+  }
 
   await t.test('a DEMI-owned Eagle project whose DEMI org has no Eagle id yet sends nothing and fails with the error line',
     async (tt) => {
@@ -401,7 +433,7 @@ test('sync-out of DEMI-created projects', async (t) => {
     }), proponent()]);
     wireQueue(tt);
     const put = `PUT /project/${EAGLE_ID}`;
-    const calls = wireEagle(tt, { [put]: {} });
+    const calls = wireEagle(tt, { [put]: { body: { read: PUBLIC_ACL } } });
 
     await call('deleteProject');
     await call('restoreProject');

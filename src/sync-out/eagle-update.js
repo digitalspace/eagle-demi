@@ -78,7 +78,7 @@ async function send(row, { update }) {
   if (waiting.length) {
     // The engine queues the row again when that record's own send lands (index.js, queueHeldOn).
     logger.warn(`[sync-out eagle] update ${row.id} held: ${waiting.join('; ')}`, { ...logFields, waiting });
-    return { status: 'held' };
+    return { status: 'held', waiting };
   }
 
   if (row.eagleId && await put(s, String(row.eagleId), body, logFields)) {

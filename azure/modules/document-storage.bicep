@@ -1,15 +1,5 @@
-// Document blob storage for DEMI — keyless, per-environment container.
-//
-// WHY A SEPARATE ACCOUNT from the one in api-function-flex.bicep: that account holds Function
-// host state and its keys are listed by the runtime, so shared-key access cannot be switched off
-// there. Documents are the system of record for 60,661 files and get the opposite
-// treatment — no shared keys at all, soft delete, versioning. Storage accounts have no fixed
-// cost, so separating them is free.
-//
-// WHY A CONTAINER PER ENVIRONMENT: today dev's MINIO_HOST is one env-var edit from pointing at
-// prod storage, which is exactly how prod documents get deleted by accident. A container named
-// for its environment, reachable only by that environment's identity, makes the mistake
-// impossible rather than merely discouraged.
+// Separate from the Function host account, whose runtime needs shared keys; this one has none.
+// One container per environment, so a wrong setting cannot reach another environment's documents.
 
 @description('Location for the storage account')
 param location string = resourceGroup().location
@@ -53,15 +43,11 @@ var containerName = names.documents
 var syncStateContainerName = names.syncState
 var privateEndpointName = 'demi-docs-pe-${environmentName}'
 
-// Built-in role definition ids. Data-plane roles for blob storage are NOT usable through the
-// control plane, so they must be assigned here.
-// Storage Blob Data Contributor — read/write blobs.
+// Data-plane roles: control-plane roles grant no blob access.
 var blobDataContributorRoleId = 'ba92f5b4-2d11-453d-a403-e96b0029c9fe'
-// Storage Blob Data Reader — read only.
 var blobDataReaderRoleId = '2a2b9908-6ea1-4ae2-8e65-a410df84e7d1'
-// Storage Blob Delegator — REQUIRED to call getUserDelegationKey. Without it every download
-// link fails to sign, because with shared-key access disabled a user delegation SAS is the only
-// way to issue one. Easy to miss: it is not implied by Data Contributor.
+// Needed for getUserDelegationKey: with shared keys off, a user delegation SAS is the only way to
+// sign a download link, and Data Contributor does not include it.
 var blobDelegatorRoleId = 'db58b8e5-c6ad-4a2a-8342-4190687cbf4a'
 
 resource documentStorage 'Microsoft.Storage/storageAccounts@2023-05-01' = {
@@ -77,9 +63,8 @@ resource documentStorage 'Microsoft.Storage/storageAccounts@2023-05-01' = {
     supportsHttpsTrafficOnly: true
     minimumTlsVersion: 'TLS1_2'
     allowBlobPublicAccess: false
-    // No shared keys. Auth is Entra managed identity only, so there is no account key to leak
-    // from a config file or rotate before go-live. This is what forces the user-delegation-SAS
-    // path in src/storage/azureBlob.js.
+    // Managed identity only, so there is no account key to leak or rotate. Download links are
+    // user delegation SAS (src/storage/azureBlob.js).
     allowSharedKeyAccess: false
     // Browsers, the extraction host and the pdf-title worker follow SAS links to the public endpoint;
     // the API app reaches the private endpoint.
@@ -147,6 +132,37 @@ resource documentsContainer 'Microsoft.Storage/storageAccounts/blobServices/cont
   }
 }
 
+// A deleted or rewritten zip stays as a previous version on a versioned account until something
+// deletes it. Documents keep every previous version, so the rule matches only zips/.
+resource storageLifecycle 'Microsoft.Storage/storageAccounts/managementPolicies@2023-05-01' = {
+  parent: documentStorage
+  name: 'default'
+  properties: {
+    policy: {
+      rules: [
+        {
+          name: 'zip-versions-expiry'
+          enabled: true
+          type: 'Lifecycle'
+          definition: {
+            filters: {
+              blobTypes: ['blockBlob']
+              prefixMatch: ['${documentsContainer.name}/zips/']
+            }
+            actions: {
+              version: {
+                delete: {
+                  daysAfterCreationGreaterThan: 1
+                }
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}
+
 // One zero-byte blob per document key; store-sync keeps its records here so they never add a
 // version or change an etag on a document blob.
 resource syncStateContainer 'Microsoft.Storage/storageAccounts/blobServices/containers@2023-05-01' = {
@@ -157,9 +173,8 @@ resource syncStateContainer 'Microsoft.Storage/storageAccounts/blobServices/cont
   }
 }
 
-// ── Data-plane RBAC ──────────────────────────────────────────────────────────
-// Scoped to the CONTAINER, not the account, so a future analytics or export identity can be
-// granted one container without reaching the others.
+// Data-plane grants are scoped to a container, so another identity can be given one container
+// without reaching the others.
 
 resource apiBlobContributor 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
   scope: documentsContainer
@@ -235,8 +250,7 @@ resource privateEndpoint 'Microsoft.Network/privateEndpoints@2023-09-01' = if (!
   }
 }
 
-// No connection string or key output: there is no key to output, and emitting a secret across a
-// module boundary is what the Cosmos module was corrected for.
+// No connection string or key output: the account has no key.
 output storageAccountName string = documentStorage.name
 output containerName string = documentsContainer.name
 output syncStateContainerName string = syncStateContainer.name

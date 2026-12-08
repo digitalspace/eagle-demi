@@ -168,9 +168,11 @@ test('release-document-takeover', async (t) => {
 
     assert.deepStrictEqual(await release(), { [LISTED.DELETED_IN_EAGLE]: [ID] });
 
-    const { sourceSystem, isDeleted, read, ownRead, isPublished, syncOut: { eagle: out } } = store.doc();
+    const { sourceSystem, isDeleted, read, ownRead, isPublished, parentFieldsPending, parentFieldsPendingAt, syncOut: { eagle: out } } = store.doc();
     assert.deepStrictEqual({ sourceSystem, isDeleted, read, ownRead, isPublished },
       { sourceSystem: 'eagle', isDeleted: true, read: ['staff'], ownRead: ['staff'], isPublished: false });
+    assert.strictEqual(parentFieldsPending, true, 'its chunks are still public');
+    assert.ok(Date.parse(parentFieldsPendingAt) > 0, 'the re-stamp clears the mark on this token');
     assert.ok(!('eagleDeleted' in out));
     assert.strictEqual(readIds(prefix), '');
     assert.deepStrictEqual(readRelease(prefix).map(e => e.listed), [LISTED.DELETED_IN_EAGLE]);
@@ -254,7 +256,7 @@ test('release-document-takeover', async (t) => {
     assert.strictEqual(store.doc().isPublished, true);
   });
 
-  await t.test('a released row published in Eagle and taken over again asks Eagle for its state, then unpublishes', async (tt) => {
+  await t.test('a released row published in Eagle and taken over again is unpublished', async (tt) => {
     useEnv(tt, ENV);
     eagle.clearToken();
     const store = wire(tt, takenOver(['staff'], EAGLE_STAFF, held(UNPUBLISHED)));
@@ -268,8 +270,7 @@ test('release-document-takeover', async (t) => {
     const queued = wireQueue(tt);
     const doc = `/document/${ID}`;
     const calls = wireEagle(tt, {
-      [`GET ${doc}?fields=isFeatured`]: { body: [{ _id: ID, read: EAGLE_PUBLIC, isFeatured: false }] },
-      [`PUT ${doc}`]: {},
+      [`PUT ${doc}`]: { body: { _id: ID, read: EAGLE_PUBLIC, isFeatured: false } },
       [`PUT ${doc}/unpublish`]: {}
     });
     const res = mockRes();
@@ -280,7 +281,7 @@ test('release-document-takeover', async (t) => {
     assert.strictEqual(store.doc().sourceSystem, 'demi');
     await syncOut.run(queued[0].body);
 
-    assert.deepStrictEqual(keys(calls), [`GET ${doc}?fields=isFeatured`, `PUT ${doc}`, `PUT ${doc}/unpublish`]);
+    assert.deepStrictEqual(keys(calls), [`PUT ${doc}`, `PUT ${doc}/unpublish`]);
   });
 
   await t.test('--verify lists a row not re-pushed and a held row whose read changed, and passes a held row at its project cap', async (tt) => {

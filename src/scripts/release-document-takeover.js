@@ -8,15 +8,18 @@
 const fs = require('node:fs');
 const util = require('node:util');
 const documents = require('../repositories/documents');
+const { stampParentFieldsPending } = require('../domain/documents');
 const { systemAccess, levelOfRead, sameAccess } = require('../helpers/access-sql');
 const { eagleBaseAcl } = require('../helpers/eagle-acl');
 const { logger } = require('../utils/logger');
 
 const TAG = '[release-takeover]';
+const RESTAMP = 'node src/scripts/backfill-chunk-parent-fields.js --live --pending';
 const USAGE = [
   'usage: node src/scripts/release-document-takeover.js [--live --out <prefix>]',
   '       node src/scripts/release-document-takeover.js --verify --release-file <prefix>.release.json',
   'Dry run unless --live, which writes <prefix>.ids and <prefix>.release.json; neither may exist yet.',
+  `A released row whose access narrowed still has chunks to re-stamp. After --live, run: ${RESTAMP}`,
   '--verify, after the re-push, lists released rows Eagle has not pushed and held rows whose level changed.',
   'Exit 0 when done, 1 when --verify lists a row, 2 on an error.'
 ].join('\n');
@@ -37,7 +40,7 @@ const LISTED = Object.freeze({
 
 const RELEASE_HOLD_REASON = 'release: level Eagle cannot hold';
 
-/** `syncOut.eagle` state that is stale once Eagle owns the row: a later take-over must ask Eagle again. */
+/** Send state in `syncOut.eagle`. The stripped `published` and `featured` describe an earlier send and must not outlive the take-over. */
 const SEND_STATE = Object.freeze([
   'published', 'featured', 'status', 'claim', 'claimedAt', 'error', 'failedAt', 'failedVersion', 'eagleDeleted'
 ]);
@@ -151,11 +154,15 @@ async function releaseOne({ id, projectId }, live) {
   const current = await documents.readStored(id, projectId);
   if (!current || current.sourceSystem !== 'demi' || !isEagleCopy(current)) return { listed: LISTED.CHANGED };
   const releasedAt = new Date().toISOString();
-  const { listed, row } = judge(current, releasedAt);
-  if (!row) return { listed };
+  const { listed, row: judged } = judge(current, releasedAt);
+  if (!judged) return { listed };
+  // In the same write as the moved `read`, so a run that stops here still leaves the stale chunks findable.
+  const owed = stampParentFieldsPending(current, judged);
+  const row = owed || judged;
   if (live && !await store(row, current._etag)) return { listed: LISTED.CHANGED };
   return {
     listed,
+    owed: Boolean(owed),
     entry: {
       id: String(row.id), projectId: String(row.projectId), listed,
       ownRead: ownReadOf(row), read: row.read, hold: holdOutcome(current, row), releasedAt
@@ -169,14 +176,17 @@ async function run({ live = false, out } = {}) {
   const mode = live ? 'live' : 'dry run';
   const report = {};
   const copies = (await documents.listOwnedCopies(systemAccess())).filter(isEagleCopy);
+  let restamps = 0;
   for (const copy of copies) {
-    const { listed, entry } = await releaseOne(copy, live);
+    const { listed, entry, owed } = await releaseOne(copy, live);
+    if (owed) restamps++;
     logger.info(`${TAG} ${mode}: ${copy.id} ${listed}`, { id: copy.id, projectId: copy.projectId, listed, hold: entry?.hold });
     if (entry) record(entry);
     (report[listed] ||= []).push(String(copy.id));
   }
   const counts = Object.fromEntries(Object.entries(report).map(([listed, ids]) => [listed, ids.length]));
   logger.info(`${TAG} ${mode}: ${copies.length} taken-over document(s) ${JSON.stringify(counts)}`);
+  if (live && restamps > 0) logger.warn(`${TAG} ${restamps} released row(s) have chunks to re-stamp, run: ${RESTAMP}`);
   return report;
 }
 

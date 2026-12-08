@@ -442,7 +442,7 @@ async function reconcile(argv = [], deps = {}) {
     { nativeRows: await projectsRepo.listNative() }).projects);
   // `admit` is the parent gate for BOTH children Eagle hangs off a `project` reference: a document
   // and a comment period. Either may name a `ProjectNotification` there.
-  const { admit } = await documentAdmission(src, projectIndex);
+  const { admit } = await documentAdmission(src, projectIndex, { notifications: notificationsRepo });
   const eagleDocumentIds = new Set();
   const eagleDocumentProject = new Map(); // doc id -> its Eagle project id
   await src.streamEagleDocuments(page => {

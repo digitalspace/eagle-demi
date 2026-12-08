@@ -142,7 +142,7 @@ test('DEMI-owned document writes and deletes', async (t) => {
   await t.test('a staff edit of a sent row raises its version, so the run PUTs the new name', async (tt) => {
     wireStore(tt, [{ container: 'documents', ...demiRow() }]);
     const queued = wireQueue(tt);
-    const calls = wireEagle(tt, { [PUT]: {} });
+    const calls = wireEagle(tt, { [PUT]: { body: { read: PUBLIC_ACL } } });
 
     const res = await call('updateDocument', { user: STAFF, body: { displayName: 'Final plan' } });
     assert.strictEqual(res.statusCode, 200);
@@ -157,7 +157,7 @@ test('DEMI-owned document writes and deletes', async (t) => {
   await t.test('a staff narrow to level 2 reaches Eagle as an unpublish', async (tt) => {
     wireStore(tt, [{ container: 'documents', ...demiRow() }]);
     const queued = wireQueue(tt);
-    const calls = wireEagle(tt, { [PUT]: {}, [UNPUBLISH]: {} });
+    const calls = wireEagle(tt, { [PUT]: { body: { read: PUBLIC_ACL } }, [UNPUBLISH]: {} });
 
     const res = await level(STAFF, { level: 2, reason: 'withdrawn by the proponent' });
     assert.strictEqual(res.statusCode, 200);
@@ -365,7 +365,7 @@ test('a staff level move of a document', async (t) => {
     await cascadeProjectVisibility('1234', { read: PUBLIC_ACL, isPublished: true }, undefined, { updates: false });
     assert.deepStrictEqual(store.doc().read, readForLevel(4));
     assert.strictEqual(lastIndexEntry().isPublished, true);
-    assert.deepStrictEqual(chunkReads(), [['staff']], 'chunks wait for a repair publish');
+    assert.deepStrictEqual(chunkReads(), [['staff']], 'the cascade leaves the chunks to the re-stamp queue');
   });
 
   await t.test('a publish under a project the caller cannot read is capped, not refused', async (tt) => {

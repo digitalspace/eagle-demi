@@ -30,23 +30,35 @@ function pendingFor(consumer, row) {
 
 const owes = (consumer, row) => pendingFor(consumer, row) && !isStray(consumer, row);
 
+/** The rows `ids` names, or every row when it is null; throws when `rows` lacks one, so a mistyped id queues nothing. */
+function chosenFrom(rows, ids, kind) {
+  if (!ids) return rows;
+  const pendingIds = new Set(rows.map(row => String(row.id)));
+  const unknown = ids.filter(id => !pendingIds.has(id));
+  if (unknown.length) {
+    throw new Error(`${TAG} ${kind}: not on the pending list, so nothing was queued: ${unknown.join(', ')}`);
+  }
+  return rows.filter(row => ids.includes(String(row.id)));
+}
+
 /**
- * List pending rows, re-queue each on `repair`; resolves to `{ kind, listed, queued, failed }` (row ids).
+ * List pending rows, re-queue each (or only `ids`) on `repair`; resolves to `{ kind, listed, queued, failed }` (row ids).
  * `./reconcile.js` registers it per kind as `(options) => reconcile(options, depsFor(kind))`; tests pass stub deps.
  */
-async function reconcile({ repair = false, log = logger } = {}, { kind, repo, consumers, enqueue }) {
+async function reconcile({ repair = false, ids = null, log = logger } = {}, { kind, repo, consumers, enqueue }) {
   const all = await repo.listSyncPending();
   const rows = all.filter(row => consumers.some(c => owes(c, row)));
+  const chosen = chosenFrom(rows, ids, kind);
   const stray = all.filter(row => !rows.includes(row) && consumers.some(c => pendingFor(c, row) && isStray(c, row))).length;
   const report = { kind, listed: rows.map(row => String(row.id)), queued: 0, failed: [] };
   if (repair && !consumers.some(c => c.enabled())) {
     // enqueue skips disabled consumers, so a repair run would queue nothing and still look clean.
-    report.failed = [...report.listed];
+    report.failed = chosen.map(row => String(row.id));
     const needed = consumers.map(c => c.enableSettings.join(' and ')).join(' or ');
     log.warn(`${TAG} ${kind}: needs ${needed} true: --repair queued nothing`,
       { kind, listed: report.listed.length });
   } else if (repair) {
-    for (const row of rows) {
+    for (const row of chosen) {
       try {
         const queued = await enqueue(row, { repair: true, kind });
         if (queued && queued.length) {

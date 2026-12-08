@@ -17,13 +17,12 @@ function findById(id) {
   return documents.getById(systemAccess(), id, undefined, { includeUnscanned: true });
 }
 
-/** Patch `ops` onto the row when `condition` holds; false on a 412 (the condition failed). */
-async function patchWhen(row, ops, condition) {
+/** The row patched with `ops` when `condition` holds, else null. With an `etag` the 412 is thrown: the row may only have moved. */
+async function patchWhen(row, ops, condition, etag) {
   try {
-    await cosmos.patch(documents.CONTAINER, String(row.id), String(row.projectId), ops, condition);
-    return true;
+    return await cosmos.patch(documents.CONTAINER, String(row.id), String(row.projectId), ops, condition, etag);
   } catch (err) {
-    if ((err.code || err.statusCode) === 412) return false;
+    if (!etag && (err.code || err.statusCode) === 412) return null;
     throw err;
   }
 }
@@ -43,19 +42,22 @@ function patchesFor(fields) {
 }
 
 /**
- * Set fields on a row still pending, the status in the last patch, so a failure between patches
- * leaves the row pending for the next tick. False when another writer settled it first.
+ * Set fields on a row still pending, status last, so a failure between patches leaves it pending for the next
+ * tick. False when another writer settled it first; with the `etag` the caller read, any write since throws a 412.
  */
-async function settle(row, fields) {
+async function settle(row, fields, { etag } = {}) {
+  let revision = etag;
   for (const ops of patchesFor(fields)) {
-    if (!(await patchWhen(row, ops, STILL_PENDING))) return false;
+    const saved = await patchWhen(row, ops, STILL_PENDING, revision);
+    if (!saved) return false;
+    revision = etag && saved._etag;
   }
   return true;
 }
 
 /** Record why a publish on release was refused, on a released row only. False when not released. */
-function markPublishRefused(row, reason) {
-  return patchWhen(row, [{ op: 'set', path: '/publishRefused', value: String(reason) }], RELEASED);
+async function markPublishRefused(row, reason) {
+  return Boolean(await patchWhen(row, [{ op: 'set', path: '/publishRefused', value: String(reason) }], RELEASED));
 }
 
 /** Rows still pending that were created before `cutoff` (ISO string). */
