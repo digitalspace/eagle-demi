@@ -271,6 +271,9 @@ param intakeUploadOrigins array = []
 @description('Full origins with scheme, e.g. http://localhost:4200, that may also PUT to the intake account. Ignored on prod.')
 param intakeDevOrigins array = []
 
+@description('Id of the custom role eagle-demi-intake-tag-read-<env>, a fresh GUID per environment. scripts/bootstrap-infra.sh creates the role under this id; rerun it after a change. Required when deployDocumentIntake is true.')
+param intakeTagReaderRoleId string = ''
+
 // ── Extraction job ──
 @description('Storage queue on the API host account the extraction messages go to, e.g. `extract`. Empty sends none and deploys no job.')
 param extractionQueue string = ''
@@ -802,6 +805,7 @@ module documentIntake './modules/document-intake.bicep' = if (deployFoundation &
     allowedOrigins: union(frontendHostNames, intakeUploadOrigins)
     extraOrigins: environmentName == 'prod' ? [] : intakeDevOrigins
     peSubnetId: empty(intakePrivateEndpointSubnetId) ? privateEndpointSubnetId : intakePrivateEndpointSubnetId
+    tagReaderRoleId: intakeTagReaderRoleId
     logsWorkspaceId: observability!.outputs.workspaceId
     actionGroupId: actionGroupId
   }

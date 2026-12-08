@@ -19,6 +19,7 @@ param devboxExists = bool(readEnvironmentVariable('DEVBOX_EXISTS', 'false'))
 // (10.46.52.144/28). Created by a foundation run.
 param deployDocumentIntake = true
 param intakeCapGBPerMonth = 5
+param intakeTagReaderRoleId = 'bbcaaf8d-e6fc-4b02-8498-16eacd032918'
 param intakePrivateEndpointSubnetId = '/subscriptions/7897ceb1-9a86-4639-87d7-7f9ff67142b3/resourceGroups/c4b0a8-test-networking/providers/Microsoft.Network/virtualNetworks/c4b0a8-test-vwan-spoke/subnets/privateEndpoint'
 // The documents endpoint has its own subnet too, `snet-demi-pe-test` (10.46.52.0/28), made by hand
 // because the shared one is full.

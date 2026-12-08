@@ -13,11 +13,15 @@ param deployFoundation = bool(readEnvironmentVariable('DEPLOY_FOUNDATION', 'fals
 param devboxExists = bool(readEnvironmentVariable('DEVBOX_EXISTS', 'false'))
 
 // ── Document intake ───────────────────────────────────────────────────────────────────────────
-// Off until the test rollout passes.
-param deployDocumentIntake = false
+param deployDocumentIntake = true
 param intakeCapGBPerMonth = 25
+param intakeTagReaderRoleId = '7f117eed-69c5-49d7-9396-c5d7e345daa7'
+// Empty: the intake endpoint shares c4b0a8-prod-cond-ext-pe-subnet (privateEndpointSubnetId).
 param intakePrivateEndpointSubnetId = ''
-param intakeUploadOrigins = []
+// eagle-admin uploads from this host PUT straight to the intake account.
+param intakeUploadOrigins = [
+  'projects.eao.gov.bc.ca'
+]
 param intakeDevOrigins = []
 
 // ── Document storage ──────────────────────────────────────────────────────────────────────────
@@ -249,7 +253,7 @@ param searchDefinitionsQueue = ''
 param syncOutQueue = ''
 param syncOutEagleEnabled = false
 param syncOutEagleNativeEnabled = false
-param syncOutEagleDocumentEnabled = false
+param syncOutEagleDocumentEnabled = true
 // Per-kind switches stay off until test has run each kind's cutover.
 param syncOutEagleOrganizationEnabled = false
 param syncOutEagleProjectEnabled = false
