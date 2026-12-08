@@ -55,27 +55,23 @@ async function readPassages(access, parsed) {
   const recovery = await recoverFacets(access, parsed, live);
   const { filter } = indexFilter(INDEX_MAP, recovery.parsed, access, acl);
 
-  const { items, count } = await aiSearch.searchChunks({
+  const { visible, docById, count } = await chunkQuery.searchVisibleChunks(access, {
     filter: recovery.clauses.length ? andOData(filter, ...recovery.clauses) : filter,
     keywords: parsed.q,
     fuzzy: parsed.fuzzy,
     skip: parsed.pageNum * parsed.pageSize,
     top: parsed.pageSize
-  });
-  if (items.length === 0) return { rows: [], count };
-
-  const gated = await chunkQuery.gateChunksByParent(access, items, count);
-  const checked = chunkQuery.checkParents(gated, recovery.checks);
-  const rows = checked.visible.map(chunk => ({
+  }, recovery.checks);
+  const rows = visible.map(chunk => ({
     id: String(chunk.chunkId),
     documentId: String(chunk.documentId),
     projectId: String(chunk.projectId),
     pageNumber: chunk.pageNumber,
     pageNumbered: chunk.pageNumbered === true,
     snippet: chunk.snippet || '',
-    ...parentFields(gated.docById.get(String(chunk.documentId)))
+    ...parentFields(docById.get(String(chunk.documentId)))
   }));
-  return { rows, count: checked.count };
+  return { rows, count };
 }
 
 /**

@@ -14,7 +14,7 @@
   "src/controllers/nosql/update.js": {"complexity":[27]},
   "src/controllers/nosql/user.js": {"complexity":[21]},
   "src/controllers/search-definitions.js": {"complexity":[26]},
-  "src/controllers/search.js": {"complexity":[54,23,21],"max-lines":[692],"max-lines-per-function":[624]},
+  "src/controllers/search.js": {"complexity":[53,23,21],"max-lines":[683],"max-lines-per-function":[615]},
   "src/db/cosmos-nosql.js": {"max-lines":[498]},
   "src/domain/updates.js": {"max-lines":[498]},
   "src/helpers/access-sql.js": {"max-lines":[599]},

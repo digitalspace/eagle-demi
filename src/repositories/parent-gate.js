@@ -2,17 +2,18 @@
 
 /**
  * A row under a parent this caller cannot read is hidden whatever its own `read[]`, as eagle-api's
- * `parentReadMatch` does. Documents gate on notifications only, and a credential grant still opens them.
+ * `parentReadMatch` does. Documents gate on notifications only, chunks on projects too, and a credential
+ * grant still opens both.
  */
 
 const cosmos = require('../db/cosmos-nosql');
-const { canRead, credentialArmClause, isPrivileged } = require('../helpers/access-sql');
-const { credentialGrants, inClause } = require('../helpers/access-odata');
+const { canRead, credentialArmClause, isPrivileged, LEVEL_TOKENS } = require('../helpers/access-sql');
+const { credentialGrants, inClause, quote } = require('../helpers/access-odata');
 const notifications = require('./notifications');
 const { logger } = require('../utils/logger');
 
 /**
- * Eagle ids of parents this caller cannot read. Per access object, so a page and its count share it.
+ * Ids of parents this caller cannot read. Per access object, so a page and its count share it.
  */
 const hiddenParentsByAccess = new WeakMap();
 
@@ -26,13 +27,14 @@ function hiddenParentIds(access) {
   return hiddenSets(access).then(sets => sets.parents);
 }
 
-/** Ids of notifications this caller cannot read: the document half of the gate. */
-function hiddenNotificationIds(access) {
-  if (!access) return Promise.resolve([]);
-  // `canRead` lets a privileged caller read every unsealed notification, so no read is needed.
-  if (isPrivileged(access.roles || [])) return Promise.resolve([]);
-  return hiddenSets(access).then(sets => sets.notifications);
+/** One of the hidden sets, empty for a privileged caller: `canRead` opens every unsealed parent to it, so no read is needed. */
+function hiddenUnlessPrivileged(access, set) {
+  if (!access || isPrivileged(access.roles || [])) return Promise.resolve([]);
+  return hiddenSets(access).then(sets => sets[set]);
 }
+
+/** Row and Eagle ids of notifications this caller cannot read: the document half of the gate. */
+const hiddenNotificationIds = access => hiddenUnlessPrivileged(access, 'notifications');
 
 /**
  * Parent rows cached per process, not each caller's hidden set, so no access field can be missed in
@@ -60,10 +62,10 @@ async function fetchParentRows() {
   // Unfiltered: every parent must be seen to know which a caller may not read.
   const [projectResult, notificationResult] = await Promise.all([
     cosmos.query(projects.CONTAINER, {
-      query: 'SELECT c.id, c.eagleId, c.read FROM c WHERE IS_DEFINED(c.eagleId) AND NOT IS_NULL(c.eagleId)',
+      query: 'SELECT c.id, c.eagleId, c.read FROM c',
       parameters: []
     }, {}),
-    cosmos.query(notifications.CONTAINER, { query: 'SELECT c.id, c.read FROM c', parameters: [] }, {})
+    cosmos.query(notifications.CONTAINER, { query: 'SELECT c.id, c.eagleId, c.read FROM c', parameters: [] }, {})
   ]);
   logger.debug('[updates] parent rows read', {
     projects: projectResult.items.length,
@@ -73,27 +75,42 @@ async function fetchParentRows() {
   return { projectRows: projectResult.items, notificationRows: notificationResult.items };
 }
 
+/** Every id a child may be filed under: an Eagle push names a DEMI-created notification by its Eagle id. */
+const idsOf = notification => [notification.id, notification.eagleId].filter(id => id != null).map(String);
+
+/** A row's own id always hides; its Eagle id does not when a notification the caller reads carries it too. */
+function hiddenNotificationIdsOf(rows, access) {
+  const readable = new Set(rows.filter(n => canRead(n, access, notifications.SCOPE_FIELD)));
+  const shown = new Set([...readable].flatMap(idsOf));
+  const hidden = rows.filter(n => !readable.has(n));
+  return [...new Set(hidden.flatMap(n => idsOf(n).filter(id => id === String(n.id) || !shown.has(id))))];
+}
+
 async function loadHiddenParents(access) {
   const projects = require('./projects');
   const { projectRows, notificationRows } = await cachedParentRows();
 
   // `canRead` is the JS twin of the SQL predicate, applied under the caller's own, untranslated, access.
-  const notificationIds = new Set(notificationRows.map(n => String(n.id)));
-  const hiddenNotifications = notificationRows
-    .filter(n => !canRead(n, access, notifications.SCOPE_FIELD)).map(n => String(n.id));
+  const notificationIds = new Set(notificationRows.flatMap(idsOf));
+  const hiddenNotifications = hiddenNotificationIdsOf(notificationRows, access);
   const hidden = new Set(hiddenNotifications);
   // Hidden only when no row carrying the id is readable, as the label lookup answers. A notification
   // wins an id a Track project also carries (`parent-admit:pickParent`).
-  const readable = new Set(projectRows.filter(p => canRead(p, access, projects.PARTITION_FIELD))
-    .map(p => String(p.eagleId)));
+  const readableRows = new Set(projectRows.filter(p => canRead(p, access, projects.PARTITION_FIELD)));
+  const readable = new Set([...readableRows].map(p => String(p.eagleId)));
   for (const p of projectRows) {
+    if (p.eagleId == null) continue;
     const id = String(p.eagleId);
     if (!readable.has(id) && !notificationIds.has(id)) hidden.add(id);
   }
-  if (hidden.size) {
-    logger.debug('[updates] parent gate', { hiddenParents: hidden.size, hiddenNotifications: hiddenNotifications.length });
+  // DEMI ids, which documents and chunks hold as `projectId`; `parents` holds projects' Eagle ids, as Updates do.
+  const hiddenProjects = projectRows.filter(p => !readableRows.has(p)).map(p => String(p.id));
+  if (hidden.size || hiddenProjects.length) {
+    logger.debug('[updates] parent gate', {
+      hiddenParents: hidden.size, hiddenNotifications: hiddenNotifications.length, hiddenProjects: hiddenProjects.length
+    });
   }
-  return { parents: [...hidden], notifications: hiddenNotifications };
+  return { parents: [...hidden], notifications: hiddenNotifications, projects: hiddenProjects };
 }
 
 /**
@@ -122,10 +139,26 @@ async function notificationFilter(access, documentField) {
   return `(${terms.join(' or ')})`;
 }
 
+/**
+ * The hidden-project term for the chunks index, or null when nothing is hidden. A team member reads
+ * team-level documents under a project row it cannot read, so those chunks stay in.
+ */
+async function chunkProjectFilter(access) {
+  const hidden = await hiddenUnlessPrivileged(access, 'projects');
+  if (hidden.length === 0) return null;
+  const terms = [`not ${inClause('projectId', hidden)}`, ...credentialGrants(access, 'projectId', 'documentId')];
+  // Never the whole project: a closed project's chunk can still carry its old public `read`.
+  if (access.teams?.length) {
+    terms.push(`(read/any(r: r eq ${quote(LEVEL_TOKENS[1])}) and ${inClause('projectId', access.teams)})`);
+  }
+  return `(${terms.join(' or ')})`;
+}
+
 module.exports = {
   hiddenParentIds,
   hiddenNotificationIds,
   notificationCriteria,
   notificationFilter,
+  chunkProjectFilter,
   forgetParents
 };

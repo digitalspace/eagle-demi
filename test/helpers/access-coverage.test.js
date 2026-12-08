@@ -71,10 +71,12 @@ const UNGATED = {
   'projectSummaries.js':
     'A summary row carries no read[] of its own, and needs none: the generator builds it from ' +
     'level-4 documents only (isPublicSource in src/ai/project-summary.js) and the row asserts that ' +
-    'as sourceAccess, which putProjectSummary refuses a record without. So no part of a row is ' +
-    'narrower than its project, and the gate is the PROJECT: both /projects/:id/summary routes ' +
-    're-read the project under the caller\'s access and 404 when it is not readable, exactly as ' +
-    'GET /projects/:id does, and both are behind authMiddleware (asserted below).',
+    'as sourceAccess, which putProjectSummary refuses a record without. A document can close after ' +
+    'that, so the gate is the PROJECT and the DOCUMENTS the record names: both /projects/:id/summary ' +
+    'routes re-read the project under the caller\'s access and 404 when it is not readable, exactly ' +
+    'as GET /projects/:id does, and the GET also reads every named DEMI document through ' +
+    'documents.listByIds under that access and answers 404 no_summary when one is missing. Both ' +
+    'routes are behind authMiddleware (asserted below).',
   'userdata.js':
     'The partition key IS the access rule: every function takes the owner as its first argument ' +
     'and the controller only ever passes the caller\'s own token username, so a row of another ' +

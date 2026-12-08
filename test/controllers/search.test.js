@@ -1200,7 +1200,7 @@ test('Search Controller Tests', async (t) => {
     for (const pageNum of ['0', '1', '2']) {
       const req = {
         query: { dataset: 'DocumentChunk', keywords: 'river', pageSize: '10', pageNum },
-        header: () => null
+        header: () => null, user: { realm_access: { roles: ['sysadmin'] } }
       };
       await searchController.search(req, { json: () => ({}), status: () => ({ json: () => ({}) }) });
     }
@@ -1218,7 +1218,7 @@ test('Search Controller Tests', async (t) => {
 
     const req = {
       query: { dataset: 'DocumentChunk', keywords: 'river', pageSize: '100', pageNum: '1' },
-      header: () => null
+      header: () => null, user: { realm_access: { roles: ['sysadmin'] } }
     };
     await searchController.search(req, { json: () => ({}), status: () => ({ json: () => ({}) }) });
 
