@@ -108,6 +108,19 @@ test('API deploy package', async (t) => {
     assert.deepStrictEqual([...packed].filter(e => e.startsWith('pdf-title/')), []);
   });
 
+  await t.test('does NOT ship openshift/ — cluster RBAC files, not part of the API', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'demi-pkg-openshift-'));
+    const repo = path.join(dir, 'repo');
+    scaffold(repo);
+    fs.mkdirSync(path.join(repo, 'openshift', 'secret-sync'), { recursive: true });
+    fs.writeFileSync(path.join(repo, 'openshift', 'secret-sync', 'rbac-dev.yaml'), '#');
+
+    const packed = packageInto(dir, repo);
+    fs.rmSync(dir, { recursive: true, force: true });
+
+    assert.deepStrictEqual([...packed].filter(e => e.startsWith('openshift/')), []);
+  });
+
   await t.test('does NOT ship public/ — an untracked local build output', () => {
     // Nothing serves it, and zipdeploy merges into wwwroot, so one stale bundle from an operator's
     // working tree would stay there for good.
