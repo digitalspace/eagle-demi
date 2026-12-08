@@ -122,8 +122,8 @@ param deployReconcileDriftAlert = false
 // bulkCleanupSchedule is set here only to move the hour.
 param bulkDownloadsQueue = 'bulk-downloads'
 param deployBulkDownloadPoisonAlert = true
-// Stays at 1 until the upload path is parallel: the archive waits on one upload connection, so extra
-// read buffers only fill and wait (/demi/documents/bulk-download/ "Instance settings").
+// Stays at 1: a higher value has not been measured on the azure backend
+// (/demi/documents/bulk-download/ "Instance settings").
 param bulkFetchConcurrency = 1
 
 // ── Chunk parent-field re-stamping ────────────────────────────────────────────────────────────

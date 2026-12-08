@@ -960,7 +960,7 @@ implementation:
 | API | `demi-api-fc-test` — Functions **Flex Consumption** (FC1) on plan `demi-plan-fc-test`, scale 0-20 instances, 2048 MB each. Manage with `az functionapp` |
 | Database | **Azure Cosmos DB for NoSQL** (`@azure/cosmos`), account `demi-cosmos-test` |
 | Search | **Azure AI Search** `demi-search-test` — Basic, keyless, private endpoint only. Live indexes `chunks`, `projects`, `documents` since the cutover on 2026-08-22. The retired `demi-*` indexes are still present and still indexing — they are the rollback target (`azure/search/README.md`) |
-| Object store | `nrs.objectstore.gov.bc.ca`, bucket `zdspnb`, no key prefix (S3-compatible, `minio` client). Same bucket eagle-api TEST writes to |
+| Object store | Test reads the documents account `demidocstestvymaysch2agd`, container `documents-test` (`azure` backend). The NRS bucket `zdspnb` (`nrs.objectstore.gov.bc.ca`, S3-compatible) stays a full copy kept by store sync. Prod still reads NRS (`minio` backend) |
 | Frontend | React (Vite), built to `frontend/dist`, published to the `$web` container of the `demiweb…` storage account (`azure/modules/static-site.bicep`) and served through the Front Door profile in `eagle-search` |
 | Edge | Azure Front Door Standard, profile `eagle-edge-<env>` — **owned by `eagle-search`**, not by this repo. It supplies TLS, the security headers and the SPA fallback rewrite that `$web` cannot |
 | IaC | Bicep — `azure/main.bicep`, `azure/modules/` |
