@@ -5657,7 +5657,10 @@ paths:
       description: >-
         Move a document on the row plane (docs/rbac-architecture.md §1, "Widening is an act").
         A widen past the project's own level is stored as the document's own level (`ownRead`)
-        and takes effect when the project opens. A project notification parent does not cap; while
+        and takes effect on the document and its search entry when the project opens. The extracted
+        text keeps the project's level, so full-text search, passages and summaries miss it until the
+        same level is sent here again after the project opens (level 4 for a public document). A
+        project notification parent does not cap; while
         the caller cannot read the notification, every read hides the document. At level 2 or below,
         eagle-admin's unpublish or reject reason leaves a read with no ladder token as it is, and its
         audit row records the stored level. A document Eagle sent becomes DEMI's on the move, and

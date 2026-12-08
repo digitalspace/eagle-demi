@@ -404,8 +404,7 @@ async function extractionRowsForProject(access, projectId) {
     [...DEMI_OWNED_FIELDS, ...CHUNK_PARENT_FIELDS, ...PARENT_PENDING_FIELDS, 'read', 'ownRead', 'sourceSystem']);
 }
 
-const OWNED_COPY_FIELDS = ['eagleId', 'projectId', 'read', 'ownRead', 'isPublished', 'isDeleted', 'levelHeldAt',
-  'levelHeldReason', 'levelThreeReleasedAt', 'syncVersion', 'syncOut', 'sources', 'eaglePushedAt'];
+const OWNED_COPY_FIELDS = ['eagleId', 'projectId', 'read', 'ownRead', 'isDeleted', 'levelHeldAt', 'syncVersion', 'syncOut', 'sources'];
 
 /** Every DEMI-owned row, taken over or created here, across partitions. No ORDER BY, as in `listSeededIds`. */
 const ownedCriteria = () => [eq('sourceSystem', 'demi', '@sourceSystem')];
