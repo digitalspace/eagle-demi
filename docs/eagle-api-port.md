@@ -218,9 +218,9 @@ Each ported route's entry also carries a role column, which the test checks agai
 - `test/sync-out/sync-out.test.js`, `eagle-organization.test.js`, `eagle-project.test.js`, `eagle-document.test.js`, `eagle-notification.test.js`, `eagle-update.test.js` and `eagle-comment.test.js` hold the echo tests. Each runs a sync-out send (a create, or a document PUT) and eagle-api's echo through the mirror, answered 2xx, with the DEMI fields and `syncVersion` unchanged and no second send.
 - Comment periods and documents created in DEMI are sent only when `SYNC_OUT_EAGLE_NATIVE_ENABLED` is `true`. Sync-out POSTs them under an id it mints and stores as `eagleId`. A 409 means an earlier POST landed, so it PUTs instead.
 - The switch also stops queued and retried sends. Turn it on only when eagle-api's POST keeps the `_id` DEMI sends and answers a duplicate `_id` with 409. With `SYNC_OUT_EAGLE_DOCUMENT_ENABLED` on, it also needs eagle-api's `POST /document/stored` deployed, or every document create fails.
-- `SYNC_OUT_EAGLE_NOTIFICATION_ENABLED` stays `false` until eagle-api on test answers a duplicate `_id` on `POST /projectNotification` with 409. On a 400 a retried create fails instead of falling through to the PUT.
-- `SYNC_OUT_EAGLE_UPDATE_ENABLED` stays `false` until eagle-api on test answers a duplicate `_id` on `POST /recentActivity` with 409, for the same reason.
-- `SYNC_OUT_EAGLE_COMMENT_ENABLED` is `false` on every environment. Turn it on only where the deployed eagle-api keeps the `_id` DEMI sends on `POST /comment` and answers a duplicate with 409 (eagle-api develop e1e4a6a or later). An older build stores a new id, so every create ends as a stray.
+- `SYNC_OUT_EAGLE_NOTIFICATION_ENABLED` is `true` on test and `false` on prod. Turn it on only where eagle-api answers a duplicate `_id` on `POST /projectNotification` with 409. On a 400 a retried create fails instead of falling through to the PUT.
+- `SYNC_OUT_EAGLE_UPDATE_ENABLED` is `true` on test and `false` on prod. Turn it on only where eagle-api answers a duplicate `_id` on `POST /recentActivity` with 409, for the same reason.
+- `SYNC_OUT_EAGLE_COMMENT_ENABLED` is `true` on test and `false` on prod. Turn it on only where the deployed eagle-api keeps the `_id` DEMI sends on `POST /comment` and answers a duplicate with 409 (eagle-api develop e1e4a6a or later). An older build stores a new id, so every create ends as a stray.
 - If eagle-api stores a native row under another id, the row gets `syncOut.eagle.strayEagleId` and the error line `not re-keyed`. Sync-out then sends nothing for that row. To clear it:
   1. For a staff-only organization, check that the stray is unpublished in Eagle. Sync-out unpublishes it before it stops; the error line `stray Eagle id ... not cleaned up` means that call failed.
   2. Delete the Eagle record `strayEagleId` through eagle-api.
@@ -464,7 +464,8 @@ Decisions:
 - Ownership: a DEMI update or status change of an Eagle-mirrored comment sets `sourceSystem: 'demi'` and stores the comment's own read in `sources.demi.read`: the Eagle copy's read, else the read its status gives. A missing `eaoStatus` becomes `Pending`.
 - Eagle push onto a DEMI-owned comment (`upsertKeepingDemiRows` in `controllers/nosql/comment.js`): 200, and only `eagleId`, `sources.eagle` and Eagle's `commentId` change. Text, status and read stay as DEMI wrote them.
 - The nightly reconcile does not count a taken-over comment as `eagleOnly`, and leaves it out of `aclMismatch`, because DEMI sets its read.
-- Accepted gap: `SYNC_OUT_EAGLE_COMMENT_ENABLED` is `false` on every environment, so a DEMI moderation or a comment created in DEMI never reaches Eagle. Its attachments do: a staff level move takes the attachment over, and the document kind sends it.
+- Accepted gap on prod: `SYNC_OUT_EAGLE_COMMENT_ENABLED` is `true` on test, so a DEMI moderation or a comment created in DEMI reaches Eagle there. On prod it is `false`, so neither reaches Eagle.
+- Attachments do not use the comment switch: a staff level move takes the attachment over, and the document kind sends it. That works on test. On prod `SYNC_OUT_EAGLE_ENABLED` is `false`, so nothing is sent.
 - With the switch on, the queued DEMI row PUTs over newer Eagle edits.
 
 Caller: eagle-admin `CommentService`. `add` uploads attachments to eagle-api, then creates the comment in DEMI with their ids in `documents`. `save` PUTs the comment to DEMI. DEMI moves an attachment on `PUT /documents/:id/level`, level 4 for `Published` and level 2 for `Rejected`, and writes its `eaoStatus` (see Documents).
@@ -577,7 +578,7 @@ Decisions:
 - `notificationThresholdValue` must be a number and `centroid` at most two numbers or strings (Number and Mixed array in the model); any key not in the model is a 400.
 - Ownership: a DEMI PUT, publish or unpublish of an Eagle-mirrored notification sets `sourceSystem: 'demi'`. A later Eagle push (`upsertKeepingDemiRows` in `controllers/nosql/notification.js`) changes only `eagleId` and `sources.eagle`, so DEMI's fields stay.
 - The nightly reconcile leaves a DEMI-owned notification out of the ACL check, because DEMI sets its read.
-- Accepted gap: `SYNC_OUT_EAGLE_NOTIFICATION_ENABLED` is `false`, so a DEMI notification write never reaches Eagle. After a DEMI write, a save through eagle-api stays out of the DEMI row (`upsertKeepingDemiRows`).
+- Accepted gap on prod: `SYNC_OUT_EAGLE_NOTIFICATION_ENABLED` is `true` on test, so a DEMI notification write reaches Eagle there. On prod it is `false`, so the write never reaches Eagle. After a DEMI write, a save through eagle-api stays out of the DEMI row (`upsertKeepingDemiRows`).
 
 Questioned:
 - PUT blanks `pcp`, `isMet`, `metURL`, `dateStarted` and `dateCompleted` when the body leaves them out, though eagle-admin's edit form does not send them. DEMI does not port this: the PUT keeps any field the body leaves out, so a save from eagle-admin never blanks the comment-period fields DEMI owns. A field sent empty still goes to its default, and there is no separate endpoint.
@@ -829,8 +830,8 @@ Eagle push and a DEMI-set level (`merge/project.js`, `repositories/documents.js`
 - A DEMI-set `legislationYear`, or a DEMI year switch, on such a row is also replaced by the next push (`legislationYear` is in `EAGLE_ONLY_FIELDS` in `ownership/project.js`; the push sends its own `currentLegislationYear`).
 - On an owned project, DEMI holds `read`, `legislationYear` and the current year, and an Eagle push changes none of them. Eagle's level stays in `sources.eagle.read`.
 
-Accepted gaps, latent while project sync-out is off on test and prod:
-- Before `SYNC_OUT_EAGLE_PROJECT_ENABLED` goes on, list the owned rows whose `read` and `sources.eagle.read` differ on publicness. The first send of each publishes or unpublishes the Eagle project. A restored row DEMI deleted while unowned joins that list once an Eagle-field PUT takes it over.
+Accepted gaps, live on test where project sync-out is on, latent on prod where it is off:
+- Before `SYNC_OUT_EAGLE_PROJECT_ENABLED` goes on in an environment, list the owned rows whose `read` and `sources.eagle.read` differ on publicness. The first send of each publishes or unpublishes the Eagle project. A restored row DEMI deleted while unowned joins that list once an Eagle-field PUT takes it over.
 - eagle-admin edits made while DEMI holds a delete are dropped. The next send after a restore carries the values from delete time, so once sync-out is on it reverts Eagle edits made in between.
 - Eagle's own copy of a DEMI-deleted project stays live, because a deleted owned row is not sent.
 - Restoring a project Eagle deleted is DEMI-only. The next send PUTs the project Eagle still holds as deleted.
