@@ -234,6 +234,8 @@ test('readForWrite is reached only from the mirror write paths', () => {
     'repositories/users.js',
     // The archive restore: it must see a sealed row's pdfTitle record to refuse or update it.
     'scripts/restore-originals.js',
+    // Clears a parked title: it must see the row's pdfTitle record to refuse or finish it.
+    'scripts/clear-parked-title.js',
     // The List backfill replaces a stored row whatever its level, as every mirror does.
     'scripts/eagle-lists.js',
     // Repair clears `syncOut.<target>.sentVersion` on the row so the worker resends it, sealed or not.
