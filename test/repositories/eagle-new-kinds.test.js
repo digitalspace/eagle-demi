@@ -115,6 +115,8 @@ test('inspections repository', async (t) => {
       return { succeeded: ops.length, failed: 0 };
     });
 
+    // Each parent as stored once its own write or patch landed.
+    t.mock.method(cosmos, 'readItem', async (_c, id) => ({ i1: { read: ['staff', 'idir'] }, e1: { read: ['staff'] } })[id]);
     const result = await inspections.setAclForInspection('i1', ['staff', 'idir']);
     assert.deepStrictEqual(result, { succeeded: 2, failed: 0 });
     assert.deepStrictEqual(patched, [

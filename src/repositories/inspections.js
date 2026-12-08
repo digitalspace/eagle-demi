@@ -6,8 +6,10 @@
  */
 
 const cosmos = require('../db/cosmos-nosql');
-const { canRead, levelOfRead, systemAccess } = require('../helpers/access-sql');
+const { constrainToProject, DELETED_CEILING } = require('./documents');
+const { canRead, levelOfRead, sameAccess, systemAccess } = require('../helpers/access-sql');
 const { cascadeAcl } = require('../helpers/acl-cascade');
+const { logger } = require('../utils/logger');
 const {
   eq, selectWhere, selectFor, pageOptions, upsertItem, readForWriteIn, fetchAll
 } = require('./_sql');
@@ -122,16 +124,39 @@ function sum(a, b) {
   return { succeeded: a.succeeded + b.succeeded, failed: a.failed + b.failed };
 }
 
+/**
+ * Re-derive one level of children from their parent's ACL. No etag shows a parent that closed since `read` was worked
+ * out, so it is read after the patch, as `comments.setAclForPeriod` does. That only narrows; a parent gone allows staff.
+ */
+async function cascadeUnderParent(inspectionId, parentId, readRows, read) {
+  const cascadeUnder = parentRead => cascadeAcl(CONTAINER, inspectionId, readRows, parentRead);
+  const first = await cascadeUnder(read);
+  if (first.rows.length === 0) return first;
+  try {
+    const parent = await cosmos.readItem(CONTAINER, String(parentId), String(inspectionId));
+    const cap = parent && parent.read && parent.read.length ? parent.read : DELETED_CEILING;
+    // The unchanged read is kept as given: capping a sealed read by itself can change its tokens.
+    const narrowed = sameAccess(cap, read) ? read : constrainToProject(read, cap);
+    if (sameAccess(narrowed, read)) return first;
+    logger.warn('[inspections] parent is narrower than the read its children got, narrowing them', { inspectionId, parentId });
+    // One more only: whoever closes the parent after this read runs its own cascade.
+    return await cascadeUnder(narrowed);
+  } catch (err) {
+    logger.error('[inspections] parent not checked after its cascade', { inspectionId, parentId, error: err.message, stack: err.stack });
+    return { ...first, succeeded: 0, failed: first.rows.length };
+  }
+}
+
 /** Re-derive the items of one element from the element's ACL. */
 async function setAclForElement(inspectionId, elementId, read) {
-  const { succeeded, failed } = await cascadeAcl(CONTAINER, inspectionId,
+  const { succeeded, failed } = await cascadeUnderParent(inspectionId, elementId,
     () => aclRows(inspectionId, KINDS.ITEM, { elementId }), read);
   return { succeeded, failed };
 }
 
 /** Re-derive every element from the inspection's ACL, then every item from its element's new one. */
 async function setAclForInspection(inspectionId, read) {
-  const elements = await cascadeAcl(CONTAINER, inspectionId, () => aclRows(inspectionId, KINDS.ELEMENT), read);
+  const elements = await cascadeUnderParent(inspectionId, inspectionId, () => aclRows(inspectionId, KINDS.ELEMENT), read);
   let total = { succeeded: elements.succeeded, failed: elements.failed };
   for (const element of elements.rows) {
     total = sum(total, await setAclForElement(inspectionId, element.id, element.read));

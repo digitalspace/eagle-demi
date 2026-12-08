@@ -11,6 +11,7 @@ const assert = require('node:assert');
 const cosmos = require('../../src/db/cosmos-nosql');
 const comment = require('../../src/domain/comments');
 const period = require('../../src/domain/comment-periods');
+const inspections = require('../../src/repositories/inspections');
 const { runCascade } = require('../../src/domain/project-cascade');
 const { ctxFor } = require('../helpers/domain-ctx');
 const {
@@ -57,16 +58,19 @@ test('a project opens while staff close something under it', async (t) => {
   });
 });
 
-// Groups and inspections have no staff route that closes one, so the other writer is a mirror push.
-test('a group or inspection row a push closes while its project opens stays closed', async (t) => {
-  const chain = (id, kind, over) => ({
+/** One inspection, its element and that element's item, staff-only with public as their own read. */
+const inspectionChain = () => [['i1', 'Inspection'], ['e1', 'InspectionElement'], ['it1', 'InspectionItem', { element: 'e1' }]]
+  .map(([id, kind, over]) => ({
     container: 'inspections', id, kind, inspection: 'i1', projectId: '207', read: STAFF_ONLY,
     sources: { eagle: { read: OWN_PUBLIC } }, ...over
-  });
+  }));
+
+// Groups and inspections have no staff route that closes one, so the other writer is a mirror push.
+test('a group or inspection row a push closes while its project opens stays closed', async (t) => {
   const rows = () => [
     projectRow(PUBLIC),
     { container: 'groups', id: 'g1', projectId: '207', read: STAFF_ONLY, sources: { eagle: { read: OWN_PUBLIC } } },
-    chain('i1', 'Inspection'), chain('e1', 'InspectionElement'), chain('it1', 'InspectionItem', { element: 'e1' })
+    ...inspectionChain()
   ];
   // Patch `nth` of the container carries the row: the chain goes inspection, element, item.
   const cases = [['groups', 'g1', 1], ['inspections', 'i1', 1], ['inspections', 'e1', 2], ['inspections', 'it1', 3]];
@@ -82,6 +86,58 @@ test('a group or inspection row a push closes while its project opens stays clos
       assert.deepStrictEqual(store.row(container, id).read, STAFF_ONLY);
     });
   }
+});
+
+test('an inspection or element that closes after the project cascade opened it', async (t) => {
+  const reads = store => Object.fromEntries(store.rows('inspections').map(row => [row.id, row.read]));
+  /** Runs `writer` before the project cascade reads the children at `level`: 1 for elements, 2 for items. */
+  const beforeChildren = (store, level, writer) => {
+    // Two reads come first, the project's list and the inspection's own row; each level is one more.
+    for (let read = 1; read < 2 + level; read++) store.before('query', 'inspections', () => {});
+    store.before('query', 'inspections', writer);
+  };
+  /** An Eagle push that closes the row: it is stored staff-only, then its own cascade runs. */
+  const close = async (store, id, cascadeUnder) => {
+    const stored = store.row('inspections', id);
+    assert.deepStrictEqual(stored.read, PUBLIC, 'the project cascade had opened it');
+    await cosmos.upsert('inspections', { ...stored, read: STAFF_ONLY, sources: { eagle: { read: ['staff', 'sysadmin'] } } });
+    await cascadeUnder();
+  };
+
+  await t.test('the inspection: its element and item end staff-only', async (t) => {
+    const store = writeRaceStore(t, [projectRow(PUBLIC), ...inspectionChain()]);
+    beforeChildren(store, 1, () => close(store, 'i1', () => inspections.setAclForInspection('i1', STAFF_ONLY)));
+
+    assert.strictEqual(await cascade(store), null);
+
+    assert.deepStrictEqual(reads(store), { i1: STAFF_ONLY, e1: STAFF_ONLY, it1: STAFF_ONLY });
+  });
+
+  await t.test('the element: its item ends staff-only and the inspection stays open', async (t) => {
+    const store = writeRaceStore(t, [projectRow(PUBLIC), ...inspectionChain()]);
+    beforeChildren(store, 2, () => close(store, 'e1', () => inspections.setAclForElement('i1', 'e1', STAFF_ONLY)));
+
+    assert.strictEqual(await cascade(store), null);
+
+    assert.deepStrictEqual(reads(store), { i1: PUBLIC, e1: STAFF_ONLY, it1: STAFF_ONLY });
+  });
+
+  await t.test('an inspection that cannot be read after its elements were patched counts them as failed', async (t) => {
+    const store = writeRaceStore(t, [projectRow(PUBLIC), ...inspectionChain()]);
+    store.before('readItem', 'inspections', () => { throw new Error('throttled'); });
+
+    assert.match(await cascade(store), /inspections were not fully updated/);
+  });
+
+  await t.test('a push that seals an inspection carries its own read to the chain unchanged', async (t) => {
+    const sealed = ['compliance', 'sysadmin'];
+    const [inspection, ...children] = inspectionChain();
+    const store = writeRaceStore(t, [{ ...inspection, read: sealed }, ...children]);
+
+    await inspections.setAclForInspection('i1', sealed);
+
+    assert.strictEqual(store.calls('bulkVerified', 'inspections'), 2, 'one patch per level, no second pass');
+  });
 });
 
 test('a row other writers move on every pass', async (t) => {
