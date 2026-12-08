@@ -745,24 +745,23 @@ test('reconcile', async (t) => {
       assert.match(report(summary), /misfiledParent \(mirrored, but stored under a parent.*\): 1 — CP-pn/);
     });
 
-  // A period the rule DOES place where it sits reports nothing, or every clean run would alert.
-  await t.test('a period under the notification partition is not misfiled', async () => {
-    const summary = await reconcile([], makeDeps({
-      sources: stubSources({}, {
-        ...EAGLE_BY_DATASET,
-        CommentPeriod: [{ _id: 'CP1', project: 'P1' }, { _id: 'CP-pn', project: 'N1' }]
-      }),
-      commentPeriods: {
-        listEveryByProject: async (projectId, access) => {
-          assertSystem(access);
-          return ({ ...PERIOD_ROWS, N1: [{ id: 'CP-pn', projectId: 'N1' }] })[projectId] || [];
-        }
-      }
-    }));
+  // A period the rule DOES place where it sits reports nothing, or every clean run would alert. Eagle names
+  // the notification N1 in both cases; one created in DEMI holds its periods under its own id.
+  for (const row of [{ id: 'N1' }, { id: 'n-demi', sourceSystem: 'demi', eagleId: 'N1' }]) {
+    await t.test(`a period under the notification partition ${row.id} is not misfiled`, async () => {
+      const periods = { ...PERIOD_ROWS, [row.id]: [{ id: 'CP-pn', projectId: row.id }] };
+      const summary = await reconcile([], makeDeps({
+        sources: stubSources({}, {
+          ...EAGLE_BY_DATASET, CommentPeriod: [{ _id: 'CP1', project: 'P1' }, { _id: 'CP-pn', project: 'N1' }]
+        }),
+        notifications: { ...makeDeps().notifications, listEvery: async () => [row] },
+        commentPeriods: { listEveryByProject: async projectId => periods[projectId] || [] }
+      }));
 
-    assert.deepStrictEqual(summary.commentPeriods.misfiledParent, []);
-    assert.strictEqual(summary.drift, 5);
-  });
+      assert.deepStrictEqual(summary.commentPeriods.misfiledParent, []);
+      assert.strictEqual(summary.drift, 5);
+    });
+  }
 
   await t.test('a period under a native project holding its Eagle id is not misfiled', async () => {
     const native = { id: '1234', eagleId: 'P2', sourceSystem: 'track', sources: {} };
@@ -1007,7 +1006,7 @@ test('the admission rule is seed-nosql\'s own', async (t) => {
     const { projects: registry } = buildRegistry(src.loadTrackProjects(), EAGLE_PROJECTS);
     // seed-nosql's own exported rule, over the registry seed-nosql builds. A copied rule in
     // reconcile-eagle.js disagreed with it on D6 and nothing caught it.
-    const { admit } = await documentAdmission(src, buildProjectIndex(registry));
+    const { admit } = await documentAdmission(src, buildProjectIndex(registry), makeDeps());
     const summary = await reconcile([], makeDeps());
 
     assert.strictEqual(admit('track-dangling'), '354', 'the dangling-guid class must resolve');
@@ -1022,7 +1021,7 @@ test('the admission rule is seed-nosql\'s own', async (t) => {
   await t.test('a Track project holding a notification id does not claim its children', async () => {
     const shadowTrack = [{ track_project_id: 353, name: 'Shadow', epic_guid: 'N1' }];
     const index = buildProjectIndex(buildRegistry(shadowTrack, EAGLE_PROJECTS).projects);
-    const { admit } = await documentAdmission(stubSources(), index);
+    const { admit } = await documentAdmission(stubSources(), index, makeDeps());
 
     assert.strictEqual(index.resolve('N1'), '353',
       'the registry does resolve it — that is what makes the precedence load-bearing');

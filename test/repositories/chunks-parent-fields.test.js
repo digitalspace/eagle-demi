@@ -15,6 +15,7 @@ const { systemAccess } = require('../../src/helpers/access-sql');
 const DOCUMENT = {
   id: 'docA',
   projectId: '207',
+  read: ['staff', 'idir', 'public'],
   typeId: '5cf00c03a266b7e1877504db',
   milestoneId: '5cf00c03a266b7e1877504ef',
   projectPhaseId: '5cf00c03a266b7e1877504f0',
@@ -185,7 +186,7 @@ test('chunks.setParentFieldsForDocument', async (t) => {
     }
   });
 
-  await t.test('sets every parent field and the version on each chunk', async () => {
+  await t.test('sets every parent field, the version and the ACL on each chunk', async () => {
     const sent = stubPatch(t, ['docA::p1::c0']);
 
     await chunks.setParentFieldsForDocument(systemAccess(), 'docA', DOCUMENT);
@@ -199,6 +200,8 @@ test('chunks.setParentFieldsForDocument', async (t) => {
       { op: 'set', path: '/projectPhaseId', value: DOCUMENT.projectPhaseId },
       { op: 'set', path: '/documentAuthorTypeId', value: DOCUMENT.documentAuthorTypeId },
       { op: 'set', path: '/parentFieldsVersion', value: chunks.CHUNK_PARENT_FIELDS_VERSION },
+      { op: 'set', path: '/read', value: DOCUMENT.read },
+      { op: 'set', path: '/isPublished', value: true },
       { op: 'set', path: '/itemHash', value: null }
     ]);
   });
@@ -284,9 +287,10 @@ test('a guarded re-stamp only overwrites chunks older than itself', async (t) =>
     // the guard passes for all of them, which is the last-writer-wins it replaced.
     assert.deepStrictEqual(opsOf(sent)[0].resourceBody.operations.at(-1),
       { op: 'set', path: '/parentStampedAt', value: STAMPED_AT });
+    // Ten paths, the most Cosmos takes in one patch: an eleventh fails every re-stamp.
     assert.deepStrictEqual(opsOf(sent)[0].resourceBody.operations.map(op => op.path),
       ['/projectId', '/typeId', '/milestoneId', '/projectPhaseId', '/documentAuthorTypeId',
-        '/parentFieldsVersion', '/itemHash', '/parentStampedAt']);
+        '/parentFieldsVersion', '/read', '/isPublished', '/itemHash', '/parentStampedAt']);
   });
 
   await t.test('a 412 is "already newer", counted apart from a failure', async () => {
@@ -510,7 +514,7 @@ test('chunks.reStampAfterWrite', async (t) => {
     assert.strictEqual(sent.length, 1);
     assert.deepStrictEqual(sent[0].operations[0].resourceBody.operations.map(op => op.path),
       ['/projectId', '/typeId', '/milestoneId', '/projectPhaseId', '/documentAuthorTypeId',
-        '/parentFieldsVersion', '/itemHash']);
+        '/parentFieldsVersion', '/read', '/isPublished', '/itemHash']);
     t2.mock.restoreAll();
   });
 });
@@ -554,7 +558,7 @@ test('chunks.setAclForDocument still writes read[] and its isPublished mirror', 
 test('chunks.parentFieldRowsForDocument', async (t) => {
   t.afterEach(() => t.mock.restoreAll());
 
-  await t.test('reads the ids and the four fields, and nothing else', async () => {
+  await t.test('reads the ids, the ACL and the parent fields, and nothing else', async () => {
     // The backfill makes this read ONCE PER DOCUMENT over ~61k documents, so the projection is the
     // whole cost. `content` in it would pull the corpus back through the script.
     let spec = null;
@@ -567,7 +571,7 @@ test('chunks.parentFieldRowsForDocument', async (t) => {
     await chunks.parentFieldRowsForDocument(systemAccess(), 'docA');
 
     assert.strictEqual(spec.query.split(' FROM ')[0].replace('SELECT ', ''),
-      ['c.id', ...chunks.CHUNK_PARENT_FIELDS.map(f => `c.${f}`), 'c.parentFieldsVersion'].join(', '),
+      ['c.id', 'c.read', ...chunks.CHUNK_PARENT_FIELDS.map(f => `c.${f}`), 'c.parentFieldsVersion'].join(', '),
       'the version has to come back or every row reads as unstamped and the backfill never ends');
     assert.strictEqual(options.partitionKey, 'docA',
       'a cross-partition read per document would scan 1.1M chunks each time');

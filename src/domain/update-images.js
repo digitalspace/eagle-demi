@@ -8,6 +8,7 @@
 const documents = require('../repositories/documents');
 const chunks = require('../repositories/chunks');
 const updates = require('../repositories/updates');
+const { settleAclWrite } = require('./documents');
 const aiSearch = require('../search/ai-search');
 const { systemAccess, levelOfRead, readForLevel } = require('../helpers/access-sql');
 const { auditEvent } = require('../utils/audit');
@@ -46,7 +47,11 @@ async function moveImage(ctx, doc, level, updateId, etag) {
     { levelHeldAt: documents.levelHoldAfter(doc, level, null), etag });
   const read = saved && Array.isArray(saved.read) && saved.read.length ? saved.read : readForLevel(level);
   await aiSearch.writeAcls(aiSearch.indexes().documents, [{ id: doc.id, read, isPublished: level === PUBLIC_LEVEL }]);
-  await chunks.setAclForDocument(systemAccess(), doc.id, read);
+  try {
+    await chunks.setAclForDocument(systemAccess(), doc.id, read);
+  } finally {
+    await settleAclWrite({ ...doc, ...saved });
+  }
   auditEvent(ctx.req, {
     action: level === PUBLIC_LEVEL ? 'record.widen' : 'record.narrow',
     targetType: 'document',
@@ -117,7 +122,7 @@ async function publishFor(ctx, row, parentId, parentOpen) {
   try {
     const docs = await publishable(row, parentId);
     if (parentOpen && docs.length && !(await parentOpen())) {
-      logger.info('[Update Images] parent no longer public, images left as they are', { updateId: row.id });
+      logger.info('[Update Images] update or its parent no longer public, images left as they are', { updateId: row.id });
       return published;
     }
     for (const doc of docs) {

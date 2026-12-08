@@ -1242,7 +1242,7 @@ test('seed --reconcile end to end', async (t) => {
         deleteById: async (id, projectId) => { moved.push(`${projectId}|${id}`); return true; }
       },
       boundaries: { bulkUpsertForType: async () => ({ succeeded: 0, failed: 0, statusCounts: {} }) },
-      links: { create: async (record) => record }
+      links: { create: async (record) => record }, notifications: { listEvery: async () => [] }
     };
     const moved = [];
     const purge = {
@@ -2031,7 +2031,7 @@ test('--reconcile refuses a surplus over the ceiling', async (t) => {
         countSeededIds: async () => docRows.length
       },
       boundaries: { bulkUpsertForType: async () => ({ succeeded: 0, failed: 0, statusCounts: {} }) },
-      links: { create: async (record) => record }
+      links: { create: async (record) => record }, notifications: { listEvery: async () => [] }
     };
     const purge = {
       purgeDocument: async (row) => { purged.documents.push(`${row.projectId}|${row.id}`); }
@@ -2197,9 +2197,9 @@ test('a re-seed carries extraction state forward', async (t) => {
         listNative: async () => []
       },
       documents: {
-        // The REAL raise. A fake returning a constant would let a seed that re-uses the token
-        // already on the row pass, and that is the bug the strictly-greater rule exists for.
+        // The REAL raise: a constant would pass a seed that re-uses the token already on the row.
         pendingRaiseOps: documentsRepo.pendingRaiseOps, listSeedKeptIds: async () => ({ owned: [], sealed: [] }),
+        getById: async (_access, id) => written.find(d => d.id === id),
         async setParentFieldsPending(id, projectId, pending, guard) {
           cleared.push({ id: String(id), projectId, pending, guard });
           return opts.clearOutcome || { status: 'cleared', pendingAt: null };
@@ -2228,7 +2228,7 @@ test('a re-seed carries extraction state forward', async (t) => {
         }
       },
       boundaries: { bulkUpsertForType: async () => ({ succeeded: 0, failed: 0, statusCounts: {} }) },
-      links: { create: async (record) => record },
+      links: { create: async (record) => record }, notifications: { listEvery: async () => [] },
       chunks: fakeChunks((id, doc) => {
         reStamped.push({ id: String(id), doc });
       }, opts.rejectChunksOf, (instant) => stampedAt.push(instant))

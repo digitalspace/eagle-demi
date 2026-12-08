@@ -122,6 +122,17 @@ test('a failed chunk ingest', async (t) => {
     assert.ok(!JSON.stringify(rows[0]).includes(marker));
   });
 
+  await t.test('an empty JSON result that cannot be recorded answers 500 and writes one failure row', async (t) => {
+    t.mock.method(documents, 'getById', async () => ({ ...DOC }));
+    t.mock.method(documents, 'patchExtraction', async () => { throw new TypeError('patch failed'); });
+
+    const res = await ingest({ body: { markdown: '<!-- image -->' } });
+
+    assert.strictEqual(res.statusCode, 500);
+    assert.deepStrictEqual(rows.map(row => row.Detail),
+      [{ errorClass: 'internal', status: 500, streamed: false, errorName: 'TypeError' }]);
+  });
+
   await t.test('a streamed ingest refused at line 1 writes one failure row marked streamed', async (t) => {
     t.mock.method(documents, 'getById', async () => ({ ...DOC }));
     const patch = t.mock.method(documents, 'patchExtraction', async () => ({}));

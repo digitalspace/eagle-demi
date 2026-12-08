@@ -168,9 +168,11 @@ test('release-document-takeover', async (t) => {
 
     assert.deepStrictEqual(await release(), { [LISTED.DELETED_IN_EAGLE]: [ID] });
 
-    const { sourceSystem, isDeleted, read, ownRead, isPublished, syncOut: { eagle: out } } = store.doc();
+    const { sourceSystem, isDeleted, read, ownRead, isPublished, parentFieldsPending, parentFieldsPendingAt, syncOut: { eagle: out } } = store.doc();
     assert.deepStrictEqual({ sourceSystem, isDeleted, read, ownRead, isPublished },
       { sourceSystem: 'eagle', isDeleted: true, read: ['staff'], ownRead: ['staff'], isPublished: false });
+    assert.strictEqual(parentFieldsPending, true, 'its chunks are still public');
+    assert.ok(Date.parse(parentFieldsPendingAt) > 0, 'the re-stamp clears the mark on this token');
     assert.ok(!('eagleDeleted' in out));
     assert.strictEqual(readIds(prefix), '');
     assert.deepStrictEqual(readRelease(prefix).map(e => e.listed), [LISTED.DELETED_IN_EAGLE]);

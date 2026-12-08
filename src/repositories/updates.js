@@ -216,7 +216,7 @@ async function getById(access, id) {
   // The Cosmos partition is /id; the project axis a SCOPED caller is confined to is projectId.
   if (!canRead(item, await inEagleIdSpace(access), 'projectId') || !isLive(item, access)) return null;
   // One Update, so its own parent, not the list gate's scan. A parent DEMI does not hold hides nothing.
-  const parent = item.projectId ? await readParent(item.projectId) : null;
+  const parent = item.projectId ? await readParent(item.projectId, { sentNotifications: true }) : null;
   if (!parent) return item;
   const field = parent.kind === 'notification' ? notifications.SCOPE_FIELD : projects.PARTITION_FIELD;
   return canRead(parent.doc, access, field) ? item : null;
