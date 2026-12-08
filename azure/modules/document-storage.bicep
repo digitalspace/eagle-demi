@@ -147,6 +147,37 @@ resource documentsContainer 'Microsoft.Storage/storageAccounts/blobServices/cont
   }
 }
 
+// A deleted or rewritten zip stays as a previous version on a versioned account until something
+// deletes it. Documents keep every previous version, so the rule matches only zips/.
+resource storageLifecycle 'Microsoft.Storage/storageAccounts/managementPolicies@2023-05-01' = {
+  parent: documentStorage
+  name: 'default'
+  properties: {
+    policy: {
+      rules: [
+        {
+          name: 'zip-versions-expiry'
+          enabled: true
+          type: 'Lifecycle'
+          definition: {
+            filters: {
+              blobTypes: ['blockBlob']
+              prefixMatch: ['${documentsContainer.name}/zips/']
+            }
+            actions: {
+              version: {
+                delete: {
+                  daysAfterCreationGreaterThan: 1
+                }
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}
+
 // One zero-byte blob per document key; store-sync keeps its records here so they never add a
 // version or change an etag on a document blob.
 resource syncStateContainer 'Microsoft.Storage/storageAccounts/blobServices/containers@2023-05-01' = {

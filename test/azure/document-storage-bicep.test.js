@@ -70,6 +70,18 @@ test('versioning is on', () => {
   assert.match(resourceBlock(MODULE, 'blobService'), /isVersioningEnabled: true\n/);
 });
 
+test('the only lifecycle rule deletes previous versions of zips and nothing else', () => {
+  assert.strictEqual((MODULE.match(/managementPolicies@/g) || []).length, 1, 'one management policy');
+  const policy = resourceBlock(MODULE, 'storageLifecycle');
+  assert.match(policy, /^\s+parent: documentStorage$/m);
+  assert.deepStrictEqual(
+    [...MODULE.matchAll(/prefixMatch: (.*)$/gm)].map((m) => m[1]),
+    ["['${documentsContainer.name}/zips/']"],
+  );
+  assert.match(policy, /version: \{\s+delete: \{\s+daysAfterCreationGreaterThan: \d+\s+\}/);
+  assert.doesNotMatch(policy, /baseBlob|snapshot/);
+});
+
 test('SAS links reach the public endpoint with no key and no anonymous read', () => {
   assert.match(ACCOUNT, /publicNetworkAccess: 'Enabled'\n/);
   assert.match(ACCOUNT, /defaultAction: 'Allow'\n/);
