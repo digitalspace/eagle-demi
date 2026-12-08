@@ -1582,7 +1582,7 @@ exports.ingestChunks = async (req, res) => {
     }
 
     if (typeof markdown !== 'string') {
-      return rejectBadRequest(req, res, doc, 'markdown (string) or error (string) is required');
+      return await rejectBadRequest(req, res, doc, 'markdown (string) or error (string) is required');
     }
 
     const read = chunkReadOf(doc);
@@ -1607,10 +1607,10 @@ exports.ingestChunks = async (req, res) => {
     }));
 
     // A broken OCR engine yields placeholders only; replacing with [] would delete good text.
-    if (items.length === 0 && !force) return refuseEmptyResult(req, res, ingest, doc, provenance);
+    if (items.length === 0 && !force) return await refuseEmptyResult(req, res, ingest, doc, provenance);
 
     if (items.length > config.maxChunksPerDocument) {
-      return rejectOverCap(req, res, doc, { chunks: items.length, streamed: false });
+      return await rejectOverCap(req, res, doc, { chunks: items.length, streamed: false });
     }
 
     ingest.written = true;
@@ -1626,7 +1626,7 @@ exports.ingestChunks = async (req, res) => {
     if (result && result.failed) {
       const detail = `chunk write incomplete: ${result.failed} of ${items.length} failed ` +
         `(${JSON.stringify(result.statusCounts)})`;
-      return failIngest(req, res, doc, detail);
+      return await failIngest(req, res, doc, detail);
     }
 
     // `ru` includes retries, since a retried write is billed twice.
