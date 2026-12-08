@@ -166,9 +166,12 @@ Each ported route's entry also carries a role column, which the test checks agai
 - The consumer reads Eagle's copy from the echo's `sources.eagle`, else the last send, else one GET through the staff-only sync-out client. An empty GET means Eagle holds no record that client can read, which a sysadmin-only record also looks like. The consumer logs a warn line and sends the PUT anyway.
 - Only a 404 on the PUT shows Eagle holds nothing. A row with a minted id then fails, and any other row is skipped with the warn line `Eagle has no <id>, not sent`.
 - A deleted row targets "not public, not featured", so a staff delete of an Eagle document unpublishes Eagle's copy. A deleted row whose minted id has no recorded create is sent only to narrow; when Eagle holds nothing under the id, the send answers `held`.
-- The seed (`buildBatch` in `src/seed/document-write.js`) skips a document whose stored row DEMI owns, and logs how many it kept. It would otherwise rebuild the row with `sourceSystem: 'eagle'` and lose the staff saves.
+- The seed (`buildBatch` in `src/seed/document-write.js`) skips an Eagle document when a DEMI-owned row names its id as `id` or `eagleId`, under any project. It would otherwise overwrite the staff saves or add a second, Eagle-owned row. The run reports these as `demiOwned`.
+- The seed also leaves every sealed document (`read` holds `compliance`) as stored, whoever owns it, and reports the Eagle-owned ones as `sealedKept`. It reads only their ids. An Eagle push still reopens a level-0 row with no `sealedAt`, so re-push the document to repair one.
 - The nightly reconcile reads every DEMI-owned document and counts it as the copy of its `eagleId`, so Eagle's record is not `eagleOnly`. An owned row stays out of `aclMismatch`, because DEMI sets its read.
-- `node src/scripts/sync-out-first-send.js [--kind <kind>] [--json]` writes nothing and lists each owned row whose first send would publish or unpublish a record Eagle already holds, and rows Eagle's client cannot read. It exits 1 when `EAGLE_PROTECTED_API_BASE`, `EAGLE_KC_CLIENT_ID` or `EAGLE_KC_CLIENT_SECRET` is unset. Run it before a kind's switch goes on.
+- `node src/scripts/sync-out-first-send.js [--kind <kind>] [--json]` writes nothing. It lists each owned row whose unsent version would publish or unpublish a record Eagle already holds, and rows Eagle's client cannot read. Run it before a kind's switch goes on.
+- The same script checks every document Eagle owns that DEMI holds down (`levelHeldAt`), a released one included, against Eagle's current level. The next staff write takes such a row over and sends DEMI's level. Its entry carries `notTakenOver`.
+- The script exits 1 when `EAGLE_PROTECTED_API_BASE`, `EAGLE_KC_CLIENT_ID` or `EAGLE_KC_CLIENT_SECRET` is unset.
 - The organization consumer PUTs a row that holds an `eagleId`. Eagle answers an unknown organization with 200 and a `null` body, which leads to a POST of the same id.
 - The project consumer PUTs an Eagle id it minted itself (`syncOut.eagle.mintedId`), and the Eagle id of a row DEMI owns. A DEMI-created project linked by staff to an Eagle project that already existed is skipped with the warn line `which sync-out did not create; not sent`, because Eagle staff own that project.
 - An unknown project answers the PUT with 404, which leads to a POST of the same id. A row DEMI owns is never created in Eagle: it is logged as `Eagle has no project ... for DEMI-owned ...` and skipped.
@@ -257,7 +260,7 @@ Each row gets the first class that matches:
 
 | Class | Row state | What happens |
 |---|---|---|
-| `kept: sealed` | own read holds `compliance` | nothing; pushes never write a sealed row |
+| `kept: sealed` | own read holds `compliance` | nothing; an Eagle push never reopens a row DEMI owns |
 | `kept: deleted in DEMI` | deleted in DEMI, not in Eagle | nothing; it stays owned and flagged |
 | `refused: not sent` | send claim open, or `sentVersion` differs from `syncVersion` | nothing |
 | `refused: no echo yet` | sent, but no `sources.eagle` yet | nothing |
@@ -289,9 +292,15 @@ Rollbacks, by piece:
   2. Run the dry run, then the live release (release steps 2 and 3). Keep `<prefix>.ids`, `<prefix>.release.json` and the dry-run listing.
   3. Run the re-push (release step 4).
   4. Run `--verify` (release step 5). It must list nothing before the older eagle-admin is deployed.
-  5. Deploy the older eagle-admin tag.
-  6. Run the dry run again. A browser still on the newer eagle-admin between steps 2 and 5 may have taken a row over again. Once sync-out has sent such a row, repeat steps 2 to 4 for it with an unused prefix.
-- A save made before step 2 is sent before the release. A save by the older eagle-admin after step 5 lands in Eagle and reaches DEMI through the normal push, capped by any kept hold.
+  5. Run the dry run (release step 2) again. It must list no `refused:` row, because `--verify` does not show refused rows and they do not change the exit code.
+     - Retry a refused row once with the remedies above. If it is still refused, stop and raise it with the DEMI owner before the deploy.
+     - One refusal does not stop the deploy: a document Eagle does not hold. Its PUT answers 404, sync-out records the version as sent and logs `Eagle has no <eagleId>, not sent`.
+     - That row stays `refused: no echo yet`, because a new save sends it to the same 404 and a re-push has no Eagle record to push. It stays DEMI-owned; list it for the DEMI owner.
+     - A test environment seeded from another Eagle can show such rows.
+     - Skipping this step leaves such a row owned by DEMI. Edits made to it in the older eagle-admin then land in Eagle and do not show in DEMI.
+  6. Deploy the older eagle-admin tag.
+  7. Run the dry run again. A browser still on the newer eagle-admin between steps 2 and 6 may have taken a row over again. Once sync-out has sent such a row, repeat steps 2 to 5 for it with an unused prefix.
+- A save made before step 2 is sent before the release. A save by the older eagle-admin after step 6 lands in Eagle and reaches DEMI through the normal push, capped by any kept hold.
 - DEMI back to a build without document take-over: supported only after the eagle-admin rollback has finished. Roll forward instead. While an eagle-admin that writes documents to DEMI is live, the older build:
   - answers a delete of an Eagle document with 409;
   - refuses a publish above a closed project with 409;

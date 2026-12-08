@@ -189,15 +189,20 @@ container. Only the `compliance` role matches that token, and only on the `/api/
 those audit every read, which is the compartment's whole mechanism. No new store, no separate ACL
 mechanism.
 
-EVERY OTHER READ EXCLUDES THESE ROWS. `readClause`, `canRead` and `filterFor` add
+EVERY OTHER READ EXCLUDES THESE ROWS. Each of `readClause`, `canRead` and `filterFor` adds
 `NOT ARRAY_CONTAINS(c.read, 'compliance')` — `not read/any(r: r eq 'compliance')` in OData — for
-every caller on every ordinary path: the privileged ones (`isPrivileged`: `sysadmin`, `demi-admin`,
-`demi-service-read`, `demi-service-write`), whose predicate otherwise collapses to `true`, and the
-`compliance` holder itself, which is what keeps `GET /api/documents`, `/api/documents/{id}`,
-`/api/documents/{id}/download` and `/api/search` from answering with a sealed row unaudited. The
-exclusion is lifted only by an access context carrying `compartment: true`, which
-`controllers/nosql/sealed.js` builds and nothing else does; `opensSealed` requires the flag AND the
-role. `systemAccess()` sets neither, so exports, seed and reconcile never read a sealed row.
+every caller on every ordinary path. That covers the privileged ones (`isPrivileged`: `sysadmin`,
+`demi-admin`, `demi-service-read`, `demi-service-write`), whose predicate otherwise collapses to
+`true`.
+
+It also covers the `compliance` holder itself, which is what keeps `GET /api/documents`,
+`/api/documents/{id}`, `/api/documents/{id}/download` and `/api/search` from answering with a sealed
+row unaudited. Only an access context carrying `compartment: true` lifts the exclusion. The file
+`controllers/nosql/sealed.js` builds that context and nothing else does.
+
+The `opensSealed` check requires the flag AND the role. The `systemAccess()` context sets neither,
+so exports and reconcile never read a sealed row. The seed reads only the ids of sealed documents,
+so that it never writes over one.
 
 Sealing is an application-layer guarantee. Cosmos data-plane operators, backups and the
 `ADMIN_API_KEY` break-glass sit outside it, so the seal is real only under three conditions:

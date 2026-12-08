@@ -56,22 +56,33 @@ storage.
 
 ## 3. Invalidate the Front Door cache
 
-Test serves DEMI from its own endpoint: profile `eagle-edge-test` in `c4b0a8-test-rg`, endpoint
-`demi-frontend-test`.
+Front Door caches DEMI files on the `demi-documents` route (`/demi-search/documents/*`) and the
+recent-uploads list on the `demi-cached` route. Both routes sit on the eagle-public endpoint of each
+environment, and on test also on the eagle-public-next endpoint. `/demi/api/*` and the DEMI
+frontend's `/api/*` route are never cached.
+
+| Environment | Profile | Resource group | Endpoints |
+|---|---|---|---|
+| Test | `eagle-edge-test` | `c4b0a8-test-rg` | `eagle-public-test`, `eagle-public-next-test` |
+| Prod | `eagle-edge-prod` | `rg-eagle-public-prod` | `eagle-public-prod` |
+
+Purge every endpoint in the table. Test:
 
 ```
-az afd endpoint purge -g c4b0a8-test-rg --profile-name eagle-edge-test --endpoint-name demi-frontend-test \
-  --content-paths '/documents/<id>' '/api/documents/<id>'
+for e in eagle-public-test eagle-public-next-test; do
+  az afd endpoint purge -g c4b0a8-test-rg --profile-name eagle-edge-test --endpoint-name "$e" \
+    --content-paths '/demi-search/documents/<id>' '/demi-search/documents/<id>/*' \
+    '/demi-search/documents/recent-uploads'
+done
 ```
 
-Prod has no DEMI frontend endpoint. The `eagle-public-prod` endpoint, which answers
-`projects.eao.gov.bc.ca`, serves the DEMI document paths. Front Door caches a file only on
-`/demi-search/documents/*`, so purge that path.
+Prod:
 
 ```
 az afd endpoint purge --subscription be5924ac-1083-4a1b-be92-7b444882cfd9 -g rg-eagle-public-prod \
   --profile-name eagle-edge-prod --endpoint-name eagle-public-prod \
-  --content-paths '/demi-search/documents/<id>/*'
+  --content-paths '/demi-search/documents/<id>' '/demi-search/documents/<id>/*' \
+  '/demi-search/documents/recent-uploads'
 ```
 
 ## 4. Accept what cannot be recalled

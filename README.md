@@ -278,8 +278,16 @@ reads `contentExtracted`, `contentExtractedAt`, `contentPageCount` and `contentE
 of each partition before writing it and puts them back on any document it already holds; new ids
 start unextracted. The run reports `preserved`.
 
-A re-seed skips a document DEMI owns, because a staff write took it over from Eagle. It logs how many
-rows it kept and does not write Eagle's copy over them.
+A re-seed skips a document DEMI owns: one staff took over from Eagle, or one DEMI created and sent
+there. It matches the Eagle id against the `id` and `eagleId` of every DEMI-owned row, under any
+project. It also leaves every sealed document as stored, whoever owns it.
+
+The run reports the skipped documents as `demiOwned`, and sealed ones Eagle owns as `sealedKept`. Each
+document in `built` must end as `written`, `demiOwned` or `sealedKept`, or the run fails with a count
+mismatch.
+
+A document created in DEMI and published while a live re-seed runs can still get a second row, so do
+not publish new uploads during one.
 
 The projects stage **resolves the Eagle slot into the same shape the push sends**. eagle-api pushes
 `proponentId`, `proponentName`, `pins` as `[{_id, name, province}]`, `applicableRegulation` and
