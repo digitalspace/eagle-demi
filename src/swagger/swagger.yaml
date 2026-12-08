@@ -4257,7 +4257,9 @@ paths:
         A type, milestone, phase or author type filter the passage index cannot answer yet for
         this scope is answered through the documents that match it instead. When more documents
         match than that can hold, each passage is checked against its parent document, so a page
-        can come back shorter than `pageSize` before the last page; page on `x-total-count`.
+        can come back shorter than `pageSize` before the last page; page on `x-total-count`,
+        except that for a caller without a privileged role it can be 0 while a later page still
+        holds passages (see the header).
       parameters:
         - name: q
           in: query
@@ -4343,7 +4345,11 @@ paths:
               description: >-
                 Matching passages whose parent document the caller may read, sent when
                 `count=true`. An upper bound when a page drops passages, never below the rows
-                already returned.
+                already returned. For a caller with none of `sysadmin`, `demi-admin`,
+                `demi-service-read` or `demi-service-write` (an anonymous caller has none), it is 0
+                when neither the page asked for nor the first page holds a passage the caller can
+                read, so 0 does not prove that a later page is empty. When only the first page
+                holds one, it is that page's total.
               schema:
                 type: integer
           content:
