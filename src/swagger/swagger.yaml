@@ -2575,8 +2575,8 @@ paths:
             when it names a DEMI document this caller cannot read in this project, for example one
             closed, deleted or moved since the record was generated. In the second case the record is
             returned again once the caller can read every document it names. To replace a withheld
-            record, regenerate the whole summary, not one `--section`: a generator that gets this
-            404 would store a record holding only that section.
+            record, regenerate the whole summary: the generator refuses a one-`--section` run that
+            gets this 404, and stores nothing.
     put:
       summary: Store a project's AI summary
       description: >-
