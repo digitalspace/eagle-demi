@@ -414,11 +414,13 @@ const listOwnedCopies = access => fetchAll(CONTAINER, selectWhere({ access, part
 /** COUNT of exactly what `listOwnedCopies` reads: the reconcile's proof that the read ran to the end. */
 const countOwnedCopies = async access => (await cosmos.queryValue(CONTAINER,
   countWhere({ access, partitionField: PARTITION_FIELD, criteria: ownedCriteria() }))) || 0;
+/** Ids only of the rows a seed must leave as stored. Unfiltered: a gated read misses a sealed row, and the seed would reopen it. */
+const idsWhere = (clause, parameters) => fetchAll(CONTAINER, { query: `SELECT c.id, c.eagleId FROM c WHERE ${clause}`, parameters });
+const listSeedKeptIds = async () => ({
+  owned: await idsWhere('c.sourceSystem = @sourceSystem', [{ name: '@sourceSystem', value: 'demi' }]),
+  sealed: await idsWhere(`ARRAY_CONTAINS(c.read, '${SEALED_TOKEN}')`, []) });
 
-/**
- * `c.id`, `c._etag` and the named columns. `_etag` rides along so a caller that decides something
- * from these values can write it back conditionally and lose the race rather than overwrite it.
- */
+/** `c.id`, `c._etag` and the named columns; `_etag` lets a caller guard a later write on the row it read. */
 function projectedSelect(fields) {
   return ['c.id', 'c._etag', ...fields.map(f => `c.${f}`)].join(', ');
 }
@@ -443,20 +445,18 @@ const seededCriteria = () => [eq('sourceSystem', 'eagle', '@sourceSystem')];
  * ORDER BY: the SDK's cross-partition sort drops `x-ms-continuation` and fetchAll stops at 1,000.
  */
 async function listSeededIds(access) {
-  const spec = selectWhere({
+  return fetchAll(CONTAINER, selectWhere({
     access,
     partitionField: PARTITION_FIELD,
     criteria: seededCriteria(),
     select: 'c.id, c.projectId, c.read, c.isPublished, c.pdfTitle'
-  });
-  return fetchAll(CONTAINER, spec);
+  }));
 }
 
 /** COUNT of exactly what listSeededIds reads — the reconcile's proof that it ran to the end. */
 async function countSeededIds(access) {
   const spec = countWhere({ access, partitionField: PARTITION_FIELD, criteria: seededCriteria() });
-  const value = await cosmos.queryValue(CONTAINER, spec);
-  return value || 0;
+  return (await cosmos.queryValue(CONTAINER, spec)) || 0;
 }
 
 /**
@@ -816,7 +816,7 @@ module.exports = {
   DELETED_CEILING,
   setAclForProject,
   extractionRowsForProject,
-  listOwnedCopies, countOwnedCopies,
+  listOwnedCopies, countOwnedCopies, listSeedKeptIds,
   parentFieldRowsForProject,
   projectedRowsForProject, projectedRowsWithNoProject,
   parentFieldRowsWithNoProject,
