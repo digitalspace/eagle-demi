@@ -1,8 +1,8 @@
 'use strict';
 
 /**
- * Copy each document's filter fields onto its chunks. Dry run unless `--live`; runs on the devbox.
- * Step order, flags and summary: wiki [[Chunk-Parent-Field-Backfill]]. Out of order it strands values.
+ * Dry run unless `--live`; runs on the devbox. Out of order it strands values: step order, flags and
+ * summary are in /demi/runbooks/chunk-parent-field-backfill/.
  */
 const fs = require('fs');
 

@@ -309,7 +309,7 @@ async function runDataCheck(check, liveNames) {
 
 /**
  * GET /health/search-data: live rows with empty fields, which the schema probe cannot see. 200
- * within every committed maximum, else 503. See `docs/runbook-search-outage.md`.
+ * within every committed maximum, else 503. See /demi/runbooks/search-outage/ "Fields null on every row".
  */
 exports.searchData = async (req, res) => {
   const cfg = aiSearch.config();

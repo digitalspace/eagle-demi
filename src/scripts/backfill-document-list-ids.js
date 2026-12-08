@@ -2,7 +2,7 @@
 
 /**
  * Patch List ObjectIds onto documents seeded with labels only. Dry run unless `--live`; runs on the
- * devbox. Order: index, data source, this, indexer reset, app; wiki [[Chunk-Parent-Field-Backfill]].
+ * devbox. Order: index, data source, this, indexer reset, app; /demi/runbooks/chunk-parent-field-backfill/.
  */
 
 const documents = require('../repositories/documents');

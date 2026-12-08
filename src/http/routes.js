@@ -97,7 +97,7 @@ const routes = [
   // The counts are ACL-scoped, so credentials must load before the filters are built.
   { method: 'get', path: '/search/counts', guards: [passiveAuthMiddleware, credentialsMiddleware], load: () => searchController().counts },
   // Privileged only while cost, abuse and the disclosure risk of a generated paraphrase are
-  // measured. See wiki ADR-006.
+  // measured. See /demi/decisions/adr-006-ai-summarization-over-bm25/.
   { method: 'get', path: '/search/summary', guards: [authMiddleware, credentialsMiddleware], load: () => searchController().summarize },
 
   { method: 'post', path: '/admin/sync/wildfires', guards: [authMiddleware, requireAdmin], load: () => wildfireController().syncWildfiresAdmin },
@@ -128,7 +128,7 @@ const routes = [
   { method: 'get', path: '/projects/:id/regulatory-records', guards: [passiveAuthMiddleware.strict, credentialsMiddleware], load: () => require('../controllers/nrpti').getRegulatoryRecords },
   { method: 'post', path: '/projects', guards: [authMiddleware, requireWrite], load: () => projectController().createProject },
   { method: 'put', path: '/projects/:id', guards: [authMiddleware, requireWrite], load: () => projectController().updateProject },
-  // Ladder moves — docs/rbac-architecture.md §1, "Widening is an act". Nothing else raises a level.
+  // Nothing else raises a level: /demi/access/access-checks-and-credentials/ "Change a record's level".
   { method: 'put', path: '/projects/:id/level', guards: [authMiddleware, requireWrite], load: () => projectController().setLevel },
   // Staff only: requireAdmin is the existing gate that leaves out the machine writer.
   { method: 'put', path: '/projects/:id/short-code', guards: [authMiddleware, requireAdmin], load: () => projectController().setShortCode },

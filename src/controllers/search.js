@@ -1,7 +1,7 @@
 'use strict';
 
 // Searches go to Azure AI Search. A KEYWORDLESS project list is a read, not a search, and comes
-// from the Cosmos NoSQL repositories — see wiki Search-Query-Construction#project-reads-split-between-cosmos-and-the-index.
+// from the Cosmos NoSQL repositories — see /demi/search/query-construction/ "Parameters and paging".
 const { resolveAccess } = require('../helpers/access-sql');
 const { redactForAccess } = require('../vis/redact');
 const { logger } = require('../utils/logger');
@@ -67,19 +67,19 @@ exports.search = async (req, res) => {
     const dataset = req.query.dataset;
     const keywords = req.query.keywords || req.query.q || '';
     // FORCED ON; the wire value is ignored but still accepted, see
-    // wiki Search-Query-Construction#why-the-fuzzy-parameter-is-ignored.
+    // /demi/search/query-construction/ "Parameters and paging".
     const fuzzy = true;
     // On unless the caller sends `false`: debounced keystroke searches end in a half-typed word.
     // Project and Document only.
     const prefix = req.query.prefix !== 'false';
     // `>= 1`, not `Math.max(1, ...)`: NaN, 0 and negatives all get the default, see
-    // wiki Search-Query-Construction#page-size-clamping.
+    // /demi/search/query-construction/ "Parameters and paging".
     const parsedPageSize = parseInt(req.query.pageSize, 10);
     const requestedPageSize = parsedPageSize >= 1 ? parsedPageSize : 10;
     const pageSize = Math.min(requestedPageSize, 5000);
 
     // Unknown parameter: REFUSED. Inexpressible filter key: dropped and reported. See
-    // wiki Search-Query-Construction#unsupported-parameters-400-inexpressible-filter-keys-drop.
+    // /demi/search/query-construction/ "Parameters and paging".
     const unknown = eagleQuery.unknownParams(req.query);
     if (unknown.length > 0) {
       return res.status(400).json({ error: `Unsupported query parameter: ${unknown.join(', ')}` });
@@ -95,7 +95,7 @@ exports.search = async (req, res) => {
     const criteria = eagleQuery.hasCriteria(req.query);
 
     // An oversized INDEXED page is REFUSED, not truncated; all three conditions are load-bearing.
-    // See wiki Search-Query-Construction#why-large-pages-are-refused-not-truncated.
+    // See /demi/search/query-construction/ "Parameters and paging".
     if ((keywords || criteria || dataset === 'Document') &&
         requestedPageSize > aiSearch.MAX_PAGE_ROWS) {
       return res.status(400).json({
@@ -117,7 +117,7 @@ exports.search = async (req, res) => {
     const skip = pageNum * pageSize;
 
     // Every key this request could not express, told to the caller and the log alike. See
-    // wiki Search-Query-Construction#the-dropped-keys-report.
+    // /demi/search/query-construction/ "Parameters and paging".
     const droppedKeys = { filter: [], sort: [] };
     const noteDropped = (kind, keys) => {
       if (!keys || !keys.length) return;
@@ -140,7 +140,7 @@ exports.search = async (req, res) => {
     };
 
     // The eagle envelope and the usage event, once for every exit. `searchResultsTotal` only when
-    // MEASURED: wiki Search-Query-Construction#totals-are-measured-never-the-page-length.
+    // MEASURED: /demi/search/query-construction/ "Parameters and paging".
     const sendJson = res.json.bind(res);
     res.json = (payload) => {
       const first = Array.isArray(payload) ? payload[0] : null;
@@ -170,7 +170,7 @@ exports.search = async (req, res) => {
           ...(dataset === 'DocumentChunk'
             ? { countsPassages: true, documentsOnPage: first.searchResults.length }
             : {}),
-          // See wiki Search-Query-Construction#the-dropped-keys-report.
+          // See /demi/search/query-construction/ "Parameters and paging".
           ...(droppedKeys.filter.length || droppedKeys.sort.length ? { dropped: droppedKeys } : {}),
           // OMITTED unless a field was dropped to keep the search answerable at all.
           ...(degraded ? { degraded } : {})
@@ -199,7 +199,7 @@ exports.search = async (req, res) => {
 
     if (dataset === 'Project') {
       // Keywords or criteria go to AI Search; a BARE list still comes from Cosmos below. See
-      // wiki Search-Query-Construction#project-reads-split-between-cosmos-and-the-index.
+      // /demi/search/query-construction/ "Parameters and paging".
       if (keywords || criteria) {
         try {
           // 'id', not 'projectId' — a project IS its own scope, and scoping on a field the index
@@ -242,7 +242,7 @@ exports.search = async (req, res) => {
                 const doc = redactIndexProject(hit, access);
                 return {
                 // THE EAGLE ObjectId, or the DEMI id for a Track-only project. See
-                // wiki Search-Query-Construction#project-id-spaces.
+                // /demi/search/query-construction/ "Project id spaces".
                 _id: doc.legacyEagleId || String(doc.id),
                 _schemaName: 'Project',
                 id: String(doc.id),
@@ -297,7 +297,7 @@ exports.search = async (req, res) => {
           return res.json([{ searchResults: [], count: 0 }]);
         } catch (err) {
           // A FAILED search is neither empty nor the keywordless list. See
-          // wiki Search-Query-Construction#a-failed-search-is-never-an-empty-one.
+          // /demi/search/query-construction/ "Failures".
           logger.error(`[search] project search failed: ${err.message}`);
           return res.status(502).json(searchUnavailable(req, err, 'Project search is unavailable'));
         }
@@ -318,7 +318,7 @@ exports.search = async (req, res) => {
         // A NoSQL row has no `_id`; the RESPONSE keeps it because the frontend keys on it.
         const mapped = projects.map(p => {
           // Redact the ROW, then map: the catalog must never run over wire names
-          // (docs/rbac-architecture.md §2 item 9).
+          // (/demi/access/attribute-level-access/ "Registered entities").
           const row = redactForAccess('projects', p, access);
           return {
             // The Eagle id, for the same reason as the AI Search branch above.
@@ -326,10 +326,10 @@ exports.search = async (req, res) => {
             _schemaName: 'Project',
             id: String(row.id),
             // NULL when absent, NOT the DEMI id. `== null`, not `||`: Track id 0 is falsy. See
-            // wiki Search-Query-Construction#project-id-spaces.
+            // /demi/search/query-construction/ "Project id spaces".
             trackProjectId: row.trackProjectId == null ? null : String(row.trackProjectId),
             // COSMOS FIELD NAMES, not the indexer's aliases. See
-            // wiki Search-Index-Reference#cosmos-and-index-field-names-differ.
+            // /demi/search/indexes/ "Cosmos and index field names differ".
             legacyEagleId: row.eagleId || '',
             name: row.name || 'Unnamed Project',
             // `legislation` too: the index has only `legislationYear`, so a row with the label
@@ -376,7 +376,7 @@ exports.search = async (req, res) => {
       }
     } else if (dataset === 'Document') {
       // EVERY document read goes to the index, with no fallback. See
-      // wiki Search-Query-Construction#every-document-read-goes-to-the-index.
+      // /demi/search/query-construction/ "Parameters and paging".
       try {
         const acl = await documentsAcl(access);
         // Projects are scoped on their own id; the same caller, a different index.
@@ -508,7 +508,7 @@ exports.search = async (req, res) => {
           : filter;
 
         // Short only when the documents-index recovery is over the scope cap too; reasons only, never a count
-        // (anonymous route). Each clears differently: wiki Search-Query-Construction#deep-search-can-be-degraded-three-ways.
+        // (anonymous route). Each clears differently: /demi/search/deep-search/ "Deep Search can be degraded four ways".
         if (capped) {
           const reasons = chunkQuery.facetReasons(liveFacets);
           if (reasons.length) noteDegraded({ degraded: { reasons } });
@@ -518,7 +518,7 @@ exports.search = async (req, res) => {
         noteDropped('sort', eagleQuery.buildOrderBy(req.query.sortBy, dataset, Boolean(keywords), access).dropped);
 
         // The chunk window is the paging unit; `pageSize` is a fetch knob here. See
-        // wiki Search-Query-Construction#chunk-paging-is-a-window.
+        // /demi/search/deep-search/ "Chunk paging is a window".
         const chunkWindow = groupChunks.windowFor(pageSize, aiSearch.SERVICE_MAX_TOP);
         const { items, count, meta } = await aiSearch.searchChunks({
           filter: scopedFilter,
@@ -580,7 +580,7 @@ exports.search = async (req, res) => {
           };
         });
         // GROUPED AFTER THE GATE, so a withheld chunk adds no snippet or match to a document row.
-        // See wiki Search-Query-Construction#the-parent-document-is-the-chunk-gate.
+        // See /demi/search/deep-search/ "The parent document is the chunk gate".
         const grouped = groupChunks.groupByDocument(mappedChunks);
 
         return res.json([{

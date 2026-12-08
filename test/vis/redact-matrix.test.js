@@ -165,7 +165,8 @@ test('redactForAccess', async (t) => {
   });
 
   await t.test('the dial map is withheld from everyone below level 0', () => {
-    // Handing it out at level 2 would name the fields restricted below 2 (doc §2 item 8).
+    // Handing it out at level 2 would name the fields restricted below 2
+    // (/demi/access/attribute-level-access/ "Catalog").
     for (const level of [1, 2, 3, 4]) {
       const out = redactForAccess('projects', storedRow({ vis: { name: 1 } }), { level });
       assert.strictEqual('vis' in out, false, `level ${level} must not see the dial map`);
@@ -266,7 +267,7 @@ test('effectiveVis and visible', async (t) => {
 
   await t.test('a `when` naming no predicate refuses to load', () => {
     // Ignoring the name instead of throwing would pin the field to defaultVis and say nothing, so
-    // a renamed or half-shipped predicate must break the build (doc §2 item 7).
+    // a renamed or half-shipped predicate must break the build (/demi/access/attribute-level-access/ "Catalog").
     const catalog = require('../../src/vis/catalog/projects');
     const modulePath = require.resolve('../../src/vis/redact');
     catalog.cacEmail.when = 'noSuchPredicate';

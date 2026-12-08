@@ -15,7 +15,7 @@ const { inspections, inspectionElements, inspectionItems } = require('./inspecti
 const mines = require('./mines');
 const regulatoryRecords = require('./regulatory-records');
 // Keyed on AI SEARCH field names, not Cosmos ones — the indexer renames columns
-// (docs/rbac-architecture.md §2 item 9).
+// (/demi/access/attribute-level-access/ "Registered entities").
 const indexProjects = require('./index-projects');
 const indexDocuments = require('./index-documents');
 

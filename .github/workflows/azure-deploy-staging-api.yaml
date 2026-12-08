@@ -1,5 +1,5 @@
 # Deploy the DEMI API to the staging Flex Consumption app. Application only: the CI identity holds
-# Website Contributor on that one app, so it cannot run an ARM deployment. Details: wiki CI-Workflows.
+# Website Contributor on that one app, so it cannot run an ARM deployment: /demi/operations/ci-deploy-workflows/ "Identities".
 
 name: Deploy DEMI API to Azure staging
 

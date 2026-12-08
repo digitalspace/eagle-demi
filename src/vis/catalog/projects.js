@@ -1,7 +1,7 @@
 'use strict';
 
 // Field visibility for a stored project: `defaultVis` is the base level, `maxVis` the most a dial
-// may raise it to; an uncatalogued field never leaves the API (docs/rbac-architecture.md §2).
+// may raise it to; an uncatalogued field never leaves the API (/demi/access/attribute-level-access/ "Catalog").
 
 const { LEGISLATIONS } = require('../../domain/project-legislation');
 
@@ -114,7 +114,7 @@ const catalog = {
   // Public only while the CAC is, which is what the predicate reads.
   cacEmail: { defaultVis: 2, maxVis: 4, when: 'cacPublished' },
 
-  // Not in eagle-public's request list, so restricting them costs nothing public (§2 item 3).
+  // Not in eagle-public's request list, so restricting them costs nothing public.
   complianceLead: { defaultVis: 2, maxVis: 4 },
   execProjectDirector: { defaultVis: 2, maxVis: 4 },
 
