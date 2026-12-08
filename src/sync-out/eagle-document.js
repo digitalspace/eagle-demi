@@ -12,6 +12,7 @@ const projects = require('../repositories/projects');
 const notifications = require('../repositories/notifications');
 const { ownedOutsideEagle } = require('../ownership/document');
 const { isNativeProject, isMintedNative } = require('../merge/project');
+const { heldSealed } = require('../helpers/access-sql');
 const { resolveObjectKey } = require('../storage/objectKey');
 const minio = require('../storage/minio');
 const sync = require('../storage/store-sync');
@@ -243,8 +244,18 @@ async function create(s, row, update) {
   });
 }
 
+/** Held, not skipped: a skip records the version as sent, and a row released later would then never be created. */
+function holdSealed(row) {
+  if (row.eagleId) {
+    logger.warn(`[sync-out eagle] sealed document ${row.id} holds Eagle id ${row.eagleId} from a create never recorded; ` +
+      'held, check Eagle by hand', { rowId: row.id, eagleId: row.eagleId, kind: DOCUMENT });
+  }
+  return { status: 'held' };
+}
+
 /** Write the row's fields and level to its Eagle document. `update` is the engine's etag-guarded write of this row. */
 async function send(row, { update }) {
+  if (heldSealed(row) && needsCreate(row)) return holdSealed(row);
   if (!owned(row)) return { status: 'skipped' };
   const s = requireSettings({ milestone: false });
   const narrowing = narrowOnly(row);
