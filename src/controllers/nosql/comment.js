@@ -1,12 +1,13 @@
 'use strict';
 
 /**
- * Eagle mirror for `Comment`, the only writer of `comments`; a comment never out-ranks its period.
+ * Eagle mirror for `Comment`; a comment never out-ranks its period. Staff writes are in `domain/comments`.
  * `author` is stored and withheld by the catalog. No email is mirrored, and none may be added.
  */
 
 const comments = require('../../repositories/comments');
 const commentPeriods = require('../../repositories/comment-periods');
+const { DELETED_CEILING } = require('../../repositories/documents');
 const { eagleReadUnder } = require('../../seed/transform');
 const { systemAccess, canRead } = require('../../helpers/access-sql');
 const { DUPLICATE_ID } = require('../../helpers/duplicate-id');
@@ -15,7 +16,7 @@ const {
   eagleRef, badRefReason, classify, warnNotAdmitted, refusalCode
 } = require('../../helpers/parent-admit');
 const { pushHandler } = require('./eagle-mirror');
-const { upsertKeepingDemiRows } = require('../../domain/eagle-push');
+const { upsertKeepingDemiRows, closeUnderClosedParent } = require('../../domain/eagle-push');
 
 /** Eagle's staff-side review fields. */
 function staffFields(doc) {
@@ -119,12 +120,15 @@ async function mirrorFromEagle(eagleId, doc, periodRow, { pushedAt = null } = {}
   const period = periodRow || await admitPeriod(doc.period, eagleId);
   if (!period) return null;
 
-  // The period's own ACL is already constrained to its project, so one constrain here carries
-  // both ceilings.
-  const read = eagleReadUnder(doc.read, period.read);
+  // Runs after each read of the stored comment: a period that closes later patches the comment, so the write gets a 412.
+  // The period's own ACL is already constrained to its project, so one constrain here carries both ceilings.
+  const build = async (current) => {
+    const now = periodRow
+      || await commentPeriods.getById(systemAccess(), period.id, period.projectId, { includeDeleted: true });
+    return mirrorItem(eagleId, doc, period, eagleReadUnder(doc.read, now ? now.read : DELETED_CEILING), current);
+  };
 
-  const written = await upsertKeepingDemiRows(comments, eagleId, doc,
-    (current) => mirrorItem(eagleId, doc, period, read, current),
+  const written = await upsertKeepingDemiRows(comments, eagleId, doc, build,
     // Else a DEMI row sync-out sent under the id.
     async () => await comments.readForWrite(eagleId, period.id) || await comments.readForWriteByEagleId(eagleId, period.id),
     // Eagle numbers every comment while eagle-api takes writes, so a DEMI row takes its number (sync-out/kinds.js).
@@ -136,11 +140,10 @@ async function mirrorFromEagle(eagleId, doc, periodRow, { pushedAt = null } = {}
 
   // A comment moved to another period lands in a NEW partition; the old row would stay listable
   // under the old period. Same removal as the document mirror.
-  if (existing && String(existing.periodId) !== saved.periodId) {
-    await comments.deleteById(existing.id, existing.periodId);
-  }
+  const isNew = !existing || String(existing.periodId) !== saved.periodId;
+  if (existing && isNew) await comments.deleteById(existing.id, existing.periodId);
 
-  return { saved, existing };
+  return { saved: isNew ? await closeUnderClosedParent(comments, build, saved, { pushedAt }) : saved, existing };
 }
 
 exports.mirrorFromEagle = mirrorFromEagle;

@@ -421,7 +421,7 @@ async function aclRowsForProject(access, projectId) {
     access,
     partitionField: PARTITION_FIELD,
     criteria: criteriaFor(projectId),
-    select: 'c.id, c.read, c.isDeleted, c.sourceSystem, c.sources.eagle.read AS eagleRead, '
+    select: 'c.id, c._etag, c.read, c.isDeleted, c.sourceSystem, c.sources.eagle.read AS eagleRead, '
       + 'c.sources.engage.read AS engageRead, c.sources.demi.read AS demiRead'
   });
   const { items } = await cosmos.query(CONTAINER, spec, { partitionKey: String(projectId) });
@@ -435,7 +435,7 @@ async function aclRowsForProject(access, projectId) {
  * `constrainToProject` only at push time, so a period would keep its project's old state.
  */
 async function setAclForProject(access, projectId, read) {
-  return cascadeAcl(CONTAINER, projectId, await aclRowsForProject(access, projectId), read);
+  return cascadeAcl(CONTAINER, projectId, () => aclRowsForProject(access, projectId), read);
 }
 
 // ---- ENGAGE ingest (controllers/nosql/engage-comment-period.js) ----

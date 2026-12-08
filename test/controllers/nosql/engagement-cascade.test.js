@@ -77,7 +77,10 @@ function stubCosmos(t, { periods, commentsByPeriod = {}, updates = null, mirrorR
 
   t.mock.method(cosmos, 'query', async (container, spec, options = {}) => {
     const query = spec && spec.query;
-    if (container === 'commentPeriods') return { items: projected(periods, query) };
+    if (container === 'commentPeriods') {
+      const id = spec.parameters.find(p => p.name === '@id');
+      return { items: projected(periods.filter(row => !id || row.id === id.value), query) };
+    }
     if (container === 'comments') {
       return { items: projected(commentsByPeriod[String(options.partitionKey)] || [], query) };
     }
@@ -98,8 +101,10 @@ function stubCosmos(t, { periods, commentsByPeriod = {}, updates = null, mirrorR
         row.read = op.resourceBody.operations.find(o => o.path === '/read').value;
       }
     }
+    // Stored as patched too: the comment cascade reads its period back.
+    const stored = container === 'commentPeriods' ? periods : mirrorRows.filter(r => r.container === container);
     for (const op of operations) {
-      const row = mirrorRows.find(r => r.container === container && r.id === op.id);
+      const row = stored.find(r => r.id === op.id);
       if (row) row.read = opValue(op, '/read');
     }
     return { succeeded: operations.length, failed: 0, statusCounts: {}, requestCharge: 1 };

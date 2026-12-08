@@ -6,8 +6,10 @@
  */
 
 const cosmos = require('../db/cosmos-nosql');
-const { canRead, levelOfRead, systemAccess } = require('../helpers/access-sql');
+const { constrainToProject, DELETED_CEILING } = require('./documents');
+const { canRead, levelOfRead, sameAccess, systemAccess } = require('../helpers/access-sql');
 const { cascadeAcl } = require('../helpers/acl-cascade');
+const { logger } = require('../utils/logger');
 const {
   eq, selectWhere, selectFor, pageOptions, upsertItem, readForWriteIn, fetchAll
 } = require('./_sql');
@@ -108,14 +110,13 @@ async function deleteById(id, inspectionId) {
 
 /** The ACL inputs a cascade derives from. systemAccess skips a sealed row, as the comment cascade does. */
 function aclSpec(criteria) {
-  return selectWhere({ access: systemAccess(), partitionField: SCOPE_FIELD, criteria, select: ACL_SELECT });
+  return selectWhere({ access: systemAccess(), partitionField: SCOPE_FIELD, criteria, select: `c._etag, ${ACL_SELECT}` });
 }
 
-/** The ACL inputs of one kind in one inspection, optionally under one element. */
-async function aclRows(inspectionId, kind, elementId) {
-  const criteria = [eq(PARTITION_FIELD, String(inspectionId), '@inspection'), eq('kind', kind, '@kind')];
-  if (elementId) criteria.push(eq('element', String(elementId), '@element'));
-  const { items } = await cosmos.query(CONTAINER, aclSpec(criteria), { partitionKey: String(inspectionId) });
+/** The ACL inputs of one kind in one inspection, optionally under one element or while in one project. */
+async function aclRows(inspectionId, kind, { elementId, projectId } = {}) {
+  const spec = aclSpec(criteriaFor(kind, { inspectionId, elementId, projectId }));
+  const { items } = await cosmos.query(CONTAINER, spec, { partitionKey: String(inspectionId) });
   return items;
 }
 
@@ -123,16 +124,39 @@ function sum(a, b) {
   return { succeeded: a.succeeded + b.succeeded, failed: a.failed + b.failed };
 }
 
+/**
+ * Re-derive one level of children from their parent's ACL. No etag shows a parent that closed since `read` was worked
+ * out, so it is read after the patch, as `comments.setAclForPeriod` does. That only narrows; a parent gone allows staff.
+ */
+async function cascadeUnderParent(inspectionId, parentId, readRows, read) {
+  const cascadeUnder = parentRead => cascadeAcl(CONTAINER, inspectionId, readRows, parentRead);
+  const first = await cascadeUnder(read);
+  if (first.rows.length === 0) return first;
+  try {
+    const parent = await cosmos.readItem(CONTAINER, String(parentId), String(inspectionId));
+    const cap = parent && parent.read && parent.read.length ? parent.read : DELETED_CEILING;
+    // The unchanged read is kept as given: capping a sealed read by itself can change its tokens.
+    const narrowed = sameAccess(cap, read) ? read : constrainToProject(read, cap);
+    if (sameAccess(narrowed, read)) return first;
+    logger.warn('[inspections] parent is narrower than the read its children got, narrowing them', { inspectionId, parentId });
+    // One more only: whoever closes the parent after this read runs its own cascade.
+    return await cascadeUnder(narrowed);
+  } catch (err) {
+    logger.error('[inspections] parent not checked after its cascade', { inspectionId, parentId, error: err.message, stack: err.stack });
+    return { ...first, succeeded: 0, failed: first.rows.length };
+  }
+}
+
 /** Re-derive the items of one element from the element's ACL. */
 async function setAclForElement(inspectionId, elementId, read) {
-  const rows = await aclRows(inspectionId, KINDS.ITEM, elementId);
-  const { succeeded, failed } = await cascadeAcl(CONTAINER, inspectionId, rows, read);
+  const { succeeded, failed } = await cascadeUnderParent(inspectionId, elementId,
+    () => aclRows(inspectionId, KINDS.ITEM, { elementId }), read);
   return { succeeded, failed };
 }
 
 /** Re-derive every element from the inspection's ACL, then every item from its element's new one. */
 async function setAclForInspection(inspectionId, read) {
-  const elements = await cascadeAcl(CONTAINER, inspectionId, await aclRows(inspectionId, KINDS.ELEMENT), read);
+  const elements = await cascadeUnderParent(inspectionId, inspectionId, () => aclRows(inspectionId, KINDS.ELEMENT), read);
   let total = { succeeded: elements.succeeded, failed: elements.failed };
   for (const element of elements.rows) {
     total = sum(total, await setAclForElement(inspectionId, element.id, element.read));
@@ -145,13 +169,13 @@ async function setAclForInspection(inspectionId, read) {
  * Cross-partition: one partition per inspection, and a project holds few.
  */
 async function setAclForProject(projectId, read) {
-  const spec = aclSpec([eq('kind', KINDS.INSPECTION, '@kind'), eq(SCOPE_FIELD, String(projectId), '@projectId')]);
-  const { items } = await cosmos.query(CONTAINER, spec);
+  const { items } = await cosmos.query(CONTAINER, aclSpec(criteriaFor(KINDS.INSPECTION, { projectId })));
   let total = { succeeded: 0, failed: 0 };
-  for (const row of items) {
-    const own = await cascadeAcl(CONTAINER, row.id, [row], read);
+  for (const { id } of items) {
+    const own = await cascadeAcl(CONTAINER, id, () => aclRows(id, KINDS.INSPECTION, { projectId }), read);
     total = sum(total, own);
-    total = sum(total, await setAclForInspection(row.id, own.rows[0].read));
+    // No row when the inspection has gone or left the project since the list was read.
+    for (const inspection of own.rows) total = sum(total, await setAclForInspection(id, inspection.read));
   }
   return total;
 }
