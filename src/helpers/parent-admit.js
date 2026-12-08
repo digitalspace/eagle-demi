@@ -165,10 +165,14 @@ async function admitParent(ref, { childId } = {}) {
 
   // Both reads always: the notification decides, so a project hit may not end the lookup early.
   // systemAccess, else a private parent is missed and its child dropped as drift.
-  const [project, notificationRow] = await Promise.all([
+  const [project, notificationById] = await Promise.all([
     projects.getByEagleId(systemAccess(), eagleId),
     notifications.readForWrite(eagleId)
   ]);
+  // A DEMI-created notification is stored under its own id, so only its `eagleId` matches the ref.
+  const notificationRow = project || notificationById
+    ? notificationById
+    : await notifications.readForWriteByEagleId(eagleId);
   const notification = admissible(notificationRow, notifications.SCOPE_FIELD);
 
   let parent = pickParent(project, notification);

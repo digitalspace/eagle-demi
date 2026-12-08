@@ -101,11 +101,9 @@ async function setPublished(s, path, published, logFields) {
   if (!res.ok) throw failure('PUT', target, res);
 }
 
-/** Move Eagle's level to the row's when its raw copy sits elsewhere, or when no echo has shown it yet. */
-async function syncLevel(s, path, row, logFields) {
-  const eagleRead = row.sources && row.sources.eagle && row.sources.eagle.read;
-  const published = isPublic(row.read);
-  if (!Array.isArray(eagleRead) || isPublic(eagleRead) !== published) await setPublished(s, path, published, logFields);
+/** Move Eagle's level to `published` when `saved`, eagle-api's answer to the write, sits elsewhere or shows no level. */
+async function syncLevel(s, path, saved, published, logFields) {
+  if (!Array.isArray(saved.read) || isPublic(saved.read) !== published) await setPublished(s, path, published, logFields);
 }
 
 /** eagle-api answers a PUT to an unknown id with 200 and a zero match count, not 404. */
@@ -279,10 +277,11 @@ function recordDropped(update, eagleId) {
   });
 }
 
+/** PUT one record: the record eagle-api saved, false when Eagle has none. */
 async function putRecord(s, path, body, logFields, isMissing = (res) => res.status === 404) {
   const res = await call(s, 'PUT', path, body, logFields);
   if (!res.ok && !isMissing(res)) throw failure('PUT', path, res);
-  return !isMissing(res);
+  return isMissing(res) ? false : res.body || {};
 }
 const put = async (s, id, body, logFields) => putRecord(s, `/commentperiod/${encodeURIComponent(id)}`, body, { ...logFields, eagleId: id }, missingOnPut);
 
@@ -369,6 +368,7 @@ async function createMinted(s, row, body, update, logFields, spec) {
   const { claim, eagleId } = claimed;
   const fields = { ...logFields, eagleId };
   let stray;
+  let saved;
   try {
     if (spec.heldByMirror && await spec.heldByMirror(eagleId, row)) {
       logger.error(`[sync-out eagle] ${spec.kind} ${row.id}: Eagle id ${eagleId} is already an Eagle-owned DEMI row, nothing sent`,
@@ -378,15 +378,15 @@ async function createMinted(s, row, body, update, logFields, spec) {
     const res = await call(s, 'POST', spec.path, { ...body, ...spec.postOnly, _id: eagleId }, fields);
     if (res.status === 409) {
       logger.info(`[sync-out eagle] Eagle already holds ${eagleId} for row ${row.id}, PUT instead`, fields);
-      if (!await spec.put(eagleId, fields)) {
-        throw new Error(`eagle-api answered 409 for ${eagleId} but its PUT found no ${spec.noun}`);
-      }
+      saved = await spec.put(eagleId, fields);
+      if (!saved) throw new Error(`eagle-api answered 409 for ${eagleId} but its PUT found no ${spec.noun}`);
     } else if (!res.ok) {
       throw failure('POST', spec.path, res);
     } else {
       const answered = res.body && res.body._id ? String(res.body._id) : null;
       // An answer without `_id` may still be ours: a PUT that matches shows Eagle stored it under our id.
-      if (answered !== eagleId && (answered || !await spec.put(eagleId, fields))) {
+      saved = answered ? res.body : await spec.put(eagleId, fields);
+      if (answered ? answered !== eagleId : !saved) {
         // eagle-api ignored `_id`: each POST adds another Eagle record, so the stored stray stops every retry.
         stray = { strayEagleId: answered };
         if (answered) {
@@ -406,7 +406,7 @@ async function createMinted(s, row, body, update, logFields, spec) {
     }
     if (spec.afterCreate) {
       await refreshClaim(row, update, claim);
-      await spec.afterCreate(eagleId, fields);
+      await spec.afterCreate(eagleId, fields, saved);
     }
     await endClaim(update, claim, 'sent');
     // eagle-api awaits its DEMI push before answering, so the echo has landed; Session consistency can still miss the claim.

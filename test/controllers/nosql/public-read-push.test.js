@@ -180,7 +180,7 @@ test('PUT /eagle/commentperiods/:eagleId', async (t) => {
   /** Push a period whose parent admission refuses, with `stored` as the unfiltered project row. */
   async function refusedPeriod(t, stored, doc = eaglePeriod()) {
     t.mock.method(projects, 'getByEagleId', async () => null);
-    t.mock.method(notifications, 'readForWrite', async () => null);
+    for (const read of ['readForWrite', 'readForWriteByEagleId']) t.mock.method(notifications, read, async () => null);
     t.mock.method(projects, 'readForWriteByEagleId', async () => stored);
     const warned = [];
     t.mock.method(logger, 'warn', (message, meta) => { warned.push({ message, meta }); });

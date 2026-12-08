@@ -40,7 +40,7 @@ const LISTED = Object.freeze({
 
 const RELEASE_HOLD_REASON = 'release: level Eagle cannot hold';
 
-/** `syncOut.eagle` state that is stale once Eagle owns the row: a later take-over must ask Eagle again. */
+/** Send state in `syncOut.eagle`. The stripped `published` and `featured` describe an earlier send and must not outlive the take-over. */
 const SEND_STATE = Object.freeze([
   'published', 'featured', 'status', 'claim', 'claimedAt', 'error', 'failedAt', 'failedVersion', 'eagleDeleted'
 ]);

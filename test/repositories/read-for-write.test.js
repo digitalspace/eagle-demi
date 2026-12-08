@@ -240,6 +240,8 @@ test('readForWrite is reached only from the mirror write paths', () => {
     'scripts/eagle-lists.js',
     // Repair clears `syncOut.<target>.sentVersion` on the row so the worker resends it, sealed or not.
     'scripts/reconcile-engage.js',
+    // The first-send list: a dry run needs the row as the worker reads it; a sealed one is only counted.
+    'scripts/sync-out-first-send.js',
     // The Track push matches a row by its Eagle id and its `eagle-<id>` twin, as the run's full list does.
     'scripts/sync-track-projects.js',
     // Track's work, phase and event writes, and the nightly works pass: each must find a hidden project row.
