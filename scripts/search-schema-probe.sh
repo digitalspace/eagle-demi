@@ -85,10 +85,8 @@ trap 'rm -rf "$WORK"' EXIT
 RESPONSE="$WORK/response"
 FILTERED="$WORK/body.json"
 
-# Which indexes does the DEPLOYED app know? It compiles in a fixed list and answers 400 to a body
-# naming more (src/controllers/search-schema.js), so the release that ADDS an index definition
-# would fail this gate against the app still running — on the one thing about it that is expected.
-# A GET runs the app's own probe and names them, and costs what the POST below costs.
+# The deployed app knows a fixed list of indexes and answers 400 to a body that names more, so a
+# release that adds an index would fail this gate against the app still running.
 KNOWN=$(curl -sS --max-time 60 "$BASE_URL/health/search-schema") || KNOWN=''
 
 if ! node -e '
