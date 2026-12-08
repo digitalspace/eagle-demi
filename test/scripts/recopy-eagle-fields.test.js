@@ -78,11 +78,23 @@ test('recopyEagleFields', async (t) => {
       id: 'o1', kind: 'Organization', sourceSystem: 'eagle', read: ['staff'], isPublished: false,
       sources: { eagle: { _id: 'o1', read: ['public', 'staff'] } }
     };
+    const eagleLists = {
+      pinsRead: ['public', 'staff'], pinsHistory: [{ pins: [PIN] }],
+      reviewExtensions: [{ type: 'Extension' }], reviewSuspensions: [{ type: 'Suspension' }]
+    };
+    const row = mirrored('102', { pinsRead: ['staff'] });
+    Object.assign(row.sources.eagle, eagleLists);
     const { deps, calls } = harness(t, {
-      projectRows: [mirrored('102')], orgRows: [org],
+      projectRows: [row], orgRows: [org],
       audit: { targets: [target('102', 'project.push'), target('o1', 'organization.read', 'organization')] },
       ids: {
-        'project:102': PIN_CHANGE,
+        'project:102': {
+          ...PIN_CHANGE,
+          reviewExtensions: { from: null, to: eagleLists.reviewExtensions },
+          reviewSuspensions: { from: null, to: eagleLists.reviewSuspensions },
+          pinsRead: { from: ['staff'], to: eagleLists.pinsRead },
+          pinsHistory: { from: null, to: eagleLists.pinsHistory }
+        },
         'organization:o1': { read: { from: ['staff'], to: ['public', 'staff'] }, isPublished: { from: false, to: true } }
       }
     });
@@ -95,6 +107,8 @@ test('recopyEagleFields', async (t) => {
     assert.strictEqual(exitCodeFor(summary), 0);
     const [project, organization] = calls.writes;
     assert.deepStrictEqual(project.row.pins, [PIN], 'Eagle pins land as ids');
+    const { pinsRead, pinsHistory, reviewExtensions, reviewSuspensions } = project.row;
+    assert.deepStrictEqual({ pinsRead, pinsHistory, reviewExtensions, reviewSuspensions }, eagleLists);
     assert.strictEqual(project.opts.etag, 'etag-102');
     assert.deepStrictEqual(organization.row.read, ['public', 'staff']);
     assert.strictEqual(organization.row.isPublished, true);
@@ -199,6 +213,17 @@ test('recopyEagleFields', async (t) => {
 
     assert.strictEqual(summary.unmatched, 1);
     assert.deepStrictEqual(calls.writes, []);
+  });
+
+  await t.test('a write that loses the etag race is counted failed and exits non-zero', async (t) => {
+    const { deps } = harness(t, { projectRows: [mirrored('102')], ids: { 'project:102': PIN_CHANGE } });
+    deps.projects.upsert = async () => { throw Object.assign(new Error('Precondition Failed'), { code: 412 }); };
+
+    const summary = await recopyEagleFields(LIVE, deps);
+
+    assert.strictEqual(summary.failed, 1);
+    assert.strictEqual(summary.written, 0);
+    assert.strictEqual(exitCodeFor(summary), 1);
   });
 
   await t.test('a failed audit read copies nothing and exits non-zero', async (t) => {

@@ -39,7 +39,7 @@ function parseArgs(argv) {
     else throw new Error(`${TAG} unknown argument: ${a}`);
   }
   if (!args.since || !Number.isFinite(Date.parse(args.since))) {
-    throw new Error(`${TAG} --since <ISO date> is required: the day DEMI v0.261.2 reached the environment`);
+    throw new Error(`${TAG} --since <ISO date> is required: the day DEMI v0.247.0 or later first reached the environment`);
   }
   if (args.live !== Boolean(args.idsFile)) throw new Error(`${TAG} --live and --ids-file go together`);
   return args;
@@ -244,7 +244,7 @@ async function applyReviewed(repos, ids, copies, summary) {
       logger.info(`${TAG} written ${key}`);
     } catch (err) {
       summary.failed++;
-      logger.error(`${TAG} FAILED ${key}: ${err.message}`);
+      logger.error(`${TAG} FAILED ${key}`, { error: err.message, stack: err.stack });
     }
   }
 }
@@ -292,7 +292,8 @@ if (require.main === module) {
   recopyEagleFields(process.argv.slice(2))
     .then(summary => process.exit(exitCodeFor(summary)))
     .catch((err) => {
-      logger.error(err.message);
+      const cause = err.cause ? `\nCaused by: ${err.cause.stack || err.cause}` : '';
+      logger.error(`${TAG} ${err.stack || err.message}${cause}`);
       process.exit(1);
     });
 }
