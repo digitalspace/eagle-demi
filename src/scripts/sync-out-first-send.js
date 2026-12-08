@@ -24,7 +24,7 @@ const CLASSES = [WOULD_PUBLISH, WOULD_UNPUBLISH, UNREADABLE];
 
 const USAGE = [
   `usage: node src/scripts/sync-out-first-send.js [--kind <${Object.keys(KINDS).join('|')}>] [--json] [--help]`,
-  `Lists, per kind, the rows sync-out still owes Eagle, as ${CLASSES.map(c => `"${c}"`).join(', ')}.`,
+  `Lists, per kind, the rows sync-out still owes Eagle and the documents it would owe on take-over, as ${CLASSES.map(c => `"${c}"`).join(', ')}.`,
   'Needs EAGLE_PROTECTED_API_BASE, EAGLE_KC_CLIENT_ID and EAGLE_KC_CLIENT_SECRET. Writes nothing.',
   '--json prints one JSON array, one entry per kind. Exit 0 when every row was checked, 1 otherwise.'
 ].join('\n');
@@ -81,7 +81,8 @@ function parseArgs(argv) {
   return args;
 }
 
-const HELD_FIELDS = ['id', 'projectId', 'eagleId', 'read', 'ownRead', 'scanStatus', 'levelHeldAt', 'syncVersion', 'syncOut', 'sources'];
+// No `sources`: on a row Eagle owns, Eagle's level moves without DEMI's raw copy, so the GET decides.
+const HELD_FIELDS = ['id', 'projectId', 'eagleId', 'read', 'ownRead', 'scanStatus', 'levelHeldAt', 'syncVersion', 'syncOut'];
 
 /** Documents still Eagle's whose level DEMI holds down: the next staff write takes them over and sends that level. */
 const listHeldDocuments = access => fetchAll(documents.CONTAINER, selectWhere({
@@ -101,10 +102,14 @@ async function candidatesOf(kind) {
   return [...owned, ...held.map(row => ({ ...row, notTakenOver: true }))].map(row => ({ ...row, sourceSystem: 'demi' }));
 }
 
-/** True when Eagle made the record and sync-out has not sent the row's version; a record DEMI created has no prior copy. */
+/**
+ * True when Eagle made the record and sync-out has not sent the row's version; a record DEMI created has no prior copy.
+ * A row not taken over counts whatever it sent: a release keeps `sentVersion`, and the take-over raises the version.
+ */
 function owesEagleRecord(row) {
   const sent = row.syncOut?.eagle?.sentVersion;
-  return Boolean(row.eagleId) && !isMintedNative(row) && !(Number.isInteger(sent) && sent >= versionOf(row));
+  const isSent = !row.notTakenOver && Number.isInteger(sent) && sent >= versionOf(row);
+  return Boolean(row.eagleId) && !isMintedNative(row) && !isSent;
 }
 
 /** Whether Eagle's copy is public: the raw copy on the row, else one GET; null when the GET returns no record. */

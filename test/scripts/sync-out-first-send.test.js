@@ -47,7 +47,10 @@ function setUp(t, { rows = {}, records = {}, env = {} }) {
   t.mock.method(cosmos, 'query', async (container, { query }) => {
     seen.queries++;
     const held = container === documents.CONTAINER && query.includes('c.sourceSystem != \'demi\'');
-    return { items: structuredClone(rows[held ? HELD : container] || []) };
+    if (!held) return { items: structuredClone(rows[container] || []) };
+    const selected = new Set([.../^SELECT (.+?) FROM/.exec(query)[1].matchAll(/c\.(\w+)/g)].map(([, field]) => field));
+    return { items: (rows[HELD] || []).map(row =>
+      Object.fromEntries(Object.entries(structuredClone(row)).filter(([field]) => selected.has(field)))) };
   });
   for (const write of ['create', 'upsert', 'replace', 'patch', 'remove', 'bulk', 'bulkVerified']) {
     t.mock.method(cosmos, write, async (container) => {
@@ -220,6 +223,33 @@ test('an Eagle-owned document DEMI holds down is listed, marked as not taken ove
 
   assert.deepStrictEqual(report[WOULD_UNPUBLISH],
     [{ id: EAGLE_ID, eagleId: EAGLE_ID, projectId: '207', levelHeldAt, notTakenOver: true }]);
+});
+
+test('a held document released to Eagle is checked against Eagle\'s current level, though its version was sent', async (t) => {
+  const { check } = setUp(t, {
+    rows: {
+      [HELD]: [{
+        id: EAGLE_ID, eagleId: EAGLE_ID, projectId: '207', read: STAFF, ownRead: STAFF, levelHeldAt: '2026-11-20T00:00:00.000Z',
+        syncVersion: 3, syncOut: { eagle: { sentVersion: 3 } }, sources: { eagle: { read: STAFF } }
+      }]
+    },
+    records: { [`/document/${EAGLE_ID}`]: PUBLIC }
+  });
+
+  const { report } = await check('document');
+
+  assert.deepStrictEqual(idsIn(report, WOULD_UNPUBLISH), [EAGLE_ID]);
+});
+
+test('a document DEMI owns whose version was sent is not checked', async (t) => {
+  const { check } = setUp(t, {
+    rows: { [documents.CONTAINER]: [taken('d1', { read: STAFF, levelHeldAt: '2026-11-20T00:00:00.000Z', syncOut: { eagle: { sentVersion: 1 } } })] },
+    records: { [`/document/${EAGLE_ID}`]: PUBLIC }
+  });
+
+  const { report } = await check('document');
+
+  assert.strictEqual(report.checked, 0);
 });
 
 test('deleted rows would unpublish a public Eagle record', async (t) => {
