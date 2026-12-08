@@ -56,7 +56,6 @@
   "src/seed/sources.js": {"max-lines":[538]},
   "src/seed/transform.js": {"complexity":[22]},
   "src/storage/azureBlob.js": {"max-lines-per-function":[195]},
-  "src/sync-out/dry-run.js": {"max-lines":[417]},
   "src/sync-out/eagle.js": {"complexity":[26,21],"max-lines":[648]},
   "src/sync-out/index.js": {"complexity":[36]},
   "test/ai/project-summary.test.js": {"max-lines":[3114]},

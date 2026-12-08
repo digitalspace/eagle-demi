@@ -11,6 +11,7 @@ const { refId } = require('../seed/transform');
 const { logger } = require('../utils/logger');
 const { COMMENT, COMMENT_PERIOD, DOCUMENT, NOTIFICATION, ORGANIZATION, PROJECT, UPDATE } = require('./kinds');
 const { consumersOf } = require('./index');
+const { documentSourceOf } = require('./dry-run-source');
 const eagle = require('./eagle');
 
 const TAG = '[sync-out dry run]';
@@ -78,34 +79,14 @@ async function lookup(state, schema, id) {
 
 const refusal = (status, message, extra) => ({ status, body: { message, ...extra } });
 
-/** eagle-api's `STORED_SOURCE_PARENTS`: the parent schemas each sent documentSource fits. */
-const SOURCE_PARENTS = Object.freeze({
-  PROJECT: ['Project'], 'PROJECT-NOTIFICATION': ['ProjectNotification'],
-  COMMENT: ['Project', 'ProjectNotification'], UPDATE: ['Project', 'ProjectNotification']
-});
-
-/** eagle-api's 400 text for a document's sent `source` under `parent`, else null. */
-function sourceRefusal(source, parent) {
-  if (source === '') return parent === 'Project' ? null : 'documentSource is required under a project notification';
-  return SOURCE_PARENTS[source].includes(parent) ? null : `documentSource ${source} does not fit a ${parent} parent`;
-}
-
 /** What eagle-api reads of a new record's parent: `refused` with its 400, else the `fields` it stores from it. */
 async function parentOf(state, { kind }, body) {
   if (kind === COMMENT && !await lookup(state, 'CommentPeriod', body.period)) {
     return { refused: refusal(400, `comment period ${body.period} does not exist`) };
   }
   if (kind !== DOCUMENT) return {};
-  // An eagle-api without notification parents ignores a sent source.
-  const source = state.notificationDocuments ? body.documentSource ?? '' : '';
-  if (source !== '' && !Object.hasOwn(SOURCE_PARENTS, source)) {
-    return { refused: refusal(400, `documentSource must be one of ${Object.keys(SOURCE_PARENTS).join(', ')}`) };
-  }
-  const parent = await lookup(state, 'Project', body.project) ? 'Project' : 'ProjectNotification';
-  if (parent !== 'Project' && !await lookup(state, parent, body.project)) return { refused: refusal(400, `project ${body.project} does not exist`) };
-  if (!state.notificationDocuments && parent !== 'Project') return { refused: refusal(400, 'this eagle-api accepts only a project parent') };
-  const refused = sourceRefusal(source, parent);
-  return refused ? { refused: refusal(400, refused) } : { fields: { documentSource: source, isFeatured: false } };
+  const { refused, documentSource } = await documentSourceOf(state, body, schema => lookup(state, schema, body.project));
+  return refused ? { refused: refusal(400, refused) } : { fields: { documentSource, isFeatured: false } };
 }
 
 async function createRecord(state, route, query, body) {
