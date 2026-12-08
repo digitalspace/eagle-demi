@@ -10,6 +10,9 @@ const {
 } = require('../../src/scripts/backfill-document-list-ids');
 const chunksRepo = require('../../src/repositories/chunks');
 const documentsRepo = require('../../src/repositories/documents');
+const cosmos = require('../../src/db/cosmos-nosql');
+const { readForLevel } = require('../../src/helpers/access-sql');
+const { documentChunksStore, chunkOf } = require('../helpers/document-chunks-store');
 
 const NOW = '2026-08-22T00:00:00.000Z';
 
@@ -34,12 +37,19 @@ function fakeDocuments(docs, opts = {}) {
       const partition = String(listOpts.projectId ?? '');
       return { items: docs.filter(d => String(d.projectId ?? '') === partition) };
     },
+    async listDistinctProjectIds() {
+      return [...new Set(docs.map(d => d.projectId))];
+    },
     async countVisible() {
       return opts.count === undefined ? docs.length : opts.count;
     },
     // The REAL raise. A fake returning a constant would let a run that re-uses the token already
     // on the row pass, and that is the bug the strictly-greater rule exists for.
     pendingRaiseOps: documentsRepo.pendingRaiseOps,
+    async getById(access, id) {
+      if (id === opts.unreadable) throw new Error('cosmos unavailable');
+      return docs.find(d => d.id === id);
+    },
     async setParentFieldsPending(id, projectId, pending, guard) {
       state.cleared.push({ id: String(id), projectId, pending, guard });
       return opts.clearOutcome || { status: 'cleared', pendingAt: null };
@@ -52,11 +62,6 @@ function opsFor(writer, id) {
   return writer.state.calls.flat()
     .filter(op => String(op.id) === id)
     .flatMap(op => op.resourceBody.operations);
-}
-
-/** Projects repository double — only the ids matter; they are the partitions to walk. */
-function fakeProjects(ids) {
-  return { async listVisible() { return { items: ids.map(id => ({ id })) }; } };
 }
 
 /** Stands in for `src/seed/sources.js` — the eagle-api reads, which are the only network here. */
@@ -74,7 +79,7 @@ function fakeSources(eagleDocs) {
 }
 
 /**
- * Chunks double: real `parentFieldsChanged` and `reStampAfterWrite`, fake `stamp`.
+ * Chunks double: real `parentFieldsChanged` and `reStampAfterWrite`, fake `stamp`, no chunk to disagree after it.
  * `opts.rejectChunksOf` names documents whose chunk operations are rejected.
  */
 function fakeChunks(opts = {}) {
@@ -85,6 +90,8 @@ function fakeChunks(opts = {}) {
   return {
     state,
     parentFieldsChanged: chunksRepo.parentFieldsChanged,
+    walkFieldsOf: chunksRepo.walkFieldsOf,
+    parentFieldRowsForDocument: async () => [],
     async setParentFieldsForDocument(access, documentId, document) {
       if (opts.throwAll) throw new Error('cosmos unavailable');
       state.patched.push({ id: String(documentId), typeId: document.typeId });
@@ -140,9 +147,9 @@ const EAGLE = [
 
 /** Rows as the seed left them: labels, no ids. */
 const SEEDED = [
-  { id: 'doc1', projectId: '207', type: 'Letter' },
-  { id: 'doc2', projectId: '207', type: 'Letter' },
-  { id: 'doc3', projectId: '311', type: 'Letter' }
+  { id: 'doc1', projectId: '207', type: 'Letter', read: readForLevel(4) },
+  { id: 'doc2', projectId: '207', type: 'Letter', read: readForLevel(4) },
+  { id: 'doc3', projectId: '311', type: 'Letter', read: readForLevel(4) }
 ];
 
 test('parseArgs', async (t) => {
@@ -212,8 +219,7 @@ test('backfill', async (t) => {
     const documents = fakeDocuments(SEEDED);
     const writer = fakeWriter();
     const summary = await backfill([], {
-      documents, projects: fakeProjects(['207', '311']),
-      sources: fakeSources(EAGLE), bulkVerified: writer.write, chunks: fakeChunks(), now: NOW
+      documents,      sources: fakeSources(EAGLE), bulkVerified: writer.write, chunks: fakeChunks(), now: NOW
     });
 
     assert.deepStrictEqual(writer.state.calls, [], 'nothing written without --live');
@@ -227,8 +233,7 @@ test('backfill', async (t) => {
     const documents = fakeDocuments(SEEDED);
     const writer = fakeWriter();
     const summary = await backfill(['--live'], {
-      documents, projects: fakeProjects(['207', '311']),
-      sources: fakeSources(EAGLE), bulkVerified: writer.write, chunks: fakeChunks(), now: NOW
+      documents,      sources: fakeSources(EAGLE), bulkVerified: writer.write, chunks: fakeChunks(), now: NOW
     });
 
     // Two projects, so two requests: a bulk request cannot span partition keys.
@@ -261,29 +266,30 @@ test('backfill', async (t) => {
   });
 
   await t.test('--batch flushes a busy partition rather than accumulating it', async () => {
-    const many = Array.from({ length: 5 }, (_, i) => ({ id: `d${i}`, projectId: '207' }));
+    const many = Array.from({ length: 5 }, (_, i) => ({ id: `d${i}`, projectId: '207', read: readForLevel(4) }));
     const eagle = many.map(d => ({ _id: d.id, type: '5cf00c03a266b7e1877504da' }));
     const writer = fakeWriter();
     await backfill(['--live', '--batch', '2', '--page-size', '10'], {
-      documents: fakeDocuments(many), projects: fakeProjects(['207']),
-      sources: fakeSources(eagle), bulkVerified: writer.write, chunks: fakeChunks(), now: NOW
+      documents: fakeDocuments(many),      sources: fakeSources(eagle), bulkVerified: writer.write, chunks: fakeChunks(), now: NOW
     });
     assert.deepStrictEqual(writer.state.calls.map(c => c.length), [2, 2, 1],
       'flushed at the batch size, with the remainder at the end');
   });
 
-  await t.test('every partition is walked, including the unlinked one', async () => {
-    const documents = fakeDocuments([...SEEDED, { id: 'orphan', projectId: '' }]);
+  await t.test('every partition a document sits in is walked: no project, an Eagle or a DEMI-created notification', async () => {
+    const beyondProjects = ['', '5efe366b3a147c00223be181', 'b7c1f0de-demi'].map(projectId =>
+      ({ id: `under-${projectId}`, projectId, read: readForLevel(4) }));
+    const documents = fakeDocuments([...SEEDED, ...beyondProjects]);
     const writer = fakeWriter();
-    const summary = await backfill([], {
-      documents, projects: fakeProjects(['207', '311']),
-      sources: fakeSources([...EAGLE, { _id: 'orphan', type: '5cf00c03a266b7e1877504da' }]),
+    const summary = await backfill(['--live'], {
+      documents,      sources: fakeSources([...EAGLE, ...beyondProjects.map(d => ({ _id: d.id, type: '5cf00c03a266b7e1877504da' }))]),
       bulkVerified: writer.write, chunks: fakeChunks(), now: NOW
     });
-    assert.strictEqual(summary.scanned, 4, 'the projectId-less partition is a partition too');
-    assert.deepStrictEqual(
-      documents.state.listCalls.map(c => String(c.projectId)), ['', '207', '311']);
-    assert.strictEqual(documents.state.listCalls[0].sourceSystem, 'eagle',
+
+    assert.deepStrictEqual(writer.state.calls.flat().map(op => op.partitionKey).sort(),
+      ['', '207', '207', '311', '5efe366b3a147c00223be181', 'b7c1f0de-demi']);
+    assert.strictEqual(exitCodeFor(summary), 0);
+    assert.deepStrictEqual([...new Set(documents.state.listCalls.map(c => c.sourceSystem))], ['eagle'],
       'epic.submit documents have no eagle payload to backfill from');
   });
 
@@ -296,7 +302,6 @@ test('backfill', async (t) => {
     try {
       const summary = await backfill([], {
         documents: fakeDocuments(SEEDED, { count: 60578 }),
-        projects: fakeProjects(['207', '311']),
         sources: fakeSources(EAGLE), bulkVerified: fakeWriter().write, chunks: fakeChunks(), now: NOW
       });
       assert.strictEqual(summary.scanned, 3);
@@ -313,8 +318,7 @@ test('backfill', async (t) => {
     const documents = fakeDocuments([...SEEDED, { id: 'submitted-1', projectId: '207' }]);
     const writer = fakeWriter();
     const summary = await backfill([], {
-      documents, projects: fakeProjects(['207', '311']),
-      sources: fakeSources(EAGLE), bulkVerified: writer.write, chunks: fakeChunks(), now: NOW
+      documents,      sources: fakeSources(EAGLE), bulkVerified: writer.write, chunks: fakeChunks(), now: NOW
     });
     assert.strictEqual(summary.unmatched, 1);
     assert.strictEqual(summary.planned, 3, 'the unmatched row is not planned as a page of nulls');
@@ -324,8 +328,7 @@ test('backfill', async (t) => {
     // Chunks copy these four ids and nothing else refreshes them.
     const chunks = fakeChunks();
     const summary = await backfill(['--live'], {
-      documents: fakeDocuments(SEEDED), projects: fakeProjects(['207', '311']),
-      sources: fakeSources(EAGLE), bulkVerified: fakeWriter().write, chunks, now: NOW
+      documents: fakeDocuments(SEEDED),      sources: fakeSources(EAGLE), bulkVerified: fakeWriter().write, chunks, now: NOW
     });
 
     assert.deepStrictEqual(chunks.state.patched.map(p => p.id).sort(), ['doc1', 'doc2', 'doc3']);
@@ -348,8 +351,7 @@ test('backfill', async (t) => {
     }));
     const chunks = fakeChunks();
     await backfill(['--live'], {
-      documents: fakeDocuments(current), projects: fakeProjects(['207', '311']),
-      sources: fakeSources(EAGLE), bulkVerified: fakeWriter().write, chunks, now: NOW
+      documents: fakeDocuments(current),      sources: fakeSources(EAGLE), bulkVerified: fakeWriter().write, chunks, now: NOW
     });
 
     assert.deepStrictEqual(chunks.state.patched, []);
@@ -363,13 +365,12 @@ test('backfill', async (t) => {
     for (let i = 0; i < 100; i++) {
       const id = `doc${String(i).padStart(3, '0')}`;
       eagle.push({ _id: id, type: '5cf00c03a266b7e1877504da' });
-      seeded.push({ id, projectId: '207', type: 'Letter' });
+      seeded.push({ id, projectId: '207', type: 'Letter', read: readForLevel(4) });
       if (i % 5 === 0 || i % 5 === 1) failIds.push(id);   // 40 of the 100
     }
     const chunks = fakeChunks();
     const summary = await backfill(['--live'], {
-      documents: fakeDocuments(seeded), projects: fakeProjects(['207']),
-      sources: fakeSources(eagle), bulkVerified: fakeWriter({ failIds }).write, chunks, now: NOW
+      documents: fakeDocuments(seeded),      sources: fakeSources(eagle), bulkVerified: fakeWriter({ failIds }).write, chunks, now: NOW
     });
 
     assert.strictEqual(summary.failed, 40);
@@ -388,8 +389,7 @@ test('backfill', async (t) => {
     // The document rows are authoritative and have landed. A stale chunk copy makes a filter MISS
     // rather than expose anything, so it must not abort a run that fixed 60k documents.
     const summary = await backfill(['--live'], {
-      documents: fakeDocuments(SEEDED), projects: fakeProjects(['207', '311']),
-      sources: fakeSources(EAGLE), bulkVerified: fakeWriter().write,
+      documents: fakeDocuments(SEEDED),      sources: fakeSources(EAGLE), bulkVerified: fakeWriter().write,
       chunks: fakeChunks({ throwAll: true }), now: NOW
     });
 
@@ -404,8 +404,7 @@ test('backfill', async (t) => {
   await t.test('a part-stamped document is one document and two chunk operations', async () => {
     // `doc1`'s row landed and two of its chunk operations were rejected: one document to repair.
     const summary = await backfill(['--live'], {
-      documents: fakeDocuments(SEEDED), projects: fakeProjects(['207', '311']),
-      sources: fakeSources(EAGLE), bulkVerified: fakeWriter().write,
+      documents: fakeDocuments(SEEDED),      sources: fakeSources(EAGLE), bulkVerified: fakeWriter().write,
       chunks: fakeChunks({ rejectChunksOf: ['doc1'] }), now: NOW
     });
 
@@ -420,8 +419,7 @@ test('backfill', async (t) => {
       const writer = fakeWriter();
       const seeded = [{ ...SEEDED[0], parentFieldsPendingAt: '2999-01-01T00:00:00.000Z' }];
       await backfill(['--live'], {
-        documents: fakeDocuments(seeded), projects: fakeProjects(['207']),
-        sources: fakeSources(EAGLE), bulkVerified: writer.write, chunks: fakeChunks(), now: NOW
+        documents: fakeDocuments(seeded),        sources: fakeSources(EAGLE), bulkVerified: writer.write, chunks: fakeChunks(), now: NOW
       });
 
       assert.deepStrictEqual(
@@ -444,8 +442,7 @@ test('backfill', async (t) => {
       documentAuthorTypeId: '5cf00c03a266b7e1877504dc'
     }];
     const summary = await backfill(['--live'], {
-      documents: fakeDocuments(labelOnly), projects: fakeProjects(['207']),
-      sources: fakeSources(EAGLE), bulkVerified: writer.write, chunks: fakeChunks(), now: NOW
+      documents: fakeDocuments(labelOnly),      sources: fakeSources(EAGLE), bulkVerified: writer.write, chunks: fakeChunks(), now: NOW
     });
 
     assert.strictEqual(summary.planned, 1, 'the label is stale and is still patched');
@@ -458,8 +455,7 @@ test('backfill', async (t) => {
     const writer = fakeWriter();
     const documents = fakeDocuments([SEEDED[0]]);
     const summary = await backfill(['--live'], {
-      documents, projects: fakeProjects(['207']),
-      sources: fakeSources(EAGLE), bulkVerified: writer.write, chunks: fakeChunks(), now: NOW
+      documents,      sources: fakeSources(EAGLE), bulkVerified: writer.write, chunks: fakeChunks(), now: NOW
     });
 
     const token = opsFor(writer, 'doc1').find(op => op.path === '/parentFieldsPendingAt').value;
@@ -474,8 +470,7 @@ test('backfill', async (t) => {
     const writer = fakeWriter();
     const chunks = fakeChunks();
     await backfill(['--live'], {
-      documents: fakeDocuments([SEEDED[0]]), projects: fakeProjects(['207']),
-      sources: fakeSources(EAGLE), bulkVerified: writer.write, chunks, now: NOW
+      documents: fakeDocuments([SEEDED[0]]),      sources: fakeSources(EAGLE), bulkVerified: writer.write, chunks, now: NOW
     });
 
     const token = opsFor(writer, 'doc1').find(op => op.path === '/parentFieldsPendingAt').value;
@@ -487,8 +482,7 @@ test('backfill', async (t) => {
     // and new values — the exact state `backfill-chunk-parent-fields.js --pending` walks.
     const documents = fakeDocuments(SEEDED);
     const summary = await backfill(['--live'], {
-      documents, projects: fakeProjects(['207', '311']),
-      sources: fakeSources(EAGLE), bulkVerified: fakeWriter().write,
+      documents,      sources: fakeSources(EAGLE), bulkVerified: fakeWriter().write,
       chunks: fakeChunks({ rejectChunksOf: ['doc1'] }), now: NOW
     });
 
@@ -501,7 +495,6 @@ test('backfill', async (t) => {
   await t.test('a clear a newer write owns is counted as a conflict', async () => {
     const summary = await backfill(['--live'], {
       documents: fakeDocuments(SEEDED, { clearOutcome: { status: 'conflict', pendingAt: NOW } }),
-      projects: fakeProjects(['207', '311']),
       sources: fakeSources(EAGLE), bulkVerified: fakeWriter().write, chunks: fakeChunks(), now: NOW
     });
 
@@ -513,19 +506,49 @@ test('backfill', async (t) => {
   await t.test('a row gone by the time the clear runs is counted as missing', async () => {
     const summary = await backfill(['--live'], {
       documents: fakeDocuments(SEEDED, { clearOutcome: { status: 'missing', reason: 'patch' } }),
-      projects: fakeProjects(['207', '311']),
       sources: fakeSources(EAGLE), bulkVerified: fakeWriter().write, chunks: fakeChunks(), now: NOW
     });
 
     assert.strictEqual(summary.pendingMissed, 3);
   });
 
+  await t.test('a document closed before its chunks are patched ends with the mark raised', async (tt) => {
+    const row = { ...SEEDED[0], isPublished: true, sourceSystem: 'eagle' };
+    const store = documentChunksStore(tt, row, [chunkOf(row)]);
+    const patch = cosmos.bulkVerified;
+    let token;
+    tt.mock.method(cosmos, 'bulkVerified', async (container, operations) => {
+      if (container === 'chunks') {
+        token = store.document.parentFieldsPendingAt;
+        store.write({ read: readForLevel(2), isPublished: false });
+      }
+      return patch(container, operations);
+    });
+
+    const summary = await backfill(['--live'], {
+      documents: { ...documentsRepo, countVisible: async () => 1, listDistinctProjectIds: async () => ['207'] },
+      sources: fakeSources(EAGLE), now: NOW
+    });
+
+    assert.strictEqual(store.document.parentFieldsPending, true);
+    assert.ok(store.document.parentFieldsPendingAt > token, 'a fresh token, so the repair outranks the stamps just written');
+    assert.deepStrictEqual([summary.pendingLeftRaised, summary.pendingCleared, summary.pendingConflicts], [['doc1'], 0, 0]);
+  });
+
+  await t.test('a document whose chunks could not be checked fails the run but does not stop it', async () => {
+    const summary = await backfill(['--live'], {
+      documents: fakeDocuments(SEEDED, { unreadable: 'doc1' }),      sources: fakeSources(EAGLE), bulkVerified: fakeWriter().write, chunks: fakeChunks(), now: NOW
+    });
+
+    assert.deepStrictEqual([summary.pendingLeftRaised, summary.pendingCleared], [['doc1'], 2]);
+    assert.strictEqual(exitCodeFor(summary), 1);
+  });
+
   await t.test('a dry run counts the flags it would raise and writes none', async () => {
     const writer = fakeWriter();
     const documents = fakeDocuments(SEEDED);
     const summary = await backfill([], {
-      documents, projects: fakeProjects(['207', '311']),
-      sources: fakeSources(EAGLE), bulkVerified: writer.write, chunks: fakeChunks(), now: NOW
+      documents,      sources: fakeSources(EAGLE), bulkVerified: writer.write, chunks: fakeChunks(), now: NOW
     });
 
     assert.strictEqual(summary.pendingRaised, 3);
@@ -536,8 +559,7 @@ test('backfill', async (t) => {
   await t.test('a rejected batch is reported, and the run exits non-zero on it', async () => {
     const writer = fakeWriter({ failAll: true });
     const summary = await backfill(['--live'], {
-      documents: fakeDocuments(SEEDED), projects: fakeProjects(['207', '311']),
-      sources: fakeSources(EAGLE), bulkVerified: writer.write, chunks: fakeChunks(), now: NOW
+      documents: fakeDocuments(SEEDED),      sources: fakeSources(EAGLE), bulkVerified: writer.write, chunks: fakeChunks(), now: NOW
     });
     assert.strictEqual(summary.patched, 0);
     assert.strictEqual(summary.failed, 3);

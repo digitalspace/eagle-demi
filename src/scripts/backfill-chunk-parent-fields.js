@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Copy each document's filter fields onto its chunks. Dry run unless `--live`; runs on the devbox.
+ * Copy each document's filter fields and `read` onto its chunks. Dry run unless `--live`; runs on the devbox.
  * Step order, flags and summary: wiki [[Chunk-Parent-Field-Backfill]]. Out of order it strands values.
  */
 const fs = require('fs');
@@ -9,7 +9,9 @@ const fs = require('fs');
 const documents = require('../repositories/documents');
 const chunks = require('../repositories/chunks');
 const aiSearch = require('../search/ai-search');
-const { systemAccess } = require('../helpers/access-sql');
+const { settleChunks } = require('../jobs/settle-chunks');
+const { systemAccess, levelOfRead } = require('../helpers/access-sql');
+const { sameRead } = require('../helpers/chunk-acl');
 const { mapLimit } = require('../utils/worker-pool');
 const { logger } = require('../utils/logger');
 
@@ -67,6 +69,21 @@ function stampedAtFor(doc, startedAt) {
     ? doc.parentFieldsPendingAt
     : startedAt;
 }
+
+/** The ways these chunks' `read` is wrong. A chunk at the right level can still hold another list. */
+function aclFaultsOf(rows, read) {
+  const owed = levelOfRead(read);
+  return new Set(rows.filter(row => !sameRead(row.read, read)).map((row) => {
+    const held = levelOfRead(row.read);
+    if (held === owed) return 'aclSameLevel';
+    return held < owed ? 'aclTooNarrow' : 'aclTooWide';
+  }));
+}
+
+/** Which counter each `settleChunks` status adds to. */
+const SETTLED_AS = Object.freeze({
+  cleared: 'pendingCleared', unflagged: 'settledUnflagged', conflict: 'pendingConflicts', missing: 'pendingMissed'
+});
 
 function parseArgs(argv) {
   const args = {
@@ -160,6 +177,9 @@ async function backfill(argv = [], opts = {}) {
   const documentsRepo = opts.documents || documents;
   const chunksRepo = opts.chunks || chunks;
   const search = opts.search || aiSearch;
+  // The project walk reads unscanned rows too, so the check must find them or report them as gone.
+  const getById = (acc, id, projectId) => documentsRepo.getById(acc, id, projectId, { includeUnscanned: true });
+  const settling = { documents: { ...documentsRepo, getById }, chunks: chunksRepo };
   // Taken once before any read, so an hours-long walk loses to any re-stamp queued after it began.
   const startedAt = opts.now || new Date().toISOString();
 
@@ -169,36 +189,33 @@ async function backfill(argv = [], opts = {}) {
   const summary = {
     mode: args.live ? 'live' : 'dry-run',
     scope: args.pending ? 'pending' : (args.project !== null ? 'project' : 'corpus'),
-    partitions: 0,
-    resumed: 0,
-    documents: 0,
+    partitions: 0, resumed: 0, documents: 0,
     // Documents in partitions a previous run checkpointed; counts toward coverage on a resume.
     checkpointed: 0,
-    nullProject: 0,
-    planned: 0,
-    skipped: 0,
-    documentsReStamped: 0,
-    patched: 0,
+    nullProject: 0, planned: 0, skipped: 0,
+    // Documents by how their chunks' `read` differs from the row's; one with mixed chunks is in several.
+    aclTooNarrow: 0, aclTooWide: 0, aclSameLevel: 0,
+    // Rows that arrived with no `read`. Never patched: there is nothing safe to copy.
+    aclUnknown: 0,
+    documentsReStamped: 0, patched: 0,
     // Chunks a newer walk already stamped. Not a failure.
     skippedNewer: 0,
-    pendingCleared: 0,
-    pendingConflicts: 0,
-    pendingMissed: 0,
+    pendingCleared: 0, pendingConflicts: 0, pendingMissed: 0, settledUnflagged: 0,
+    // Chunks that still differ from the stored row after the patch, so the mark was raised for `--pending`.
+    pendingReraised: 0, settleFailed: 0,
     // `--pending` only: flags still raised, including rows that moved partition and were never seen.
     pendingLeftRaised: 0,
     // Index rows whose Cosmos chunk is gone. Found on every run, deleted only by a live one.
-    orphansFound: 0,
-    orphansPurged: 0,
-    orphansFailed: 0,
-    orphansSkipped: 0,
-    orphansSkippedReason: null,
+    orphansFound: 0, orphansPurged: 0, orphansFailed: 0, orphansSkipped: 0, orphansSkippedReason: null,
     // Two units on purpose: one document is about 19 chunk operations.
-    failedDocuments: 0,
-    failedChunks: 0,
+    failedDocuments: 0, failedChunks: 0,
     statusCounts: {},
     requestCharge: 0
   };
-  let logged = 0;
+  const logged = { warn: 0, error: 0 };
+  const logFew = (level, doc, text) => {
+    if (logged[level]++ < chunks.MAX_LOGGED_RESTAMP_ERRORS) logger[level](`[backfill] document ${doc.id}: ${text}`);
+  };
   // Flagged ids the run reached any outcome on; `--pending` diffs its list against this at the end.
   const pendingAccounted = new Set();
 
@@ -294,37 +311,57 @@ async function backfill(argv = [], opts = {}) {
     const rowsHere = partition === NULL_PARTITION
       ? await documentsRepo.parentFieldRowsWithNoProject(access)
       : await documentsRepo.parentFieldRowsForProject(access, partition);
-    // What `setParentFieldsPending` needs: the row's own projectId, never the bucket name.
-    const partitionKey = projectIdOf(partition);
     const onlyIds = pendingByPartition ? pendingByPartition.get(partition) : null;
     let stampableHere = 0;
     let walkedHere = 0;
+    // Documents whose chunks were not proved right. A checkpoint would hide them from the rerun.
+    let unproved = 0;
     const toStamp = [];
-    // Flagged documents whose chunks were proved to agree, in every scope, not just `--pending`.
-    const clearable = [];
     const staleIds = new Map();
     // Complete only when the whole partition is walked, so `--pending` skips the orphan purge.
     const cosmosChunkIds = new Set();
+
+    // Never throws: one document that could not be checked must not stop the walk.
+    const settle = async (doc) => {
+      try {
+        const { status, reraised } = await settleChunks(settling, access, doc);
+        summary[reraised ? 'pendingReraised' : SETTLED_AS[status]]++;
+        pendingAccounted.add(String(doc.id));
+        if (reraised || status === 'missing') unproved++;
+      } catch (err) {
+        summary.settleFailed++;
+        unproved++;
+        logFew('error', doc, `its chunks could not be checked: ${err.message}`);
+      }
+    };
 
     for (const doc of rowsHere) {
       if (onlyIds && !onlyIds.has(String(doc.id))) continue;
       summary.documents++;
       walkedHere++;
 
-      const fields = chunksRepo.parentFieldsOf(doc);
+      if (!Array.isArray(doc.read)) {
+        summary.aclUnknown++;
+        unproved++;
+        logFew('error', doc, 'arrived with no read[], its chunks are left alone');
+        continue;
+      }
+      const fields = chunksRepo.walkFieldsOf(doc);
       // List refs only: `projectId` and `parentFieldsVersion` are never null.
       if (chunks.CHUNK_PARENT_LIST_REFS.some(field => fields[field] !== null)) stampableHere++;
 
       // Compares what the chunks hold, so a value removed upstream is cleared too.
       const rows = await chunksRepo.parentFieldRowsForDocument(access, doc.id);
       for (const row of rows) cosmosChunkIds.add(String(row.id));
-      const stale = args.force
-        ? rows
-        : rows.filter(row => !chunksRepo.chunkMatchesParent(row, fields));
+      const faults = aclFaultsOf(rows, fields.read);
+      for (const fault of faults) summary[fault]++;
+      if (faults.size > 0) logFew('warn', doc, `chunk read differs from the row (${[...faults].join(', ')})`);
+      const stale = rows.filter(row => args.force ||
+        !chunksRepo.chunkMatchesParent(row, fields) || !sameRead(row.read, fields.read));
       if (stale.length === 0) {
         summary.skipped++;
         // Chunks already agree, so a leftover flag can be cleared without a patch.
-        if (args.live && doc.parentFieldsPending === true) clearable.push(doc);
+        if (args.live && doc.parentFieldsPending === true) await settle(doc);
         continue;
       }
 
@@ -337,18 +374,21 @@ async function backfill(argv = [], opts = {}) {
 
     // No `failedIds`: this script writes no document rows. `stamp` patches only the stale chunk ids.
     const result = await chunksRepo.reStampAfterWrite(access, toStamp, [], {
-      onError: (doc, err) => {
-        if (logged++ < chunks.MAX_LOGGED_RESTAMP_ERRORS) {
-          logger.error(`[backfill] document ${doc.id}: ${err.message}`);
-        }
-      },
+      onError: (doc, err) => logFew('error', doc, err.message),
       // Per document, not batch-wide: a flagged row stamps with its own token.
-      stamp: (acc, documentId, doc) => chunksRepo.setFieldsForChunks(
-        acc, documentId, staleIds.get(String(documentId)), chunksRepo.parentFieldsOf(doc),
-        {
-          stampedAt: stampedAtFor(doc, startedAt), maxAttempts: args.maxAttempts,
-          maxBackoffMs: BACKFILL_MAX_BACKOFF_MS
-        })
+      stamp: async (acc, documentId, doc) => {
+        try {
+          return await chunksRepo.setFieldsForChunks(
+            acc, documentId, staleIds.get(String(documentId)), chunksRepo.walkFieldsOf(doc),
+            {
+              stampedAt: stampedAtFor(doc, startedAt), maxAttempts: args.maxAttempts,
+              maxBackoffMs: BACKFILL_MAX_BACKOFF_MS
+            });
+        } finally {
+          // After a failed patch too: some chunks may have landed, on a document with no mark.
+          await settle(doc);
+        }
+      }
     });
     summary.documentsReStamped += result.stamped;
     summary.patched += result.chunks;
@@ -360,43 +400,15 @@ async function backfill(argv = [], opts = {}) {
       summary.statusCounts[status] = (summary.statusCounts[status] || 0) + n;
     }
 
-    // Per document: one failed chunk keeps only its own document's flag raised.
-    const stamped = new Set(result.stampedDocumentIds);
-    if (args.live) {
-      for (const doc of toStamp) {
-        if (doc.parentFieldsPending === true && stamped.has(String(doc.id))) clearable.push(doc);
-      }
-    }
-
     summary.partitions++;
     if (partition === NULL_PARTITION) summary.nullProject = walkedHere;
     const landed = result.failedDocuments === 0 && result.failedChunks === 0;
 
     if (!onlyIds) await purgeOrphans(partition, cosmosChunkIds);
 
-    for (const doc of clearable) {
-      // Guarded on the flag token, not the etag, as `jobs/restamp-chunks.js` does: any unrelated
-      // patch moves the etag, and the clear would never win.
-      const guard = doc.parentFieldsPendingAt ? { pendingAt: doc.parentFieldsPendingAt } : {};
-      const outcome = await documentsRepo.setParentFieldsPending(doc.id, partitionKey, false, guard);
-      pendingAccounted.add(String(doc.id));
-      if (outcome.status === 'cleared') {
-        summary.pendingCleared++;
-      } else if (outcome.status === 'conflict') {
-        summary.pendingConflicts++;
-        logger.warn(`[backfill] document ${doc.id} was written again while this run walked it; ` +
-          'its pending flag is left raised for the newer write to clear.');
-      } else {
-        // No row found: deleted under the run, or moved partition. The flag stays up, so it fails.
-        summary.pendingMissed++;
-        logger.warn(`[backfill] document ${doc.id}: its pending flag could not be cleared ` +
-          `(${outcome.reason || outcome.status}).`);
-      }
-    }
-
     // A partition with no List refs looks like `backfill-document-list-ids.js` has not run yet, so
     // it is not checkpointed and a rerun retries it.
-    if (args.live && resumable && landed && stampableHere > 0) {
+    if (args.live && resumable && landed && unproved === 0 && stampableHere > 0) {
       walked[partition] = walkedHere;
       state.walked = walked;
       saveState(args.state, state);
@@ -423,30 +435,14 @@ async function backfill(argv = [], opts = {}) {
     }
   }
 
-  const suffix = args.live ? '' : ' (dry run, nothing written)';
-  logger.info(
-    `[backfill] ${summary.scope}: ${summary.partitions} partitions walked, ${summary.resumed} ` +
-    `already done; ${summary.documents} documents seen, ${summary.planned} to stamp, ` +
-    `${summary.skipped} skipped whose chunks already agree; ` +
-    `${summary.documentsReStamped} documents re-stamped, ${summary.patched} chunk operations ` +
-    `landed, ${summary.skippedNewer} left to a newer walk, ` +
-    `${summary.pendingCleared} pending flags cleared (${summary.pendingConflicts} left ` +
-    `raised for a newer write, ${summary.pendingMissed} whose row the clear could not find, ` +
-    `${summary.pendingLeftRaised} never reached), ` +
-    `${summary.orphansFound} orphaned index rows found ` +
-    `(${summary.orphansPurged} deleted, ${summary.orphansFailed} still indexed, ` +
-    `${summary.orphansSkipped} partitions not scanned` +
-    `${summary.orphansSkippedReason ? `: ${summary.orphansSkippedReason}` : ''}), ` +
-    `${summary.failedDocuments} documents left part-stamped (${summary.failedChunks} chunk ` +
-    `operations rejected), ${summary.requestCharge.toFixed(0)} RU${suffix}`
-  );
-  if (summary.failedDocuments || summary.failedChunks) {
-    logger.error(`[backfill] statuses: ${JSON.stringify(summary.statusCounts)}`);
+  if (expected !== undefined) summary.expected = expected;
+  logger.info(`[backfill] summary${args.live ? '' : ' (dry run, nothing written)'}: ${JSON.stringify(summary)}`);
+  if (summary.pendingReraised) {
+    logger.error(`[backfill] ${summary.pendingReraised} documents still have wrong chunks. Run --live --pending.`);
   }
 
   // A partial run that reports success never gets re-run. Resumes count their checkpoints too.
   if (expected !== undefined) {
-    summary.expected = expected;
     const covered = summary.documents + summary.checkpointed;
     if (covered < expected) {
       logger.error(
@@ -466,17 +462,21 @@ async function backfill(argv = [], opts = {}) {
   return summary;
 }
 
+/** Counters that fail a run on their own. `pendingConflicts` is not one: the newer write clears that mark. */
+const FAILING = Object.freeze([
+  'failedDocuments', 'failedChunks', 'pendingMissed', 'pendingLeftRaised', 'pendingReraised', 'settleFailed', 'aclUnknown'
+]);
+
 /**
- * Non-zero on any partial run: rejected writes, short coverage, flags still raised, or (live only)
- * an unfinished orphan purge. Coverage fails only when short; deletes can push it over.
+ * Non-zero on any partial run: a `FAILING` counter, short coverage, or (live only) an unfinished
+ * orphan purge. Coverage fails only when short; deletes can push it over.
  */
 function exitCodeFor(summary) {
   const covered = summary.documents + (summary.checkpointed || 0);
   const incomplete = summary.expected !== undefined && covered < summary.expected;
   const orphansUnfinished = summary.mode === 'live' &&
     ((summary.orphansSkipped || 0) > 0 || (summary.orphansFailed || 0) > 0);
-  return summary.failedDocuments || summary.failedChunks || incomplete ||
-    summary.pendingMissed || summary.pendingLeftRaised || orphansUnfinished ? 1 : 0;
+  return incomplete || orphansUnfinished || FAILING.some(counter => summary[counter] > 0) ? 1 : 0;
 }
 
 module.exports = {
