@@ -5,9 +5,6 @@ const monitor = require('../azure/monitor');
 const cache = require('../repositories/cache');
 const { sendError, serverError } = require('../helpers/response');
 const { logger } = require('../utils/logger');
-// The same literal the writer stamps on every row. One source of truth, or the reader filters on a
-// name nothing writes and the panel goes blank.
-const { SOURCE_APP } = require('../utils/audit');
 
 // Log Analytics bounds a query by `timespan`, so the window is a service-side parameter and never
 // reaches the KQL text. These are the only windows offered; anything else is a 400.
@@ -51,18 +48,6 @@ function auditFilter({ action, actor }) {
   return kql;
 }
 
-/**
- * Workspace and table expression over the DemiAudit_CL archive and the shared EagleAudit_CL table.
- * SourceApp filter sits inside the EagleAudit_CL leg: outside it, DemiAudit_CL rows lack the column and drop.
- */
-function auditSource() {
-  const { auditWorkspaceCustomerId: archive, analyticsWorkspaceCustomerId: live } = config;
-  const eagleLeg = `EagleAudit_CL | where SourceApp == '${SOURCE_APP}'`;
-  if (!live) return { workspaceId: archive, table: 'DemiAudit_CL' };
-  if (!archive) return { workspaceId: live, table: eagleLeg };
-  return { workspaceId: archive, table: `union DemiAudit_CL, (workspace('${live}').${eagleLeg})` };
-}
-
 /** GET /admin/audit — the audit trail, newest first, plus a count per action over the window. */
 async function getAudit(req, res) {
   if (!config.auditWorkspaceCustomerId && !config.analyticsWorkspaceCustomerId) return notConfigured(res);
@@ -72,7 +57,7 @@ async function getAudit(req, res) {
 
   const filter = auditFilter(q);
   const timespan = AUDIT_WINDOWS[q.hours];
-  const { workspaceId, table } = auditSource();
+  const { workspaceId, table } = monitor.auditSource();
 
   try {
     const [rows, byAction] = await Promise.all([
