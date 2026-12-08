@@ -18,7 +18,8 @@ const sync = require('../storage/store-sync');
 const storeSync = require('../jobs/store-sync');
 const { DOCUMENT } = require('./kinds');
 const {
-  requireSettings, call, failure, claimHeld, refreshClaim, endClaim, createMinted, refuseStray, setPublished, isPublic, refsFor
+  requireSettings, call, failure, putRecord, claimHeld, refreshClaim, endClaim, createMinted, refuseStray, setPublished,
+  isPublic, refsFor
 } = require('./eagle');
 
 const NAME = 'eagle';
@@ -95,20 +96,14 @@ function targetOf(row) {
   };
 }
 
-/**
- * Take the row's send claim: `{ claim, last }` with the state last sent, `{ missing: true }`,
- * or throws while another delivery holds one.
- */
+/** Take the row's send claim: `{ claim }`, `{ missing: true }`, or throws while another delivery holds one. */
 async function claimSend(row, update) {
   const claim = crypto.randomUUID();
   let held = false;
-  let last;
   const result = await update((current) => {
     const entry = current.syncOut && current.syncOut[NAME];
     held = claimHeld(entry, Date.now());
     if (held) return null;
-    // Sync-out creates Eagle records unfeatured and records each feature it makes, so a send without one left none.
-    if (typeof entry?.published === 'boolean') last = { published: entry.published, featured: entry.featured === true };
     // `creating` is the only status claimHeld and the engine's inFlight treat as a live claim.
     return {
       ...current,
@@ -117,31 +112,19 @@ async function claimSend(row, update) {
   });
   if (result.status === 'missing') return { missing: true };
   if (held) throw new Error(`another delivery is sending document ${row.id} to Eagle`);
-  return { claim, last };
+  return { claim };
 }
 
 const NO_DOCUMENT = 'NO_EAGLE_DOCUMENT';
-const noDocument = (row, eagleId = row.eagleId) =>
-  Object.assign(new Error(`Eagle has no document ${eagleId} stored on row ${row.id}`), { code: NO_DOCUMENT });
+const noDocument = row =>
+  Object.assign(new Error(`Eagle has no document ${row.eagleId} stored on row ${row.id}`), { code: NO_DOCUMENT });
 
 const pathOf = eagleId => `/document/${encodeURIComponent(eagleId)}`;
 
-/** An eagle-api document record as `{ published, featured }`; `isFeatured` defaults to false there. */
-const stateOf = doc => ({ published: isPublic(doc.read), featured: doc.isFeatured === true });
-
-/**
- * Eagle's copy as `{ published, featured }`, from the echo's raw copy, else `last` sent, else one GET.
- * Null when the GET, filtered by the staff-only client's roles, finds nothing: missing or unreadable.
- */
-async function eagleState(s, eagleId, stored, last, logFields) {
-  const copy = stored?.sources?.eagle;
-  if (copy && Array.isArray(copy.read)) return stateOf(copy);
-  if (last) return last;
-  const target = `${pathOf(eagleId)}?fields=isFeatured`;
-  const res = await call(s, 'GET', target, null, logFields);
-  if (!res.ok) throw failure('GET', target, res);
-  const [doc] = Array.isArray(res.body) ? res.body : [];
-  return doc ? stateOf(doc) : null;
+/** The saved record as `{ published, featured }`. Throws without a level: a needless unpublish would mark it Rejected. */
+function stateOf(saved, eagleId) {
+  if (!Array.isArray(saved.read)) throw new Error(`eagle-api answered no read list for document ${eagleId}`);
+  return { published: isPublic(saved.read), featured: saved.isFeatured === true };
 }
 
 /** Feature or unfeature Eagle's copy. eagle-api answers 403 when its project already holds its featured limit. */
@@ -156,10 +139,6 @@ async function setFeatured(s, eagleId, featured, logFields) {
   if (!res.ok) throw failure('PUT', target, res);
 }
 
-/** The state a send left, for the claim record. Unfeatured reads as absent, so false is written only over a true. */
-const sentState = (target, last) =>
-  ({ published: target.published, ...(target.featured || last?.featured ? { featured: target.featured } : {}) });
-
 /** Move Eagle's level, then its feature state, to `target` where `before` differs or `target` asks a restamp. */
 async function moveState(s, eagleId, before, target, logFields) {
   // eagle-api's unpublish marks the document Rejected, so it is called only when the level moved or the row is Rejected.
@@ -171,13 +150,8 @@ async function moveState(s, eagleId, before, target, logFields) {
   if (before.featured !== target.featured) await setFeatured(s, eagleId, target.featured, logFields);
 }
 
-/** PUT the row's fields: `null` when Eagle has no document under the id, else the record eagle-api saved. */
-async function putFields(s, eagleId, row, logFields) {
-  const res = await call(s, 'PUT', pathOf(eagleId), bodyFor(row), logFields);
-  if (res.status === 404) return null;
-  if (!res.ok) throw failure('PUT', pathOf(eagleId), res);
-  return res.body ?? {};
-}
+/** PUT the row's fields: the saved document, false when Eagle has none under the id. */
+const put = (s, eagleId, row, logFields) => putRecord(s, pathOf(eagleId), bodyFor(row), logFields);
 
 const internalExtOf = row => String(row.fileExt || path.posix.extname(row.s3Key || '')).replace(/^\./, '').toLowerCase();
 
@@ -240,14 +214,6 @@ async function ensureInNrs(key, logFields) {
   logger.info(`[sync-out eagle] copied ${key} to NRS before the create`, logFields);
 }
 
-/** Move a just-created record to the row's level and feature state, from the echo, else Eagle's own answer. */
-async function stateAfterCreate(s, row, eagleId, logFields) {
-  const stored = await documents.readForWrite(row.id, row.projectId);
-  const before = await eagleState(s, eagleId, stored, null, logFields);
-  if (!before) throw noDocument(row, eagleId);
-  await moveState(s, eagleId, before, targetOf(row), logFields);
-}
-
 /** POST a row Eagle does not hold yet under a minted id; eagle-api points the record at DEMI's stored object. */
 async function create(s, row, update) {
   const logFields = { rowId: row.id, eagleId: row.eagleId || null, kind: DOCUMENT };
@@ -265,7 +231,7 @@ async function create(s, row, update) {
     kind: DOCUMENT,
     path: '/document/stored',
     noun: 'document',
-    put: async (eagleId, fields) => Boolean(await putFields(s, eagleId, row, fields)),
+    put: (eagleId, fields) => put(s, eagleId, row, fields),
     mintedOnly: true,
     unknownId: () => ({
       line: 'Eagle stored the document under an unknown id; find it by project and file name',
@@ -273,7 +239,7 @@ async function create(s, row, update) {
     }),
     twinOf: async eagleId => Boolean(await documents.readForWrite(eagleId, row.projectId)),
     // A new record is staff-only, but after a 409 it holds whatever level an earlier attempt left.
-    afterCreate: (eagleId, fields) => stateAfterCreate(s, row, eagleId, fields)
+    afterCreate: (eagleId, fields, saved) => moveState(s, eagleId, stateOf(saved, eagleId), targetOf(row), fields)
   });
 }
 
@@ -293,25 +259,20 @@ async function send(row, { update }) {
   const { claim } = claimed;
   let changed;
   try {
-    let before = await eagleState(s, eagleId, row, claimed.last, logFields);
-    if (!before) {
-      logger.warn(`[sync-out eagle] document ${row.id}: Eagle GET returned no record the sync-out client can read; sending the PUT`,
-        logFields);
-    }
     // eagle-api's PUT finds the record with no read filter, so its 404 alone says Eagle holds nothing.
-    const saved = await putFields(s, eagleId, row, logFields);
+    const saved = await put(s, eagleId, row, logFields);
     if (!saved) {
       if (isMintedNative(row)) throw noDocument(row);
       logger.warn(`[sync-out eagle] document ${row.id}: Eagle has no ${eagleId}, not sent`, logFields);
       await endClaim(update, claim, 'skipped');
       return { status: 'skipped' };
     }
-    before ||= stateOf(saved);
+    const before = stateOf(saved, eagleId);
     changed = published !== before.published;
     // A PUT slower than the lease may have lost the claim; the new holder sends the newer state.
     await refreshClaim(row, update, claim);
     await moveState(s, eagleId, before, target, logFields);
-    await endClaim(update, claim, 'sent', null, sentState(target, claimed.last));
+    await endClaim(update, claim, 'sent', null, { published, featured: target.featured });
   } catch (err) {
     if (narrowing && err.code === NO_DOCUMENT) {
       // Held, not skipped: a skip records the version as sent, and a row restored later would then never be created.

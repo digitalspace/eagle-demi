@@ -254,7 +254,7 @@ test('release-document-takeover', async (t) => {
     assert.strictEqual(store.doc().isPublished, true);
   });
 
-  await t.test('a released row published in Eagle and taken over again asks Eagle for its state, then unpublishes', async (tt) => {
+  await t.test('a released row published in Eagle and taken over again is unpublished', async (tt) => {
     useEnv(tt, ENV);
     eagle.clearToken();
     const store = wire(tt, takenOver(['staff'], EAGLE_STAFF, held(UNPUBLISHED)));
@@ -268,8 +268,7 @@ test('release-document-takeover', async (t) => {
     const queued = wireQueue(tt);
     const doc = `/document/${ID}`;
     const calls = wireEagle(tt, {
-      [`GET ${doc}?fields=isFeatured`]: { body: [{ _id: ID, read: EAGLE_PUBLIC, isFeatured: false }] },
-      [`PUT ${doc}`]: {},
+      [`PUT ${doc}`]: { body: { _id: ID, read: EAGLE_PUBLIC, isFeatured: false } },
       [`PUT ${doc}/unpublish`]: {}
     });
     const res = mockRes();
@@ -280,7 +279,7 @@ test('release-document-takeover', async (t) => {
     assert.strictEqual(store.doc().sourceSystem, 'demi');
     await syncOut.run(queued[0].body);
 
-    assert.deepStrictEqual(keys(calls), [`GET ${doc}?fields=isFeatured`, `PUT ${doc}`, `PUT ${doc}/unpublish`]);
+    assert.deepStrictEqual(keys(calls), [`PUT ${doc}`, `PUT ${doc}/unpublish`]);
   });
 
   await t.test('--verify lists a row not re-pushed and a held row whose read changed, and passes a held row at its project cap', async (tt) => {
