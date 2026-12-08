@@ -898,7 +898,7 @@ exports.setLevel = async (req, res) => {
     const from = levelOfRead(existing.read);
     // A parent the caller cannot read still caps; only a missing one refuses, and only a widen.
     const parent = await parentOf(access, existing.projectId) || await parentOf(systemAccess(), existing.projectId);
-    if (!parent && level > from && level > 1) return res.status(409).json({ error: 'Cannot raise a document above the level of its project.' });
+    if (!parent && level > from && level > 1) return res.status(409).json({ error: 'Cannot raise the level of a document whose parent (project or project notification) does not exist.' });
 
     // Pulling a record back from public is incident response, not a routine correction.
     const takedown = from === 4 && level < 4;
