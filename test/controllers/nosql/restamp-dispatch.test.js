@@ -483,6 +483,7 @@ test('an ingest that fails after its document closed leaves the chunks it wrote 
 
   /** A public document in the store, with a queue that records what it is sent. */
   function publicDocument(tt) {
+    tt.mock.timers.enable({ apis: ['Date'], now: Date.now() });
     for (const level of ['info', 'warn', 'error']) tt.mock.method(logger, level, () => {});
     tt.mock.method(restampChunks, 'enabled', () => true);
     const queued = tt.mock.method(restampChunks, 'enqueue', async () => {});
@@ -491,7 +492,9 @@ test('an ingest that fails after its document closed leaves the chunks it wrote 
   }
 
   /** The project's cascade and its whole re-stamp, which clears its own mark on the chunks there so far. */
-  async function closeAndReStamp(store) {
+  async function closeAndReStamp(tt, store) {
+    // Every mark from here on has to be later than the stamp the ingest puts on its chunks.
+    tt.mock.timers.tick(1000);
     store.write({ read: CLOSED, isPublished: false });
     await documents.setParentFieldsPending(DOC_ID, '207', true);
     await restampChunks.run(MESSAGE, { attempt: 1, maxAttempts: 3 });
@@ -516,7 +519,7 @@ test('an ingest that fails after its document closed leaves the chunks it wrote 
         store.chunks.push(...items);
         return { succeeded: items.length, failed: 0, statusCounts: {} };
       }
-      await closeAndReStamp(store);
+      await closeAndReStamp(tt, store);
       store.chunks.push(items[0]);
       return second();
     });
@@ -545,7 +548,7 @@ test('an ingest that fails after its document closed leaves the chunks it wrote 
   await t.test('a JSON ingest whose write falls short', async (tt) => {
     const world = publicDocument(tt);
     tt.mock.method(chunks, 'replaceForDocument', async (_access, _id, items) => {
-      await closeAndReStamp(world.store);
+      await closeAndReStamp(tt, world.store);
       world.store.chunks.push(items[0]);
       return SHORT;
     });

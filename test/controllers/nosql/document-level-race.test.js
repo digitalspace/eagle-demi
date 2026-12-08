@@ -74,11 +74,14 @@ const chunkReads = store => store.chunks.map(chunk => chunk.read);
 /** The re-stamp queue, recorded. The project closes to `read`, re-stamp included, just before the route writes the chunks. */
 function closesBeforeChunkWrite(t, store, read) {
   const messages = [];
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
   t.mock.method(restampChunks, 'enabled', () => true);
   t.mock.method(restampChunks, 'enqueue', async (message) => { messages.push(message); });
   aiSearch.writeAcls.mock.mockImplementationOnce(async () => {
     await closeProject(store, read);
     await restampChunks.run(MESSAGE);
+    // The next mark has to be later than the stamp this walk left, or the repair skips the chunks.
+    t.mock.timers.tick(1000);
     assert.deepStrictEqual([chunkReads(store), store.document.parentFieldsPending], [[read, read], false]);
   });
   return messages;

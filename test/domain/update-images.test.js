@@ -88,10 +88,13 @@ test('update image cascade', async (t) => {
   });
 
   await t.test('an image with text that its project closes mid-publish is flagged, queued and closed again', async (t) => {
+    t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
     const { store, messages } = storedImage(t, 2, ['c0']);
     aiSearch.writeAcls.mock.mockImplementationOnce(async () => {
       await documents.setAclForProject(systemAccess(), PARENT, readForLevel(2));
       await restampChunks.run(MESSAGE);
+      // The next mark has to be later than the stamp this walk left, or the repair skips the chunk.
+      t.mock.timers.tick(1000);
     });
 
     const published = await images.publishFor(CTX, showingAll([OWN]), PARENT);
