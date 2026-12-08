@@ -401,7 +401,7 @@ param bulkCleanupSchedule string = ''
 @description('Storage queue the chunk parent-field re-stamp worker triggers on, e.g. `chunk-restamp`. Empty skips the re-stamp and flags the document `parentFieldsPending` — it does NOT patch inline; repair with backfill-chunk-parent-fields.js --pending.')
 param chunkRestampQueue string = ''
 
-@description('Storage queue the search definition apply worker triggers on, e.g. `search-definitions`. Empty answers POST /admin/search-definitions/apply with 503, and the devbox recipe in docs/runbook-search-outage.md is the way through.')
+@description('Storage queue the search definition apply worker triggers on, e.g. `search-definitions`. Empty answers POST /admin/search-definitions/apply with 503, and the devbox recipe on docs site page /demi/runbooks/search-outage/, "4. Fix it", is the way through.')
 param searchDefinitionsQueue string = ''
 
 // Sync-out: DEMI-owned comment periods sent on to eagle-api. The client secret is the vault's

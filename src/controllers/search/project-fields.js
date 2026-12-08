@@ -29,7 +29,7 @@ async function labelWithProjectNames(access, docs) {
   const projectIds = docs.map(d => d.project).filter(Boolean);
   if (projectIds.length === 0) return;
   // Redacted before anything reads a field off it, like every other repository row on this route
-  // (docs/rbac-architecture.md §2 item 9).
+  // (/demi/access/attribute-level-access/ "Registered entities").
   const byId = byStoredId('projects', await projectsRepo.listByIds(access, projectIds), access);
   for (const doc of docs) {
     const parent = byId.get(String(doc.project));

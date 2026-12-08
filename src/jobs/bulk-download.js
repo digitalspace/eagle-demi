@@ -79,7 +79,7 @@ function shielded(source, onTruncate) {
 
 /**
  * Object reads running ahead of the archive in document order; only the append is serial.
- * Numbers and how to remeasure them: docs/bulk-download-performance.md.
+ * How to time a job: /demi/documents/bulk-download/ "Instance settings".
  */
 function readAhead(docs, { ahead, concurrency, bufferBytes }) {
   const transfers = Math.max(1, concurrency);

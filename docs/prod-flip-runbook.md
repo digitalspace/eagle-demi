@@ -73,14 +73,14 @@ cells, then deletes the rows and revokes the keys (the tail of its output confir
 Expect `26 passed, 0 failed`. Use the kill switch (`''`) if search answers 5xx or the probe fails;
 the kill switch is reversed the same way.
 
-Pulling a published record back from the public is a different procedure: `takedown-runbook.md`.
+Pulling a published record back from the public is a different procedure: `/demi/runbooks/takedown/`.
 
 Nothing outside `/api/sealed` reads a sealed record: only that controller builds the access context
 that lifts the exclusion, so a `compliance` holder on `GET /api/documents` or `/api/search` sees no
 more than anyone else. Exports and backups stay locked down for the same reason plus a second one —
 no seed, export or reconcile script adds the `compliance` role to its access context
-(docs/rbac-architecture.md §1, condition 2). `test/controllers/nosql/sealed.test.js` fails if a
-script under `src/scripts/` names the role.
+(`/demi/access/attribute-level-access/` "Level 0: sealed compartment").
+`test/controllers/nosql/sealed.test.js` fails if a script under `src/scripts/` names the role.
 
 ## Level-0 material on the devbox
 

@@ -208,8 +208,8 @@ function fieldsFor(dataset) {
 }
 
 /**
- * Dataset -> the catalog for its INDEX field names (docs/rbac-architecture.md 2.9). No DocumentChunk:
- * its catalog classifies the stored chunk, so chunk query keys stay ungated.
+ * Catalogs keyed on INDEX field names (/demi/access/attribute-level-access/ "Registered entities"). No
+ * DocumentChunk: its catalog classifies the stored chunk, so chunk query keys stay ungated.
  */
 const DATASET_CATALOG = {
   Project: 'index-projects',

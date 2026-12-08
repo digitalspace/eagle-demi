@@ -535,7 +535,7 @@ Status: in progress (feat-port-f10-takeover)
 Documents are DEMI rows made by intake, the seed, Eagle's push and staff upload. Staff write them through `PUT /documents/:id`, `PUT /documents/:id/level` (`PUT /documents/:id/published` is a deprecated alias) and `DELETE /documents/:id`, all `requireWrite`.
 
 - A staff write takes an Eagle row over, as described under Sync-out. The 409 for a row Eagle holds is gone.
-- `DELETE` flags the document and narrows it to staff. It never purges a row; `?purge=true` is sysadmin only (see `docs/takedown-runbook.md`). It needs no parent check, because a delete only narrows.
+- `DELETE` flags the document and narrows it to staff. It never purges a row; `?purge=true` is sysadmin only (see `/demi/runbooks/takedown/` "2. Purge the search index"). It needs no parent check, because a delete only narrows.
 - A level move stores the requested level in `ownRead` and writes `eaoStatus`. The route answers 409 only when a widen has a missing parent.
 - A narrow stamps `levelHeldAt` and stores the reason in `levelHeldReason`. An Eagle push can lower a held row but not raise it, and a widen to level 4 clears both. A reason from eagle-admin never replaces another reason on a held row.
 - A request for level 2 or below, on a read with no ladder token such as `['sysadmin']`, whose reason is `Unpublished in eagle-admin` or `Comment attachment rejected`, leaves `read` and `ownRead` as stored and sets `Rejected`. Any other reason widens the read as usual.

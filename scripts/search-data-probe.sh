@@ -18,8 +18,8 @@ must not be there. The endpoint answers 200 when every count is within its maxim
 and 503 when any is over.
 
 This is the half the schema probe cannot see: it proves a field exists, not that
-anything is in it. Background: docs/runbook-search-outage.md, "Fields null on
-every row".
+anything is in it. Background: docs site page /demi/runbooks/search-outage/,
+"Fields null on every row".
 
 Exit codes:
   0  every check within its maximum (200)
@@ -41,7 +41,7 @@ esac
 [ $# -eq 1 ] || { usage; exit 1; }
 
 BASE_URL="${1%/}"
-RUNBOOK='docs/runbook-search-outage.md'
+RUNBOOK='docs site page /demi/runbooks/search-outage/'
 
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT

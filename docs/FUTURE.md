@@ -9,7 +9,8 @@ Not scheduled. Added 2026-08-26.
   - keys minted by `POST /admin/api-keys` (registry, `GRANTABLE_ROLES`, `projectScope`, 90-day expiry)
   - Keycloak realm roles, and `project:<id>` roles for scope
   - `SECURE_ROLES`/`WRITE_ROLES` hardcoded in `helpers/access-sql.js`; field-level roles and levels
-    designed in `docs/rbac-architecture.md`
+    described in `/demi/access/attribute-level-access/` and
+    `/demi/decisions/adr-010-attribute-level-access-control/`
   - eagle-api's separate `INTERNAL_API_KEY`, which skips scope checks
 - **One engine for data sources with visible syncs.** Each source is bespoke: Track nightly
   over its API (`sync-track-projects.js`) + `merge/project.js`, Eagle via seed (`seed-nosql.js`, on

@@ -172,7 +172,7 @@ scripts/with-search-admin.sh -- \
 what it would write, asks, and then does the three writes in the order that keeps the site up —
 index, data source, indexer reset and run. It reads the resource group, the tenant and the indexer
 identity off the resources themselves, so a prod run cannot inherit the test defaults. Outage
-symptoms and the rest of the response: `docs/runbook-search-outage.md`.
+symptoms and the rest of the response: `/demi/runbooks/search-outage/`.
 
 Each phase is one run command, and every one is a 20-45 s round trip through ARM.
 That is why a drift check is a single call and an apply is three or four, whatever `--only` names:
@@ -391,8 +391,8 @@ the `demi-service-*` roles) are set aside, since those callers read every row an
 the sets must be equal, because `['team']`, `['sysadmin']` and `[]` are all level 1 but let in
 different callers. These count toward `drift=`. A row whose Eagle `read` is empty or missing is
 not compared, including a legacy Update with a missing `read` that takes its parent's read
-(`docs/public-read-backfill.md`). This script does not rewrite them, and nothing writes back to
-Eagle. Do not repair them with a full document re-push: it replaces whole rows and undoes
+(`/demi/data/eagle-mirror/` "Updates: publish gate and announce"). This script does not rewrite
+them, and nothing writes back to Eagle. Do not repair them with a full document re-push: it replaces whole rows and undoes
 DEMI-side changes.
 
 A document DEMI took over counts as the copy of its Eagle id, so Eagle's record is not `eagleOnly`.
@@ -407,7 +407,7 @@ One line is what a log alert matches:
 It covers the containers the Eagle push and the backfill write. Comments are behind `--comments`
 because the sweep costs one eagle-api request per comment period, which is too much for the nightly
 timer; a container the run did not sweep says `skipped` rather than reporting zero drift. The
-backfill itself is `docs/public-read-backfill.md`.
+backfill itself is `/demi/runbooks/public-read-backfill/`.
 
 Set `RECONCILE_SCHEDULE` to an NCRONTAB expression (six fields, seconds first) and the API app
 registers a Functions timer that runs the same check nightly and logs that line. **Prod only**
@@ -871,8 +871,8 @@ read, minus blanks and `compliance`, capped by the parent's read through `capRea
 ladder token under a cap keeps only its privileged names and the names the cap also carries; it no
 longer lands at `team`. The old rule also stored an Update with a status and a missing or empty
 `read` as `[]`, so `--reverse` gives each such Update, archived ones aside, its parent's read
-(docs/public-read-backfill.md "Drafts with no read"). An Update with no status and `read: []` stays
-`[]` under both rules.
+(`/demi/runbooks/public-read-backfill/` "What the backfill cannot recover"). An Update with no status
+and `read: []` stays `[]` under both rules.
 
 Two checks go with a `--live` run:
 

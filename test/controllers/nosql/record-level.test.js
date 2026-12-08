@@ -1,7 +1,7 @@
 'use strict';
 
-// Widening rules live in docs/rbac-architecture.md §1. The audit row must exist before the
-// response, since an unattributed visibility change is what this endpoint exists to prevent.
+// Rules: /demi/access/access-checks-and-credentials/ "Change a record's level". The audit row must exist
+// before the response, since this endpoint exists to prevent an unattributed visibility change.
 
 process.env.NODE_ENV = 'test';
 // Before src/config is first required: the audit writer is inert without the DCR pair, and a
@@ -238,7 +238,7 @@ test('the ladder move routes', async (t) => {
     }, res);
 
     assert.strictEqual(res.statusCode, 403);
-    assert.match(res.body.error, /takedown-runbook/, 'the refusal points at the runbook');
+    assert.match(res.body.error, /\/demi\/runbooks\/takedown\//, 'the refusal points at the runbook');
     assert.strictEqual(rows.length, 0);
   });
 

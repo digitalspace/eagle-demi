@@ -41,7 +41,7 @@ esac
 BASE_URL="${1%/}"
 PROJECT_ID="${2:-5e31dc4462cdea0021d974b4}"
 
-RUNBOOK='docs/runbook-search-outage.md'
+RUNBOOK='docs site page /demi/runbooks/search-outage/'
 
 RESPONSE=$(mktemp)
 trap 'rm -f "$RESPONSE"' EXIT

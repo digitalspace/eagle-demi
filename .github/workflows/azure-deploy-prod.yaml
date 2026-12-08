@@ -143,7 +143,7 @@ jobs:
             echo ""
             echo "The failing checks are named in the step log above."
             echo ""
-            echo "Runbook: \`docs/runbook-search-outage.md\`, \"Fields null on every row\"."
+            echo "Runbook: docs site page \`/demi/runbooks/search-outage/\`, \"Fields null on every row\"."
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Report the failed gate to the job summary
@@ -166,7 +166,7 @@ jobs:
             echo "with **allow_missing_schema_probe** ticked — once. Any other time it means the"
             echo "deployed app lost the route, and no release should go out unchecked."
             echo ""
-            echo "Runbook: \`docs/runbook-search-outage.md\`."
+            echo "Runbook: docs site page \`/demi/runbooks/search-outage/\`."
           } >> "$GITHUB_STEP_SUMMARY"
 
   deploy-api:
@@ -489,7 +489,7 @@ jobs:
             fi
             echo ""
             echo "The release for \`${{ inputs.version }}\` was NOT published. Runbook:"
-            echo "\`docs/runbook-search-outage.md\`."
+            echo "docs site page \`/demi/runbooks/search-outage/\`, \"5. Or roll back\"."
           } >> "$GITHUB_STEP_SUMMARY"
 
   publish-release:

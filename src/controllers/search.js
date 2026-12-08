@@ -318,7 +318,7 @@ exports.search = async (req, res) => {
         // A NoSQL row has no `_id`; the RESPONSE keeps it because the frontend keys on it.
         const mapped = projects.map(p => {
           // Redact the ROW, then map: the catalog must never run over wire names
-          // (docs/rbac-architecture.md §2 item 9).
+          // (/demi/access/attribute-level-access/ "Registered entities").
           const row = redactForAccess('projects', p, access);
           return {
             // The Eagle id, for the same reason as the AI Search branch above.

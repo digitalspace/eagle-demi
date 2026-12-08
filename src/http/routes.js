@@ -128,7 +128,7 @@ const routes = [
   { method: 'get', path: '/projects/:id/regulatory-records', guards: [passiveAuthMiddleware.strict, credentialsMiddleware], load: () => require('../controllers/nrpti').getRegulatoryRecords },
   { method: 'post', path: '/projects', guards: [authMiddleware, requireWrite], load: () => projectController().createProject },
   { method: 'put', path: '/projects/:id', guards: [authMiddleware, requireWrite], load: () => projectController().updateProject },
-  // Ladder moves — docs/rbac-architecture.md §1, "Widening is an act". Nothing else raises a level.
+  // Nothing else raises a level: /demi/access/access-checks-and-credentials/ "Change a record's level".
   { method: 'put', path: '/projects/:id/level', guards: [authMiddleware, requireWrite], load: () => projectController().setLevel },
   // Staff only: requireAdmin is the existing gate that leaves out the machine writer.
   { method: 'put', path: '/projects/:id/short-code', guards: [authMiddleware, requireAdmin], load: () => projectController().setShortCode },
