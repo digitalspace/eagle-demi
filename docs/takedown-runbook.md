@@ -18,10 +18,23 @@ Level 2 is staff-only; use level 1 if EAO staff must not see it either. The rout
 patches the document's chunks. On a project it cascades to every document in it, and to its
 comment periods and their comments.
 
-The narrow also stamps `levelHeldAt` on the row. While it is set, an eagle-api push or a re-seed
-can lower the row's level but cannot raise it, so neither undoes the takedown. A later move through
-the same route clears the stamp when it reaches level 4, or for a project when it reaches the level
-Eagle last sent.
+The narrow also stamps `levelHeldAt` on the row. While the stamp is set, an eagle-api push or a
+re-seed cannot raise the row's level, so neither undoes the takedown. A later move through the same
+route clears the stamp when it reaches level 4, or for a project when it reaches the level Eagle
+last sent.
+
+A document narrowed through its own route also keeps your reason in `levelHeldReason`.
+
+A push can still lower a held row. The one exception is a row released at level 3 (marked
+`levelThreeReleasedAt`): it keeps level 3 in `ownRead` when Eagle sends level 2, and its `read`
+stays capped by its project.
+
+A takedown hold survives the release of taken-over documents to Eagle, so a later publish in Eagle
+cannot open the document. The release steps are in `docs/eagle-api-port.md`, section "Release
+taken-over documents to Eagle".
+
+The release drops only a hold whose reason is `Unpublished in eagle-admin` or `Comment attachment
+rejected`. Never use either as the reason of a takedown.
 
 ## 2. Purge the search index
 
@@ -43,12 +56,33 @@ storage.
 
 ## 3. Invalidate the Front Door cache
 
-Test: profile `eagle-edge-test` in `c4b0a8-test-rg`, endpoint `demi-frontend-test`. Prod: profile
-`eagle-edge-prod` in `rg-eagle-public-prod` — TODO: confirm the DEMI endpoint name from `eagle-edge`.
+Front Door caches DEMI files on the `demi-documents` route (`/demi-search/documents/*`) and the
+recent-uploads list on the `demi-cached` route. Both routes sit on the eagle-public endpoint of each
+environment, and on test also on the eagle-public-next endpoint. `/demi/api/*` and the DEMI
+frontend's `/api/*` route are never cached.
+
+| Environment | Profile | Resource group | Endpoints |
+|---|---|---|---|
+| Test | `eagle-edge-test` | `c4b0a8-test-rg` | `eagle-public-test`, `eagle-public-next-test` |
+| Prod | `eagle-edge-prod` | `rg-eagle-public-prod` | `eagle-public-prod` |
+
+Purge every endpoint in the table. Test:
 
 ```
-az afd endpoint purge -g <rg> --profile-name <profile> --endpoint-name <endpoint> \
-  --content-paths '/documents/<id>' '/api/documents/<id>'
+for e in eagle-public-test eagle-public-next-test; do
+  az afd endpoint purge -g c4b0a8-test-rg --profile-name eagle-edge-test --endpoint-name "$e" \
+    --content-paths '/demi-search/documents/<id>' '/demi-search/documents/<id>/*' \
+    '/demi-search/documents/recent-uploads'
+done
+```
+
+Prod:
+
+```
+az afd endpoint purge --subscription be5924ac-1083-4a1b-be92-7b444882cfd9 -g rg-eagle-public-prod \
+  --profile-name eagle-edge-prod --endpoint-name eagle-public-prod \
+  --content-paths '/demi-search/documents/<id>' '/demi-search/documents/<id>/*' \
+  '/demi-search/documents/recent-uploads'
 ```
 
 ## 4. Accept what cannot be recalled
@@ -61,3 +95,7 @@ incident, do not treat the steps above as reaching them.
 Anonymous `GET /api/documents/:id` returns 404, and the record is absent from
 `GET /api/search?dataset=Document&keywords=<term>`. Both anonymous — an authenticated check proves
 nothing.
+
+On prod, `/api/*` reaches eagle-api, so use the DEMI paths on `projects.eao.gov.bc.ca`: anonymous
+`GET /demi-search/documents/<id>/download` returns 404, and the record is absent from
+`GET /demi-search/search?dataset=Document&keywords=<term>`.

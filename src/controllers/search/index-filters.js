@@ -52,7 +52,7 @@ async function recoverChunkFilters(query, dropped, access) {
   if (!dropped.length) return { scope: null, recovered: [], capped: false };
   // THE DOCUMENTS INDEX'S OWN ACL, never the chunk query's: a document-scoped credential compares
   // `documentId` there and `id` here, and the chunk clause sent to this index is a 400.
-  const acl = documentsAcl(access);
+  const acl = await documentsAcl(access);
 
   // Ask the index which keys it can express by building a filter, not a hardcoded list that goes
   // stale. Rebuilt in the WIRE shape: `dropped` holds base names, the query holds `and[name]`.

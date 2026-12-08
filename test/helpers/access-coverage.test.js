@@ -100,7 +100,11 @@ const UNGATED = {
     'Never a response source. Rows are read only to build or derive a project field after the ' +
     'caller holds that project\'s row: a canRead-gated read on the response path, or a ' +
     'read-for-write or systemAccess read on writer paths that answer no row. The composed field ' +
-    'and every derived field pass the projects field catalog. No route serves a work document.'
+    'and every derived field pass the projects field catalog. No route serves a work document.',
+  'parent-gate.js':
+    'Reads every project and notification parent row unfiltered, by design: the gate must see each ' +
+    'parent to know which ones a caller cannot read. It returns only ids, which each reader applies ' +
+    'on top of its own visibilityFor predicate. No route serves a parent row from here.'
 };
 
 /**
@@ -340,7 +344,7 @@ test('access gate coverage', async (t) => {
     const emissions = jsonEmissions(controller);
     // Exact, not a floor: a floor passes when a site is deleted and replaced by a wider one.
     // Non-literal statuses (resolveDownload, headDownload) are outside the scan; pinned below.
-    assert.strictEqual(emissions.length, 48,
+    assert.strictEqual(emissions.length, 45,
       `the document controller's response sites changed; re-check each, then update this count (found ${emissions.length})`);
 
     // `ranked` and `memoed` are the recent-uploads row lists, named here so a site that emits

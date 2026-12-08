@@ -227,9 +227,9 @@ const isPinToggle = (existing, updated) => existing.status === PUBLISHED && upda
 async function nonPublicIds(row, parentId) {
   const ids = idsShown(row);
   if (!ids.length) return [];
-  const visible = new Set();
-  // listByIdsUnscoped takes at most 200 ids per call; a row shows at most 106.
-  for (const doc of await documents.listByIdsUnscoped(resolveAccess({}), ids, 'c.id')) visible.add(String(doc.id));
+  // At most 200 ids a call; a row shows at most 106. No notification gate: eagle-api's save rule reads only each document's own read.
+  const visible = new Set((await documents.listByIdsUnscoped(resolveAccess({}), ids, 'c.id', { parentGate: false }))
+    .map(doc => String(doc.id)));
   const hidden = ids.filter(id => !visible.has(id));
   if (!hidden.length) return [];
   const own = new Set((await images.publishable(row, parentId)).map(doc => String(doc.id)));

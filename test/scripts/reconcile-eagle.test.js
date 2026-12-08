@@ -124,6 +124,8 @@ function makeDeps(over = {}, counts = {}) {
     documents: {
       listSeededIds: async (access) => { assertSystem(access); return DOCUMENT_ROWS; },
       countSeededIds: async () => counts.documents ?? DOCUMENT_ROWS.length,
+      listOwnedCopies: async () => [],
+      countOwnedCopies: async () => 0,
       countParentFieldsPending: async (access) => {
         assertSystem(access);
         return counts.parentFieldsPending ?? 0;
@@ -281,30 +283,17 @@ test('aclMismatch', async (t) => {
   const RAW_STAFF = ['sysadmin', 'staff'];
   const underPublic = () => PUBLIC;
 
-  await t.test('a raw seed read at level 4 under a project is in step with the ladder', () => {
-    const rows = [{ id: 'a', read: RAW_PUBLIC, isPublished: true }];
-    assert.deepStrictEqual(aclMismatch(rows, byId, eagle(RAW_PUBLIC), underPublic), []);
-  });
-
-  await t.test('a raw staff-only read is in step with ladder level 2', () => {
-    const rows = [{ id: 'a', read: RAW_STAFF, isPublished: false }];
-    assert.deepStrictEqual(aclMismatch(rows, byId, eagle(RAW_STAFF), underPublic), []);
-  });
-
-  await t.test('a raw public row Eagle has since made private is a mismatch', () => {
-    const rows = [{ id: 'a', read: RAW_PUBLIC, isPublished: true }];
-    assert.deepStrictEqual(aclMismatch(rows, byId, eagle(RAW_STAFF), underPublic), ['a']);
-  });
-
-  await t.test('a raw private row Eagle has since published is a mismatch', () => {
-    const rows = [{ id: 'a', read: RAW_STAFF, isPublished: false }];
-    assert.deepStrictEqual(aclMismatch(rows, byId, eagle(RAW_PUBLIC), underPublic), ['a']);
-  });
-
-  await t.test('isPublished out of step on a raw-shape row is still a mismatch', () => {
-    const rows = [{ id: 'a', read: RAW_PUBLIC, isPublished: false }];
-    assert.deepStrictEqual(aclMismatch(rows, byId, eagle(RAW_PUBLIC), underPublic), ['a']);
-  });
+  for (const [name, read, isPublished, upstream, expected] of [
+    ['a raw seed read at level 4 under a project is in step with the ladder', RAW_PUBLIC, true, RAW_PUBLIC, []],
+    ['a raw staff-only read is in step with ladder level 2', RAW_STAFF, false, RAW_STAFF, []],
+    ['a raw public row Eagle has since made private is a mismatch', RAW_PUBLIC, true, RAW_STAFF, ['a']],
+    ['a raw private row Eagle has since published is a mismatch', RAW_STAFF, false, RAW_PUBLIC, ['a']],
+    ['isPublished out of step on a raw-shape row is still a mismatch', RAW_PUBLIC, false, RAW_PUBLIC, ['a']]
+  ]) {
+    await t.test(name, () => {
+      assert.deepStrictEqual(aclMismatch([{ id: 'a', read, isPublished }], byId, eagle(upstream), underPublic), expected);
+    });
+  }
 
   await t.test('two different level 1 reads are a mismatch', () => {
     const rows = [{ id: 'a', read: ['team'], isPublished: false }];
@@ -454,6 +443,21 @@ test('reconcile', async (t) => {
     assert.deepStrictEqual(summary.documents.unresolvedParent, ['D3']);
     assert.strictEqual(summary.drift, 5);
     assert.deepStrictEqual(summary.failures, []);
+  });
+
+  await t.test('a document DEMI owns is the copy of the Eagle id it names, and never ACL drift', async () => {
+    // D4 taken over (own id kept), D5 created in DEMI and sent out; D6 is still missing.
+    const owned = [{ id: 'D4', eagleId: 'D4', read: readForLevel(2), isPublished: false }, { id: 'demi-5', eagleId: 'D5' }];
+    const summary = await reconcile([], makeDeps({
+      sources: stubSources({ streamEagleDocuments: async (onPage) => onPage(EAGLE_DOCS.map(d => ({ ...d, read: PUBLIC }))) }),
+      documents: { ...makeDeps().documents, listOwnedCopies: async (access) => { assertSystem(access); return owned; },
+        countOwnedCopies: async () => 3 }
+    }));
+
+    assert.deepStrictEqual(summary.documents.eagleOnly, ['D6']);
+    assert.deepStrictEqual(summary.documents.unpublishedOrDeleted.map(r => r.id), ['D-gone']);
+    assert.ok(!summary.documents.aclMismatch.includes('D4'));
+    assert.match(summary.failures.join('\n'), /owned documents enumerated 2 rows but the container holds 3/);
   });
 
   await t.test('a deleted project gone from Eagle, and its documents, are retired, not drift', async () => {
@@ -1148,11 +1152,7 @@ function classDeps({ docs = [
       listWithEagleId: async () => projectRows,
       countWithEagleId: async () => projectRows.length
     },
-    documents: {
-      listSeededIds: async () => [],
-      countSeededIds: async () => 0,
-      countParentFieldsPending: async () => 0
-    },
+    documents: { ...makeDeps().documents, listSeededIds: async () => [], countSeededIds: async () => 0 },
     ...over
   });
 }

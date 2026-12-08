@@ -9,7 +9,9 @@ const PARTITION = {
   documents: 'projectId', projects: 'id', lists: 'kind', notifications: 'id', updates: 'id', commentPeriods: 'projectId',
   comments: 'periodId', works: 'projectId'
 };
-const FIELD_OF_PARAM = { '@id': 'id', '@eagleId': 'eagleId', '@projectId': 'projectId', '@kind': 'kind', '@periodId': 'periodId' };
+const FIELD_OF_PARAM = {
+  '@id': 'id', '@eagleId': 'eagleId', '@projectId': 'projectId', '@kind': 'kind', '@periodId': 'periodId', '@sourceSystem': 'sourceSystem'
+};
 
 const failure = (code, message) => Object.assign(new Error(message), { code });
 
@@ -66,8 +68,8 @@ function matches(row, spec) {
     if (!(name in FIELD_OF_PARAM)) throw new Error(`mirror-store: unknown parameter ${name}`);
     if (String(row[FIELD_OF_PARAM[name]]) !== String(value)) return false;
   }
-  const sealed = /NOT ARRAY_CONTAINS\(c\.read, '([^']+)'\)/.exec(spec.query);
-  return !sealed || (Array.isArray(row.read) && !row.read.includes(sealed[1]));
+  const sealed = /(NOT )?ARRAY_CONTAINS\(c\.read, '([^']+)'\)/.exec(spec.query);
+  return !sealed || (Array.isArray(row.read) && row.read.includes(sealed[2]) === !sealed[1]);
 }
 
 /**

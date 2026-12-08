@@ -18,7 +18,7 @@ async function publicImage(item) {
   const image = item.featuredImage;
   if (!image || !image.document) return null;
   // An anonymous caller's read, the same predicate the download route applies to the email reader.
-  const doc = await documents.getById(resolveAccess({}), image.document);
+  const doc = await documents.getById(resolveAccess({}), image.document, undefined, { publicSkipsGate: true });
   if (!doc) return null;
   const mime = String(doc.mimeType || '').toLowerCase();
   if (mime ? EMAIL_IMAGE_MIMES.has(mime) : EMAIL_IMAGE_EXTS.has(doc.fileExt)) return image;

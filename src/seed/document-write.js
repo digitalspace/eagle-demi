@@ -4,22 +4,53 @@
 // on the `_etag` read with each row, so a staff edit, push or extraction that lands meanwhile wins.
 
 const { logger } = require('../utils/logger');
+const { ownedOutsideEagle } = require('../ownership/document');
 
 const MAX_LOGGED_IDS = 20;
 
+const eagleIdsOf = rows => new Set(rows.flatMap(row => [row.id, row.eagleId]).filter(Boolean).map(String));
+
 /**
- * Rows for `rawDocs`, each built by `transformOne(raw, existing)`. `etags` holds every existing row's
- * `_etag`; the seeder strips it from rows read under a former partition, where the upsert does not land.
+ * The Eagle document ids that DEMI-owned rows and sealed rows stand for, in any partition: a row's own `id`, or
+ * the `eagleId` of one DEMI created. Empty when the run reads no Cosmos.
  */
-function buildBatch(rawDocs, existingRows, transformOne, repos) {
+async function keptEagleIds(repos, cosmosReady) {
+  const { owned, sealed } = cosmosReady ? await repos.documents.listSeedKeptIds() : { owned: [], sealed: [] };
+  return { owned: eagleIdsOf(owned), sealed: eagleIdsOf(sealed) };
+}
+
+/** Count the rows a batch left as stored; one both owned and sealed counts as owned. */
+function addKept(stats, { ownedIds, sealedIds }) {
+  stats.owned += ownedIds.length;
+  stats.sealed += sealedIds.length;
+}
+
+/**
+ * Rows for `rawDocs`, each built by `transformOne(raw, existing)`; none for an id in `kept`. `etags` holds every
+ * existing row's `_etag`; the seeder strips it from rows read under a former partition, where the upsert does not land.
+ */
+function buildBatch(rawDocs, existingRows, transformOne, repos, kept) {
   const docs = [];
   const etags = new Map();
   // Chunks keep their own copy of these refs (`chunks.CHUNK_PARENT_FIELDS`); patched only after the
   // write lands, so a row that failed to save never triggers a re-stamp.
   const reStamp = [];
+  const ownedIds = [];
+  const sealedIds = [];
   let preserved = 0;
   for (const raw of rawDocs) {
     const existing = existingRows && existingRows.get(String(raw._id));
+    // Rebuilding it would drop the staff saves DEMI holds, or add an Eagle-owned twin beside them.
+    // `existing` too: it is read after `kept`, so it can show a later take-over.
+    if (kept.owned.has(String(raw._id)) || ownedOutsideEagle(existing)) {
+      ownedIds.push(String(raw._id));
+      continue;
+    }
+    // `existing` never holds a sealed row, so building one would reopen it and drop its hold and extraction state.
+    if (kept.sealed.has(String(raw._id))) {
+      sealedIds.push(String(raw._id));
+      continue;
+    }
     if (existing) preserved++;
     if (existing && existing._etag) etags.set(String(raw._id), existing._etag);
     const transformed = transformOne(raw, existing);
@@ -34,7 +65,15 @@ function buildBatch(rawDocs, existingRows, transformOne, repos) {
     }
     docs.push(row);
   }
-  return { docs, etags, reStamp, preserved };
+  if (ownedIds.length) {
+    logger.info(`[seed] ${ownedIds.length} documents owned by DEMI kept; Eagle copy not written`,
+      { ids: ownedIds.slice(0, MAX_LOGGED_IDS) });
+  }
+  if (sealedIds.length) {
+    logger.warn(`[seed] ${sealedIds.length} sealed documents left as stored; Eagle copy not written`,
+      { ids: sealedIds.slice(0, MAX_LOGGED_IDS) });
+  }
+  return { docs, etags, reStamp, preserved, ownedIds, sealedIds };
 }
 
 function addCounts(into, counts) {
@@ -65,13 +104,15 @@ async function upsertLatest(repos, projectId, docs, etags) {
 }
 
 /**
- * Upserts `batch`. A row written since the read (412, `skippedIds`) is re-read, rebuilt and sent once
- * more; a row lost again stays unwritten and comes back failed. `reStamp` and `retried` cover both passes.
+ * Upserts `batch`. A row written since the read (412, `skippedIds`) is re-read and sent once more, unless it was
+ * taken over or sealed meanwhile (`ownedIds`, `sealedIds`); lost again, it counts failed. `reStamp` and `retried` cover both passes.
  */
 async function writeBatch(batch, { projectId, rawDocs, existingRows, transformOne, repos, access }) {
   const first = await upsertLatest(repos, projectId, batch.docs, batch.etags);
   const raced = new Set((first.skippedIds || []).map(String));
-  if (!raced.size) return { ...first, failedIds: first.failedIds || [], reStamp: batch.reStamp, retried: [] };
+  if (!raced.size) {
+    return { ...first, failedIds: first.failedIds || [], reStamp: batch.reStamp, retried: [], ownedIds: [], sealedIds: [] };
+  }
 
   logger.warn(`[seed] ${raced.size} documents changed after the seed read them; re-reading to retry once`,
     { projectId, ids: [...raced].slice(0, MAX_LOGGED_IDS) });
@@ -79,7 +120,9 @@ async function writeBatch(batch, { projectId, rawDocs, existingRows, transformOn
   for (const row of await repos.documents.extractionRowsForProject(access, projectId)) {
     if (raced.has(String(row.id))) existingRows.set(String(row.id), row);
   }
-  const retry = buildBatch(rawDocs.filter(raw => raced.has(String(raw._id))), existingRows, transformOne, repos);
+  // Read again: the gated re-read above misses a row sealed since, which would then be written as new.
+  const retry = buildBatch(rawDocs.filter(raw => raced.has(String(raw._id))), existingRows, transformOne, repos,
+    await keptEagleIds(repos, true));
   const again = await upsertLatest(repos, projectId, retry.docs, retry.etags);
   const lost = (again.skippedIds || []).map(String);
   const lostIds = [...new Set(lost)];
@@ -93,8 +136,10 @@ async function writeBatch(batch, { projectId, rawDocs, existingRows, transformOn
     failedIds: [...(first.failedIds || []), ...(again.failedIds || []), ...lost],
     statusCounts: addCounts(addCounts({}, first.statusCounts), again.statusCounts),
     reStamp: [...batch.reStamp.filter(row => !raced.has(String(row.id))), ...retry.reStamp],
-    retried: retry.docs
+    retried: retry.docs,
+    ownedIds: retry.ownedIds,
+    sealedIds: retry.sealedIds
   };
 }
 
-module.exports = { buildBatch, writeBatch };
+module.exports = { keptEagleIds, addKept, buildBatch, writeBatch };

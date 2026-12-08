@@ -6,6 +6,7 @@
 
 const { filterFor, quote } = require('../helpers/access-odata');
 const documents = require('../repositories/documents');
+const { notificationFilter } = require('../repositories/parent-gate');
 const aiSearch = require('./ai-search');
 const { logger } = require('../utils/logger');
 
@@ -16,11 +17,21 @@ if (typeof UPDATE_SOURCE !== 'string') {
   throw new Error('[document-query] UPDATE_SOURCE did not load; check for a require cycle');
 }
 
+/** `filterFor` plus the notification gate, so an index count and ranking leave out hidden rows too. */
+async function gatedAcl(access, documentField) {
+  const acl = filterFor(access, 'projectId', documentField);
+  if (acl.empty) return acl;
+  const gate = await notificationFilter(access, documentField);
+  if (!gate) return acl;
+  return { ...acl, filter: acl.filter ? `${acl.filter} and ${gate}` : gate };
+}
+
 /**
- * The visibility clause for the `documents` index: a document-scoped credential's ids live in `id`
- * here and in `documentId` on chunks, so the two indexes never share one clause.
+ * The visibility clauses for the `documents` and `chunks` indexes: a document-scoped credential's ids
+ * live in `id` on documents and in `documentId` on chunks, so the two never share one clause.
  */
-const documentsAcl = access => filterFor(access, 'projectId', 'id');
+const documentsAcl = access => gatedAcl(access, 'id');
+const chunksAcl = access => gatedAcl(access, 'documentId');
 
 /**
  * Leaves out images uploaded through the Update form: they show on their Update only. `ne` rather
@@ -79,4 +90,4 @@ async function indexDocumentsNow(rows) {
   }
 }
 
-module.exports = { documentsAcl, NOT_UPDATE_IMAGE, NOT_DELETED_DOCUMENT, documentIndexRow, indexDocumentsNow };
+module.exports = { documentsAcl, chunksAcl, NOT_UPDATE_IMAGE, NOT_DELETED_DOCUMENT, documentIndexRow, indexDocumentsNow };

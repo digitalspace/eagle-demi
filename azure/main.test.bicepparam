@@ -40,6 +40,7 @@ param documentCapGBPerMonth = 10000
 param storageBackend = 'minio'
 param storeSyncSchedule = '0 */5 * * * *'
 param storeSyncFullSchedule = '0 30 2 * * *'
+param deployStoreSyncAlert = true
 
 // ── Extraction job ────────────────────────────────────────────────────────────────────────────
 // snet-demi-extract-test (10.46.52.192/27) needs an NSG, delegation to Microsoft.App/environments
@@ -227,7 +228,7 @@ var centreTestSite = 'https://eagle-centre-test-cubshzbydzescra2.a02.azurefd.net
 param centreWebUrl = centreTestSite
 // Each client id stays empty until its client exists and its secret is in demi-kv-test.
 param centreKcReadClientId = 'demi-centre-read'
-param centreKcManageClientId = ''
+param centreKcManageClientId = 'demi-centre-manage'
 param centreDstEmail = ''
 // Empty until the Submit test API host is known.
 param centreSubmitApiUrl = ''

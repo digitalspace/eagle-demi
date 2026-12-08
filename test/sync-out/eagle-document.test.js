@@ -197,13 +197,14 @@ test('sync-out of documents to Eagle', async (t) => {
         }, echo);
         echoed = rowOf();
         return {};
-      }
+      },
+      [PUBLISH]: {}
     });
     const message = { kind: DOCUMENT, consumer: 'eagle', id: ROW_ID, projectId: '207', attempt: 1 };
 
     const result = await syncOut.run(message);
 
-    assert.deepStrictEqual(keys(calls), [PUT]);
+    assert.deepStrictEqual(keys(calls), [PUT, PUBLISH], 'a Published row is published again to carry its eaoStatus');
     assert.strictEqual(echo.statusCode, 200, 'the echo is accepted');
     const { sources, _etag: _e, eaglePushedAt: _p, ...fields } = echoed;
     const { sources: _bs, _etag: _be, ...was } = before;
@@ -220,11 +221,11 @@ test('sync-out of documents to Eagle', async (t) => {
 
   await t.test('a document message runs through the document consumer and records the sent version', async (tt) => {
     const store = wireStore(tt, sentRow(true));
-    const calls = wireEagle(tt, { [PUT]: {} });
+    const calls = wireEagle(tt, { [PUT]: {}, [PUBLISH]: {} });
 
     const result = await syncOut.run({ kind: DOCUMENT, consumer: 'eagle', id: ROW_ID, projectId: '1234', attempt: 1 });
 
-    assert.deepStrictEqual(keys(calls), [PUT], 'not the comment period consumer, which shares the name');
+    assert.deepStrictEqual(keys(calls), [PUT, PUBLISH], 'not the comment period consumer, which shares the name');
     assert.deepStrictEqual(result, { status: 'sent', eagleId: EAGLE_ID });
     assert.strictEqual(store.row.syncOut.eagle.sentVersion, 2);
   });
@@ -262,14 +263,52 @@ test('sync-out of documents to Eagle', async (t) => {
     assert.deepStrictEqual(keys(calls), [PUT], 'no unpublish, which would mark it Rejected');
   });
 
-  await t.test('a first send to an Eagle id Eagle no longer holds fails before any PUT', async (tt) => {
+  await t.test('a taken-over row sends its own level, not its read capped under a closed project', async (tt) => {
+    const store = wireStore(tt, demiRow({ ownRead: PUBLIC_ACL, read: ['staff'], isPublished: false }));
+    const calls = wireEagle(tt, { [GET]: eagleCopy(PUBLIC_ACL), [PUT]: {}, [PUBLISH]: {} });
+
+    await consumer.send(store.row, { update: store.update });
+
+    assert.deepStrictEqual(keys(calls), [GET, PUT, PUBLISH], 'no unpublish; publish only carries Published');
+    assert.strictEqual(store.row.syncOut.eagle.published, true);
+  });
+
+  await t.test('an empty GET still sends the PUT, and a 404 on it ends skipped with nothing created', async (tt) => {
     const store = wireStore(tt, demiRow());
-    const calls = wireEagle(tt, { [GET]: { body: [] }, [PUT]: {} });
+    const calls = wireEagle(tt, { [GET]: { body: [] }, [PUT]: { status: 404 } });
 
-    await assert.rejects(consumer.send(store.row, { update: store.update }), /Eagle has no document/);
+    const result = await consumer.send(store.row, { update: store.update });
 
-    assert.deepStrictEqual(keys(calls), [GET]);
-    assert.strictEqual(store.row.syncOut.eagle.status, 'failed');
+    assert.deepStrictEqual(result, { status: 'skipped' });
+    assert.deepStrictEqual(keys(calls), [GET, PUT], 'no POST, no level or feature call');
+    assert.strictEqual(store.row.syncOut.eagle.status, 'skipped');
+    assert.strictEqual(logged('warn', 'Eagle GET returned no record the sync-out client can read; sending the PUT').length, 1);
+    assert.strictEqual(logged('warn', `Eagle has no ${EAGLE_ID}, not sent`).length, 1);
+  });
+
+  await t.test('a Rejected row is unpublished with no eaoStatus in the PUT, even when Eagle is already not public',
+    async (tt) => {
+      const store = wireStore(tt, demiRow({
+        read: ['staff'], isPublished: false, eaoStatus: 'Rejected', sources: { eagle: { _id: EAGLE_ID, read: STAFF_ACL } }
+      }));
+      const calls = wireEagle(tt, { [PUT]: {}, [UNPUBLISH]: {} });
+
+      await consumer.send(store.row, { update: store.update });
+
+      assert.deepStrictEqual(keys(calls), [PUT, UNPUBLISH]);
+      assert.strictEqual(calls[0].body.eaoStatus, undefined, 'eagle-api\'s PUT would set read to staff on Rejected');
+    });
+
+  await t.test('any other eaoStatus rides in the PUT', async (tt) => {
+    const store = wireStore(tt, demiRow({
+      read: ['staff'], isPublished: false, eaoStatus: 'Pending', sources: { eagle: { _id: EAGLE_ID, read: STAFF_ACL } }
+    }));
+    const calls = wireEagle(tt, { [PUT]: {} });
+
+    await consumer.send(store.row, { update: store.update });
+
+    assert.deepStrictEqual(keys(calls), [PUT]);
+    assert.strictEqual(calls[0].body.eaoStatus, 'Pending');
   });
 
   await t.test('a level unchanged since the last send PUTs only, with no comment period milestone set', async (tt) => {
@@ -297,7 +336,7 @@ test('sync-out of documents to Eagle', async (t) => {
       description: '', milestoneId: null, sortOrder: 0, projectPhaseId: null,
       sources: { eagle: { _id: EAGLE_ID, description: 'Old text', milestone: '5cf00c03a266b7e18775aa02', sortOrder: 0 } }
     }));
-    wireEagle(tt, { [PUT]: {} });
+    wireEagle(tt, { [PUT]: {}, [PUBLISH]: {} });
 
     await consumer.send(store.row, { update: store.update });
 
@@ -309,7 +348,7 @@ test('sync-out of documents to Eagle', async (t) => {
 
   await t.test('a cleared field is not named when the row holds no Eagle raw copy', async (tt) => {
     const store = wireStore(tt, sentRow(true, { description: '' }));
-    wireEagle(tt, { [PUT]: {} });
+    wireEagle(tt, { [PUT]: {}, [PUBLISH]: {} });
 
     await consumer.send(store.row, { update: store.update });
 
