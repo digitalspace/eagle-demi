@@ -4936,7 +4936,8 @@ paths:
       summary: Update document
       description: >-
         Modify document metadata or parent project reference. Features or unfeatures the document
-        with `isFeatured`; visibility moves through `PUT /api/documents/{id}/level`.
+        with `isFeatured`; visibility moves through `PUT /api/documents/{id}/level`. A document
+        Eagle sent becomes DEMI's on the edit (`sourceSystem: demi`), and sync-out sends it to Eagle.
       security:
         - ApiKeyAuth: []
         - BearerAuth: []
@@ -4976,9 +4977,9 @@ paths:
     delete:
       summary: Delete document
       description: >-
-        Flags a document DEMI owns as deleted and narrows it to staff (level 2). The row, its
-        chunks and its stored file stay, and sync-out narrows Eagle's copy. Reads answer 404 for it
-        after. A document Eagle owns is deleted through eagle-api, never here. With `purge=true` a
+        Flags the document as deleted and narrows it to staff (level 2); a staff delete never
+        purges. The row, its chunks and its stored file stay. A document Eagle sent becomes DEMI's,
+        and sync-out narrows Eagle's copy. Reads answer 404 for it after. With `purge=true` a
         sysadmin removes the row, its chunks and its search entries on any document instead
         (incident response, see `docs/takedown-runbook.md`); the stored file still stays.
       security:
@@ -5010,8 +5011,7 @@ paths:
           description: Document not found, or already deleted (without `purge`).
         '409':
           description: >-
-            Without `purge`: the document is held in Eagle (`Document <id> is held in Eagle; delete
-            it through eagle-api.`), or it changed three times while the flag was retried.
+            Without `purge`: the document changed three times while the flag was retried.
         '500':
           description: The row is flagged, but its chunks were not all narrowed to staff.
         '503':
@@ -5386,8 +5386,10 @@ paths:
         A short-lived presigned URL for the stored file. Unauthenticated callers get the public
         tier rather than a 401, exactly as `GET /api/documents/{id}` does — the row's `read[]` is
         the gate and it runs inside the controller, so an unpublished document is a 404 to a caller
-        who may not see it, and a document deleted in Eagle is a 404 to every caller. A download
-        of a document the public cannot see is audited as
+        who may not see it, and a document deleted in Eagle is a 404 to every caller. Under a project
+        notification the caller cannot read, a document whose `read[]` holds `public` still opens
+        here, though `GET /api/documents/{id}` answers 404; any other document there is a 404 unless
+        a credential grants it. A download of a document the public cannot see is audited as
         `document.download`; every download is an analytics event.
 
         THREE MODES, same visibility check. By default the URL is returned as JSON. With
@@ -5656,8 +5658,17 @@ paths:
       summary: Set a document's ladder level
       description: >-
         Move a document on the row plane (docs/rbac-architecture.md §1, "Widening is an act").
-        A document may not out-rank its project, so a widen past the project's own level is
-        refused. Every move is audited as `record.widen` or `record.narrow`. Pulling a document
+        A widen past the project's own level is stored as the document's own level (`ownRead`)
+        and takes effect on the document and its search entry when the project opens. The extracted
+        text keeps the project's level, so full-text search, passages and summaries miss it until the
+        same level is sent here again after the project opens (level 4 for a public document). A
+        project notification parent does not cap; while
+        the caller cannot read the notification, every read hides the document, except
+        `GET /api/documents/{id}/download` of a public one. At level 2 or below,
+        eagle-admin's unpublish or reject reason leaves a read with no ladder token as it is, and its
+        audit row records the stored level. A document Eagle sent becomes DEMI's on the move, and
+        level 4 sets `eaoStatus` `Published`, any other level `Rejected`. Every move is audited as
+        `record.widen` or `record.narrow`. Pulling a document
         back from level 4 is audited as `record.takedown`. `sysadmin` may always do it; `staff`
         may do it here with a non-empty `reason`, but not through `PUT /api/documents/{id}/published`.
         Narrowing the row alone does not finish an incident takedown, see
@@ -5718,8 +5729,7 @@ paths:
           description: Document not found, or deleted (before or during the move).
         '409':
           description: >-
-            The document would out-rank its parent: its project, or the project notification
-            it was uploaded under.
+            A widen of a document whose parent (project or project notification) does not exist.
 
   /api/documents/{id}/chunks:
     post:
@@ -5946,7 +5956,7 @@ paths:
         '404':
           description: Document not found.
         '409':
-          description: The document's project is not published.
+          description: Publish of a document whose parent does not exist.
 
   /api/bulk-downloads:
     post:
@@ -5958,8 +5968,9 @@ paths:
         zip parts from the presigned URLs it returns once the status is `ready`, or stop it with
         `DELETE /api/bulk-downloads/{id}`.
 
-        Ids the caller may not see are dropped by the read ACL, and so are documents with no
-        stored file, so `documentCount` is what will actually be zipped and may be lower than the
+        Ids the caller may not see are dropped by the read ACL, public documents under a project
+        notification the caller cannot read included (one such id alone is a 404). Documents with no
+        stored file are dropped too, so `documentCount` is what will actually be zipped and may be lower than the
         number asked for. Caps REFUSE rather than truncate: 100 documents anonymously, 2500
         authenticated, and 20 GiB in total. The zip is split into ~2 GiB numbered parts rather than
         refused. Three jobs may be in flight per requester and 20 may be started in 24 hours.

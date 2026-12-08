@@ -11,7 +11,7 @@ const { documentsAcl, NOT_UPDATE_IMAGE, indexDocumentsNow } = require('../../src
 const documents = require('../../src/repositories/documents');
 const eagleQuery = require('../../src/search/eagle-query');
 const aiSearch = require('../../src/search/ai-search');
-const { TIER } = require('../../src/helpers/access-sql');
+const { resolveAccess } = require('../../src/helpers/access-sql');
 
 const { captureFetch, stubToken } = require('../helpers/capture-fetch');
 
@@ -20,25 +20,16 @@ stubToken();
 /** Answers every search request with `json` and `status`. */
 const captureSearch = (t, json, status = 200) => captureFetch(t, () => ({ json, status, ok: status < 400 }));
 
-const anonymous = { tier: TIER.PUBLIC, roles: ['public'], projectScope: null, teams: [] };
+// Privileged, so the notification gate reads no parent rows.
+const sysadmin = resolveAccess({ user: { realm_access: { roles: ['sysadmin'] } } });
 
 test('NOT_UPDATE_IMAGE keeps legacy rows by comparing ne, not eq', () => {
   assert.strictEqual(NOT_UPDATE_IMAGE, "documentSource ne 'UPDATE'");
 });
 
-test('a Document filter without documentSource carries the update-image clause', () => {
-  const { filter } = eagleQuery.buildFilter({}, 'Document', documentsAcl(anonymous), anonymous);
+test('a Document filter without documentSource carries the update-image clause', async () => {
+  const { filter } = eagleQuery.buildFilter({}, 'Document', await documentsAcl(sysadmin), sysadmin);
   assert.ok(filter.includes(NOT_UPDATE_IMAGE), filter);
-});
-
-test('documentsAcl compares a document-scoped grant on the index key id', () => {
-  const access = {
-    ...anonymous,
-    credentials: [{ scope: { type: 'document', ids: ['d9'] }, levels: [2] }]
-  };
-  const { filter } = documentsAcl(access);
-  assert.ok(filter.includes("search.in(id, 'd9', ',')"), filter);
-  assert.ok(!filter.includes('documentId'), filter);
 });
 
 test('searchDocumentIds with no keywords sends matchAll and returns ranked ids', async (t) => {

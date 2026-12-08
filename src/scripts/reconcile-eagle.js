@@ -456,17 +456,20 @@ async function reconcile(argv = [], deps = {}) {
 
   const projectRows = await projectsRepo.listWithEagleId(access);
   const documentRows = await documentsRepo.listSeededIds(access);
+  // The owned read selects no `sourceSystem`, which `diffById` keys on.
+  const ownedRows = (await documentsRepo.listOwnedCopies(access)).map(row => ({ ...row, sourceSystem: 'demi' }));
 
   const truncated = async (pairs) => (await truncatedReads(access, pairs))
     .map(short => `${short} — the diff below is computed off a truncated read`);
   summary.failures = await truncated([
     ['projects', projectRows, projectsRepo.countWithEagleId],
-    ['documents', documentRows, documentsRepo.countSeededIds]
+    ['documents', documentRows, documentsRepo.countSeededIds],
+    ['owned documents', ownedRows, documentsRepo.countOwnedCopies]
   ]);
 
   const projectDiff = diff(projectRows, row => String(row.eagleId), eagleProjectIds,
     row => row.sourceSystem === 'eagle');
-  const documentDiff = diff(documentRows, row => String(row.id), eagleDocumentIds, undefined,
+  const documentDiff = diffById([...documentRows, ...ownedRows], eagleDocumentIds,
     id => admit(eagleDocumentProject.get(id)) !== null);
 
   // The mirrors narrow a document or period to its DEMI project's ACL; a notification parent has
@@ -626,8 +629,7 @@ async function reconcile(argv = [], deps = {}) {
       row => parentOfRef(row.projectId)))
   };
 
-  // Comments are OPT-IN: the sweep costs one eagle-api round trip per comment period and two
-  // single-partition Cosmos queries (read, COUNT) per period — too much for the nightly timer.
+  // OPT-IN: one eagle-api round trip and two Cosmos queries per period, too much for the nightly timer.
   if (args.comments) {
     const commentRows = [];
     const eagleCommentIds = new Set();
@@ -666,8 +668,7 @@ async function reconcile(argv = [], deps = {}) {
         row => periodReadOf.get(String(row.id)) || null)
     };
     summary.failures.push(...await truncated([['comments', commentRows, async () => commentCount]]));
-    // Every other comment was read under a period DEMI holds; an unresolved one's period is not
-    // mirrored, for the reason its own project ref gives.
+    // An unresolved comment's period is not mirrored, for the reason its project ref gives.
     summary.classes.comments = driftClasses(summary.comments, {
       dataset: 'Comment', eagleRowOf: id => ({ _id: id }), demiParent: () => 'in-demi',
       eagleParent: id => (unresolvedComments.has(id)
@@ -676,8 +677,7 @@ async function reconcile(argv = [], deps = {}) {
   }
 
   summary.drift = driftOf(summary);
-  // Not push drift: documents whose chunks still lack parent fields. The repair is
-  // `backfill-chunk-parent-fields.js --live --pending`.
+  // Not drift: chunks still lacking parent fields; `backfill-chunk-parent-fields.js --live --pending` repairs.
   summary.parentFieldsPending = await documentsRepo.countParentFieldsPending(access);
 
   return summary;

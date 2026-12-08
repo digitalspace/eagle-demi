@@ -217,10 +217,7 @@ function canAdmin(roles) {
   return roles.some(r => ADMIN_ROLES.includes(r));
 }
 
-/**
- * `teams` grants (the team OR arm) and `projectScope` restricts (an AND on every read); never merge
- * them.
- */
+/** `teams` grants (the team OR arm), `projectScope` restricts (an AND on every read): never merge them. */
 function resolveAccess(req) {
   const roles = rolesFor(req);
   const projectScope = projectScopeFor(req);
@@ -324,8 +321,7 @@ function pageSizeFor(access, raw) {
   const anonymous = !access || !access.authenticated;
   const max = anonymous ? ANON_MAX_PAGE_SIZE : MAX_PAGE_SIZE;
 
-  // `>= 1`, so absent, junk, zero and negative all land on the default rather than on a one-row
-  // page — the same idiom the search controller documents.
+  // `>= 1`: absent, junk, zero and negative land on the default, not a one-row page.
   const requested = parseInt(raw, 10);
   if (!(requested >= 1)) return { pageSize: max };
 
@@ -340,14 +336,11 @@ const TEAM_PARTITION_FIELDS = Object.freeze(['projectId', 'id']);
 
 /**
  * Privileged callers get `true` from this same path, not a bypass branch that could drift.
- * @param {string[]} roles
- * @param {object}   [opts]
  * @param {string}   [opts.alias='c']       table alias in the query
  * @param {string}   [opts.prefix='@role']  parameter-name prefix, so clauses in one query cannot collide
  * @param {string[]} [opts.teams]           caller's team project ids — the level-1 OR arm
  * @param {string}   [opts.partitionField='projectId']  field the team arm compares, 'id' on projects
  * @param {boolean}  [opts.compartment]     this read is a compartment route's — see opensSealed
- * @returns {{clause: string, params: {name: string, value: any}[]}}
  */
 function readClause(roles, opts = {}) {
   const alias = opts.alias || 'c';
@@ -390,11 +383,24 @@ function readClause(roles, opts = {}) {
     params.push(...teamNames.map((name, i) => ({ name, value: String(teams[i]) })));
   }
 
-  // Credential arm: a named party's sight of named records at named levels. An OR that grants,
-  // one arm however many grants the caller holds.
-  const credentials = Array.isArray(opts.credentials) ? opts.credentials : [];
+  const cred = credentialArmClause(opts.credentials, { alias, prefix, field });
+  if (cred.clause) arms.push(cred.clause);
+  params.push(...cred.params);
+
+  // ANDed onto the grants, not folded into one of them: no arm above can match a sealed row today,
+  // and this is what keeps that true when the next arm is added.
+  const clause = `(${arms.join(' OR ')})`;
+  return { clause: sealed ? `${clause} AND ${sealed}` : clause, params };
+}
+
+/**
+ * Credential arm: a named party's sight of named records at named levels. An OR that grants, one
+ * arm however many grants the caller holds; `clause` is null when no credential applies.
+ */
+function credentialArmClause(credentials, { alias = 'c', prefix = '@role', field = 'projectId' } = {}) {
+  const params = [];
   const credArms = [];
-  credentials.forEach((cred, i) => {
+  (Array.isArray(credentials) ? credentials : []).forEach((cred, i) => {
     const credField = credentialField(cred, field);
     // Same allow-list as the team arm, for the same reason: this is the one value reaching SQL
     // uninterpolated.
@@ -424,20 +430,12 @@ function readClause(roles, opts = {}) {
     );
   });
 
-  if (credArms.length > 0) arms.push(`(${credArms.join(' OR ')})`);
-
-  // ANDed onto the grants, not folded into one of them: no arm above can match a sealed row today,
-  // and this is what keeps that true when the next arm is added.
-  const clause = `(${arms.join(' OR ')})`;
-  return { clause: sealed ? `${clause} AND ${sealed}` : clause, params };
+  return { clause: credArms.length > 0 ? `(${credArms.join(' OR ')})` : null, params };
 }
 
 /**
  * Restrict a query to the caller's project scope, as a SQL fragment plus parameters.
  * Returns `true` (no restriction) for privileged and unscoped callers.
- *
- * @param {object} access  from resolveAccess()
- * @param {string} field   partition-key field — 'id' on projects, 'projectId' elsewhere
  */
 function scopeClause(access, field, opts = {}) {
   const alias = opts.alias || 'c';
@@ -494,12 +492,7 @@ function andClauses(...fragments) {
   return { clause: parts.map(p => `(${p})`).join(' AND '), params };
 }
 
-/**
- * Build the full visibility predicate for a container read: role ACL AND project scope.
- *
- * @param {object} access  from resolveAccess()
- * @param {string} [partitionField='projectId']  'id' on the projects container
- */
+/** The full visibility predicate for a container read: role ACL AND project scope. */
 function visibilityFor(access, partitionField = 'projectId', opts = {}) {
   return andClauses(
     readClause(access.roles, {
@@ -547,12 +540,16 @@ function canRead(doc, access, partitionField = 'projectId') {
     return true;
   }
 
-  // The credential arm's JS twin — see readClause. Reads the row, never writes it.
+  return matchesCredential(doc, access, partitionField);
+}
+
+/** The credential arm's JS twin — see credentialArmClause. Reads the row, never writes it. */
+function matchesCredential(doc, access, partitionField = 'projectId') {
   return (access.credentials || []).some((cred) => {
     const field = credentialField(cred, partitionField);
     if (!TEAM_PARTITION_FIELDS.includes(field)) return false;
     const ids = ((cred.scope && cred.scope.ids) || []).map(String);
-    return ids.includes(String(doc[field])) && matchesLevels(read, cred.levels);
+    return ids.includes(String(doc[field])) && matchesLevels(doc.read, cred.levels);
   });
 }
 
@@ -593,8 +590,10 @@ module.exports = {
   teamsFor,
   projectScopeFor,
   readClause,
+  credentialArmClause,
   scopeClause,
   andClauses,
   visibilityFor,
-  canRead
+  canRead,
+  matchesCredential
 };

@@ -10,6 +10,7 @@ const { canRead, credentialField, systemAccess, TIER } = require('../helpers/acc
 const { levelOf, ROLE_LEVELS } = require('../vis/level');
 const projects = require('./projects');
 const notifications = require('./notifications');
+const { hiddenParentIds, forgetParents } = require('./parent-gate');
 const { readParent } = require('../helpers/update-parent');
 const { presenceClause } = require('../helpers/native-query');
 const { dialAllows } = require('../helpers/dial');
@@ -197,74 +198,6 @@ async function inEagleIdSpace(access) {
         : cred));
   }
   return translated;
-}
-
-/**
- * Eagle ids of parents this caller cannot read: an Update under one is hidden whatever its own
- * `read[]`, as eagle-api's `parentReadMatch` does. Per access object, so a page and its count share it.
- */
-const hiddenParentsByAccess = new WeakMap();
-
-function hiddenParentIds(access) {
-  if (!access) return Promise.resolve([]);
-  if (!hiddenParentsByAccess.has(access)) hiddenParentsByAccess.set(access, loadHiddenParents(access));
-  return hiddenParentsByAccess.get(access);
-}
-
-/**
- * Parent rows cached per process, not each caller's hidden set, so no access field can be missed in
- * a cache key. A local write calls `forgetParents`; another instance's write shows within the TTL.
- */
-const PARENT_ROWS_TTL_MS = 60 * 1000;
-let parentRows = null;
-
-function forgetParents() {
-  parentRows = null;
-}
-
-function cachedParentRows(now = Date.now()) {
-  if (parentRows && now - parentRows.at < PARENT_ROWS_TTL_MS) return parentRows.rows;
-  const entry = { at: now, rows: fetchParentRows() };
-  // A failed read is not cached: the next request tries again.
-  entry.rows.catch(() => { if (parentRows === entry) parentRows = null; });
-  parentRows = entry;
-  return entry.rows;
-}
-
-async function fetchParentRows() {
-  // Unfiltered: every parent must be seen to know which a caller may not read.
-  const [projectResult, notificationResult] = await Promise.all([
-    cosmos.query(projects.CONTAINER, {
-      query: 'SELECT c.id, c.eagleId, c.read FROM c WHERE IS_DEFINED(c.eagleId) AND NOT IS_NULL(c.eagleId)',
-      parameters: []
-    }, {}),
-    cosmos.query(notifications.CONTAINER, { query: 'SELECT c.id, c.read FROM c', parameters: [] }, {})
-  ]);
-  logger.debug('[updates] parent rows read', {
-    projects: projectResult.items.length,
-    notifications: notificationResult.items.length,
-    requestCharge: (projectResult.requestCharge || 0) + (notificationResult.requestCharge || 0)
-  });
-  return { projectRows: projectResult.items, notificationRows: notificationResult.items };
-}
-
-async function loadHiddenParents(access) {
-  const { projectRows, notificationRows } = await cachedParentRows();
-
-  // `canRead` is the JS twin of the SQL predicate, applied under the caller's own, untranslated, access.
-  const notificationIds = new Set(notificationRows.map(n => String(n.id)));
-  const hidden = new Set(notificationRows
-    .filter(n => !canRead(n, access, notifications.SCOPE_FIELD)).map(n => String(n.id)));
-  // Hidden only when no row carrying the id is readable, as the label lookup answers. A notification
-  // wins an id a Track project also carries (`parent-admit:pickParent`).
-  const readable = new Set(projectRows.filter(p => canRead(p, access, projects.PARTITION_FIELD))
-    .map(p => String(p.eagleId)));
-  for (const p of projectRows) {
-    const id = String(p.eagleId);
-    if (!readable.has(id) && !notificationIds.has(id)) hidden.add(id);
-  }
-  if (hidden.size) logger.debug('[updates] parent gate', { hiddenParents: hidden.size });
-  return [...hidden];
 }
 
 /** The SQL half of the parent gate. One parameter, whatever the count: no IN-list limit applies. */

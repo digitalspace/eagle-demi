@@ -15,6 +15,7 @@ const { NAME_CONTAINS_FIELDS, nameContainsClause, presenceTerm } = require('./ea
 const { levelOf } = require('../vis/level');
 const { storedFieldsOf } = require('../vis/catalog/index-projects-renames');
 const updates = require('../repositories/updates');
+const { notificationCriteria } = require('../repositories/parent-gate');
 const { logger } = require('../utils/logger');
 
 /** Most ranked ids one keyword list reads: one service request, never a second. */
@@ -26,15 +27,11 @@ const TOKEN_TWINS = Object.freeze({
 });
 
 /** The stored fields behind an index's `searchFields` list. */
-function searchedOf(searchFields) {
-  return [...new Set(searchFields.split(',').map(column => TOKEN_TWINS[column] || column))];
-}
+const searchedOf = searchFields => [...new Set(searchFields.split(',').map(column => TOKEN_TWINS[column] || column))];
 
 const keywordSearched = dataset => searchedOf(aiSearch.KEYWORD_INDEXES[dataset].searchFields);
 
-function badRequest(message) {
-  return Object.assign(new Error(message), { status: 400 });
-}
+const badRequest = message => Object.assign(new Error(message), { status: 400 });
 
 /**
  * The `activities` index filter: role ACL and project scope in the Eagle id space the index holds,
@@ -119,6 +116,8 @@ const INDEX_MAPS = Object.freeze({
     highlighted: (marks = {}) => marks,
     partitionField: 'projectId',
     acl: documentsAcl,
+    // The same gate on the Cosmos reads, `cosmosServes` lists and every page re-read.
+    criteria: notificationCriteria,
     always: [NOT_UPDATE_IMAGE, NOT_DELETED_DOCUMENT],
     searchVis: 'searchVis',
     columns: {
@@ -296,8 +295,9 @@ function indexedKind({ index, container, entity, partitionField, defaultOrder, s
   const map = INDEX_MAPS[index];
   if (!map) throw new Error(`[native-index] no field map for index ${index}`);
   const store = given || cosmosKind({ container, entity, partitionField, defaultOrder });
-  const readAll = given ? given.readAll : (access, { criteria, orderBy }) => fetchAll(container, selectWhere({
-    access, partitionField, criteria, select: selectFor(entity, access, partitionField), orderBy
+  const gate = async access => (map.criteria ? map.criteria(access) : []);
+  const readAll = given ? given.readAll : async (access, { criteria, orderBy }) => fetchAll(container, selectWhere({
+    access, partitionField, criteria: [...criteria, ...await gate(access)], select: selectFor(entity, access, partitionField), orderBy
   }));
 
   async function readMatches(access, parsed) {
@@ -379,18 +379,18 @@ function indexedKind({ index, container, entity, partitionField, defaultOrder, s
     return reads.get(parsed);
   }
   const usesIndex = ({ parsed } = {}) => Boolean(parsed && (map.paged ? !map.cosmosServes(parsed) : parsed.q));
-  const withBase = args => (baseCriteria.length ? { ...args, criteria: [...baseCriteria, ...args.criteria] } : args);
+  const withBase = async (access, args) => ({ ...args, criteria: [...baseCriteria, ...await gate(access), ...args.criteria] });
 
   return {
     ...store,
     async list(access, args) {
-      if (!usesIndex(args)) return store.list(access, withBase(args));
+      if (!usesIndex(args)) return store.list(access, await withBase(access, args));
       if (map.paged) return (await matches(access, args.parsed)).rows;
       const start = args.pageNum * args.pageSize;
       return (await matches(access, args.parsed)).slice(start, start + args.pageSize);
     },
     async count(access, args) {
-      if (!usesIndex(args)) return store.count(access, withBase(args));
+      if (!usesIndex(args)) return store.count(access, await withBase(access, args));
       if (map.paged) return (await matches(access, args.parsed)).count;
       return (await matches(access, args.parsed)).length;
     }

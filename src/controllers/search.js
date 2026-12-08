@@ -9,7 +9,7 @@ const { filterFor } = require('../helpers/access-odata');
 const aiSearch = require('../search/ai-search');
 const eagleQuery = require('../search/eagle-query');
 const { withoutDialHidden } = require('../search/project-dials');
-const { documentsAcl } = require('../search/document-query');
+const { documentsAcl, chunksAcl } = require('../search/document-query');
 const chunkQuery = require('../search/chunk-query');
 const groupChunks = require('../search/group-chunks');
 const projectsRepo = require('../repositories/projects');
@@ -378,7 +378,7 @@ exports.search = async (req, res) => {
       // EVERY document read goes to the index, with no fallback. See
       // wiki Search-Query-Construction#every-document-read-goes-to-the-index.
       try {
-        const acl = documentsAcl(access);
+        const acl = await documentsAcl(access);
         // Projects are scoped on their own id; the same caller, a different index.
         const projectScope = filterFor(access, 'id');
 
@@ -482,7 +482,7 @@ exports.search = async (req, res) => {
       try {
         // The service applies the ACL with the match, so ranking covers only readable rows. A chunk
         // carries its document as `documentId`; its own id is not filterable.
-        const acl = filterFor(access, 'projectId', 'documentId');
+        const acl = await chunksAcl(access);
 
         // Fail-closed, and it MUST short-circuit here: OData has no `false` literal, so issuing the
         // request with no filter would return everything.

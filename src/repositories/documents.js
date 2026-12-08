@@ -7,7 +7,7 @@
 
 const cosmos = require('../db/cosmos-nosql');
 const {
-  canRead, readForLevel, levelOfRead, capRead, systemAccess, SEALED_TOKEN
+  canRead, matchesCredential, readForLevel, capRead, systemAccess, SEALED_TOKEN
 } = require('../helpers/access-sql');
 const {
   eq, inList, isDefinedAndNotNull, selectWhere, selectFor, countWhere, pageOptions, fetchAll,
@@ -16,11 +16,16 @@ const {
 // The fields the chunks carry a copy of, read from the one list that owns them.
 const { CHUNK_PARENT_FIELDS } = require('./chunks');
 const { eagleReadUnder } = require('../helpers/eagle-acl');
+// Safe at the top only because `parent-gate` requires `./projects` lazily: that chain leads back here.
+const { notificationCriteria, hiddenNotificationIds } = require('./parent-gate');
 
 const CONTAINER = 'documents';
 const PARTITION_FIELD = 'projectId';
 
-const { EXTRACTION_FIELDS, DEMI_OWNED_FIELDS } = require('../ownership/document');
+const {
+  EXTRACTION_FIELDS, DEMI_OWNED_FIELDS, EAGLE_ADMIN_HOLD_REASONS, levelHoldAfter, levelHeldReasonAfter, holdFieldsAfter,
+  holdLevel
+} = require('../ownership/document');
 
 /**
  * The "chunks missed the new parent fields" flag and its raise token. A re-seed or Eagle push that
@@ -119,7 +124,7 @@ async function listVisible(access, opts = {}) {
   const spec = selectWhere({
     access,
     partitionField: PARTITION_FIELD,
-    criteria: buildCriteria(opts),
+    criteria: [...buildCriteria(opts), ...await notificationCriteria(access)],
     // getById keeps the raw point read: canRead needs the whole row, downloadDocument reads
     // `s3Key` off it, and the controllers upsert what they read.
     select: selectFor('documents', access, PARTITION_FIELD),
@@ -145,7 +150,7 @@ async function projectUploadMaxima(access) {
   const spec = selectWhere({
     access,
     partitionField: PARTITION_FIELD,
-    criteria: [isDefinedAndNotNull('dateUploaded'), ...listedRows()],
+    criteria: [isDefinedAndNotNull('dateUploaded'), ...listedRows(), ...await notificationCriteria(access)],
     select: 'c.projectId, MAX(c.dateUploaded) AS dateUploaded',
     groupBy: 'c.projectId'
   });
@@ -164,7 +169,8 @@ async function newestUploads(access, projectId) {
   const spec = selectWhere({
     access,
     partitionField: PARTITION_FIELD,
-    criteria: [eq('projectId', String(projectId), '@projectId'), isDefinedAndNotNull('dateUploaded'), ...listedRows()],
+    criteria: [eq('projectId', String(projectId), '@projectId'), isDefinedAndNotNull('dateUploaded'), ...listedRows(),
+      ...await notificationCriteria(access)],
     select: `TOP ${RECENT_UPLOAD_DOCUMENTS} ${selectFor('documents', access, PARTITION_FIELD)}`,
     orderBy: 'c.dateUploaded DESC'
   });
@@ -194,7 +200,7 @@ async function countVisible(access, opts = {}) {
   const spec = countWhere({
     access,
     partitionField: PARTITION_FIELD,
-    criteria: buildCriteria(opts)
+    criteria: [...buildCriteria(opts), ...await notificationCriteria(access)]
   });
   // The partition key only, so the count pins what the read pins; page size and continuation mean
   // nothing for a one-row aggregate.
@@ -216,17 +222,17 @@ async function countFeatured(projectId, { exceptId } = {}) {
 }
 
 /**
- * Fetch by id, visibility applied in the query so a hidden row never reaches this process. Unreleased
- * uploads are skipped; `includeUnscanned` is for intake paths only, never a general read.
+ * Fetch by id, as this caller may read it. `includeUnscanned` is for intake paths only, never a general
+ * read. `publicSkipsGate` is for the file link: a row whose `read` is public opens under a hidden notification.
  */
-async function getById(access, id, projectId, { includeUnscanned = false } = {}) {
+async function getById(access, id, projectId, { includeUnscanned = false, publicSkipsGate = false } = {}) {
   // Same helper as the reads: `''` is a real partition and must get the point read.
   const partitionKey = partitionKeyFor(projectId);
   if (partitionKey !== undefined) {
     const doc = await cosmos.readItem(CONTAINER, String(id), partitionKey);
     if (!doc) return null;
     if (!includeUnscanned && !isScanCleared(doc)) return null;
-    return canRead(doc, access, PARTITION_FIELD) ? doc : null;
+    return canRead(doc, access, PARTITION_FIELD) && await passesNotificationGate(doc, access, publicSkipsGate) ? doc : null;
   }
 
   const criteria = [eq('id', String(id), '@id')];
@@ -234,7 +240,15 @@ async function getById(access, id, projectId, { includeUnscanned = false } = {})
   const spec = selectWhere({ access, partitionField: PARTITION_FIELD, criteria });
   // Drain every page: a cross-partition page comes back empty when the partitions it reached first
   // lack the id, and reading only that page reports a live document as deleted.
-  return await cosmos.queryFirst(CONTAINER, spec, {});
+  const doc = await cosmos.queryFirst(CONTAINER, spec, {});
+  return doc && await passesNotificationGate(doc, access, publicSkipsGate) ? doc : null;
+}
+
+/** `notificationCriteria` on one row already read. `read`, never `ownRead`: that is a level asked for, not given. */
+async function passesNotificationGate(doc, access, publicSkipsGate) {
+  if (doc.projectId == null || (publicSkipsGate && doc.read.includes('public'))) return true;
+  const hidden = await hiddenNotificationIds(access);
+  return !hidden.includes(String(doc.projectId)) || matchesCredential(doc, access, PARTITION_FIELD);
 }
 
 /**
@@ -290,7 +304,8 @@ async function listByIds(access, ids, projectIds) {
       inList('id', unique, '@did'),
       inList(PARTITION_FIELD, projects, '@dpid'),
       // This read is the chunk gate: an Update image's chunk, if one was ever made, stays out.
-      ...listedRows()
+      ...listedRows(),
+      ...await notificationCriteria(access)
     ],
     select: 'c.id, c.displayName, c.documentFileName, c.type, c.typeId, c.milestone, c.milestoneId, c.projectPhaseId, c.documentAuthorTypeId, c.datePosted, c.vis'
   });
@@ -329,34 +344,8 @@ function constrainToProject(ownRead, projectRead) {
 const DELETED_CEILING = readForLevel(2);
 
 /**
- * `levelHeldAt` after a DEMI level move: a stamp on a narrow, `null` once a widen reaches level 4 or
- * Eagle's level (null = unknown), else `undefined` (keep). While held, an Eagle push may only lower.
- */
-function levelHoldAfter(row, to, eagleLevel) {
-  const from = levelOfRead(row && row.read);
-  if (to < from) return new Date().toISOString();
-  if (!row || !row.levelHeldAt || to === from) return undefined;
-  return to === 4 || (eagleLevel !== null && to >= eagleLevel) ? null : undefined;
-}
-
-/** An Eagle push's document row, capped at the stored level while DEMI holds it. Lower wins. */
-function holdLevel(row, stored) {
-  if (!row || !row.levelHeldAt || !stored) return row;
-  row.read = capRead(row.read, stored.read);
-  // Every project cascade re-derives `read` from `ownRead`, so an uncapped one republishes the row.
-  if (Array.isArray(stored.ownRead) && stored.ownRead.length > 0) {
-    row.ownRead = capRead(row.ownRead, stored.ownRead);
-  }
-  row.isPublished = row.read.includes('public');
-  return row;
-}
-
-/**
- * Cap every document's own ACL (`ownRead`, captured from `read` when missing) at its project's, so a
- * document never out-ranks its project. Narrows, never assigns; one bulk PATCH, no read-back.
- *
- * @param {string[]} read  the project's new ACL
- * @returns {Promise<object>} the bulk result, plus touched `ids` and each row's derived `{id, read, isPublished}`
+ * Cap each document's own ACL (`ownRead`, else `read`) at its project's, never widening; one bulk PATCH.
+ * Returns the bulk result plus touched `ids` and each row's derived `{id, read, isPublished}`.
  */
 async function setAclForProject(access, projectId, read) {
   if (!Array.isArray(read) || read.length === 0) {
@@ -412,13 +401,25 @@ async function setAclForProject(access, projectId, read) {
 async function extractionRowsForProject(access, projectId) {
   // `read` and `ownRead`: `holdLevel` caps a held row at them, and reads a missing one as level 1.
   return projectedRowsForProject(access, projectId,
-    [...DEMI_OWNED_FIELDS, ...CHUNK_PARENT_FIELDS, ...PARENT_PENDING_FIELDS, 'read', 'ownRead']);
+    [...DEMI_OWNED_FIELDS, ...CHUNK_PARENT_FIELDS, ...PARENT_PENDING_FIELDS, 'read', 'ownRead', 'sourceSystem']);
 }
 
-/**
- * `c.id`, `c._etag` and the named columns. `_etag` rides along so a caller that decides something
- * from these values can write it back conditionally and lose the race rather than overwrite it.
- */
+const OWNED_COPY_FIELDS = ['eagleId', 'projectId', 'read', 'ownRead', 'isDeleted', 'levelHeldAt', 'syncVersion', 'syncOut', 'sources'];
+
+/** Every DEMI-owned row, taken over or created here, across partitions. No ORDER BY, as in `listSeededIds`. */
+const ownedCriteria = () => [eq('sourceSystem', 'demi', '@sourceSystem')];
+const listOwnedCopies = access => fetchAll(CONTAINER, selectWhere({ access, partitionField: PARTITION_FIELD,
+  criteria: ownedCriteria(), select: projectedSelect(OWNED_COPY_FIELDS) }));
+/** COUNT of exactly what `listOwnedCopies` reads: the reconcile's proof that the read ran to the end. */
+const countOwnedCopies = async access => (await cosmos.queryValue(CONTAINER,
+  countWhere({ access, partitionField: PARTITION_FIELD, criteria: ownedCriteria() }))) || 0;
+/** Ids only of the rows a seed must leave as stored. Unfiltered: a gated read misses a sealed row, and the seed would reopen it. */
+const idsWhere = (clause, parameters) => fetchAll(CONTAINER, { query: `SELECT c.id, c.eagleId FROM c WHERE ${clause}`, parameters });
+const listSeedKeptIds = async () => ({
+  owned: await idsWhere('c.sourceSystem = @sourceSystem', [{ name: '@sourceSystem', value: 'demi' }]),
+  sealed: await idsWhere(`ARRAY_CONTAINS(c.read, '${SEALED_TOKEN}')`, []) });
+
+/** `c.id`, `c._etag` and the named columns; `_etag` lets a caller guard a later write on the row it read. */
 function projectedSelect(fields) {
   return ['c.id', 'c._etag', ...fields.map(f => `c.${f}`)].join(', ');
 }
@@ -443,20 +444,18 @@ const seededCriteria = () => [eq('sourceSystem', 'eagle', '@sourceSystem')];
  * ORDER BY: the SDK's cross-partition sort drops `x-ms-continuation` and fetchAll stops at 1,000.
  */
 async function listSeededIds(access) {
-  const spec = selectWhere({
+  return fetchAll(CONTAINER, selectWhere({
     access,
     partitionField: PARTITION_FIELD,
     criteria: seededCriteria(),
     select: 'c.id, c.projectId, c.read, c.isPublished, c.pdfTitle'
-  });
-  return fetchAll(CONTAINER, spec);
+  }));
 }
 
 /** COUNT of exactly what listSeededIds reads — the reconcile's proof that it ran to the end. */
 async function countSeededIds(access) {
   const spec = countWhere({ access, partitionField: PARTITION_FIELD, criteria: seededCriteria() });
-  const value = await cosmos.queryValue(CONTAINER, spec);
-  return value || 0;
+  return (await cosmos.queryValue(CONTAINER, spec)) || 0;
 }
 
 /**
@@ -533,9 +532,6 @@ const PENDING_AT_PATTERN = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 /**
  * Mint a `parentFieldsPendingAt` token strictly later than the row's, so a clear guarded on the old
  * token cannot take a newer flag down. Shared with writers that raise the flag inline.
- *
- * @param {string} [existingPendingAt] the row's current value, if it has one
- * @returns {string} ISO-8601 instant, strictly later than `existingPendingAt`
  */
 function freshPendingAt(existingPendingAt) {
   const existing = Date.parse(existingPendingAt);
@@ -546,8 +542,6 @@ function freshPendingAt(existingPendingAt) {
 /**
  * The flag pair for a writer raising it inline on its own upsert, which cannot carry the raise
  * condition: pass the row's `_etag` to `upsert(row, { etag })` and handle the 412.
- *
- * @param {string} [existingPendingAt] the row's current value, if it has one
  */
 function pendingRaiseOps(existingPendingAt) {
   return {
@@ -657,11 +651,7 @@ async function clearPending(id, partitionKey, guard) {
 }
 
 /**
- * Whole-item write. `etag` makes it optimistic: a loser gets a 412 instead of overwriting the winner.
- *
- * @param {object} document
- * @param {{etag?: string}} [options] `etag` is the `_etag` the caller read off the row
- * @throws an error with `code === 412` when the row moved under the caller
+ * Whole-item write. `etag`, the `_etag` read off the row, makes it optimistic: a moved row throws `code === 412`.
  */
 async function upsert(document, { etag, create = false } = {}) {
   // A row read as absent has no etag, so the insert is the guard: a racing create gets a 409,
@@ -687,23 +677,29 @@ async function bulkUpsertForProject(projectId, docs, etags = new Map()) {
  * publication state or anything the seeders wrote.
  */
 async function patchExtraction(id, projectId, fields) {
-  const ops = Object.entries(fields).map(([key, value]) => ({ op: 'set', path: `/${key}`, value }));
-  return cosmos.patch(CONTAINER, String(id), String(projectId), ops);
+  return cosmos.patch(CONTAINER, String(id), String(projectId), setOps(fields));
 }
 
-/** Move a document to a ladder level; this, not deletion, hides it. `liveOnly`: null for a row flagged deleted. */
-async function setPublished(id, projectId, level, { levelHeldAt, etag, raiseVersion = false, liveOnly = false } = {}) {
-  const read = readForLevel(level);
-  // `undefined` leaves the stored hold alone; see `levelHoldAfter`. Cosmos `incr` creates a missing field.
-  const hold = levelHeldAt === undefined ? [] : [{ op: 'set', path: '/levelHeldAt', value: levelHeldAt }];
-  const version = raiseVersion ? [{ op: 'incr', path: '/syncVersion', value: 1 }] : [];
+const setOps = fields => Object.entries(fields).map(([key, value]) => ({ op: 'set', path: `/${key}`, value }));
+
+/**
+ * Move a document to a ladder level; this, not deletion, hides it. `liveOnly`: null for a row flagged
+ * deleted. `levelHeldAt` undefined keeps the stored hold; see `levelHoldAfter` and `levelHeldReasonAfter`.
+ */
+async function setPublished(id, projectId, level, {
+  levelHeldAt, levelHeldReason, read = readForLevel(level), ownRead = readForLevel(level), eaoStatus,
+  takeOver = false, etag, raiseVersion = false, liveOnly = false
+} = {}) {
+  const fields = { ...holdFieldsAfter(levelHeldAt, levelHeldReason, takeOver), ...(eaoStatus !== undefined && { eaoStatus }) };
+  // Cosmos `incr` creates a missing field.
+  const version = raiseVersion || takeOver ? [{ op: 'incr', path: '/syncVersion', value: 1 }] : [];
   return cosmos.patch(CONTAINER, String(id), String(projectId), [
-    ...hold, ...version,
+    ...setOps(fields), ...version,
     { op: 'set', path: '/isPublished', value: read.includes('public') },
     { op: 'set', path: '/read', value: read },
     // `ownRead` moves with it: this is the document's own ACL, and a stale snapshot would let the
     // next project re-publish resurrect a document an operator unpublished.
-    { op: 'set', path: '/ownRead', value: read },
+    { op: 'set', path: '/ownRead', value: ownRead },
     { op: 'set', path: '/updatedAt', value: new Date().toISOString() }
   ], liveOnly ? `FROM c WHERE ${NOT_DELETED.clause}` : undefined, etag).catch((err) => {
     if (liveOnly && !etag && (err.code || err.statusCode) === 412) return null;
@@ -729,12 +725,10 @@ const MANIFEST_FIELDS = [
 ];
 
 /**
- * Documents of a bounded id set with no project ids (a bulk download has none), so cross-partition;
- * the caller batches at 200 ids. Never pass a sealed compartment in `access`.
- *
- * @param {string} select comma-separated `c.<field>`, each field one of MANIFEST_FIELDS
+ * A bounded id set with no project ids (bulk download), so cross-partition; batches of 200, never a sealed
+ * `access`. `select`: `c.<field>` list from MANIFEST_FIELDS; `parentGate: false` skips the notification gate.
  */
-async function listByIdsUnscoped(access, ids, select) {
+async function listByIdsUnscoped(access, ids, select, { parentGate = true } = {}) {
   const unique = Array.from(new Set((ids || []).map(String)));
   if (unique.length === 0) return [];
 
@@ -748,7 +742,8 @@ async function listByIdsUnscoped(access, ids, select) {
   const spec = selectWhere({
     access,
     partitionField: PARTITION_FIELD,
-    criteria: [inList('id', unique, '@bid'), scanCleared(), NOT_DELETED],
+    criteria: [inList('id', unique, '@bid'), scanCleared(), NOT_DELETED,
+      ...(parentGate ? await notificationCriteria(access) : [])],
     select
   });
 
@@ -795,7 +790,9 @@ module.exports = {
   PARTITION_FIELD,
   EXTRACTION_FIELDS,
   DEMI_OWNED_FIELDS,
+  EAGLE_ADMIN_HOLD_REASONS,
   levelHoldAfter,
+  levelHeldReasonAfter,
   holdLevel,
   PARENT_PENDING_FIELDS,
   MANIFEST_FIELDS,
@@ -818,6 +815,7 @@ module.exports = {
   DELETED_CEILING,
   setAclForProject,
   extractionRowsForProject,
+  listOwnedCopies, countOwnedCopies, listSeedKeptIds,
   parentFieldRowsForProject,
   projectedRowsForProject, projectedRowsWithNoProject,
   parentFieldRowsWithNoProject,

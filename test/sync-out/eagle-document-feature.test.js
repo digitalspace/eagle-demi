@@ -38,6 +38,7 @@ const UNFEATURE = `PUT ${at('/unfeature')}`;
 const PUBLISH = `PUT ${at('/publish')}`;
 const UNPUBLISH = `PUT ${at('/unpublish')}`;
 const POST = 'POST /document/stored';
+const GET = `GET ${at('?fields=isFeatured')}`;
 
 /** A DEMI row Eagle holds under EAGLE_ID, with Eagle's echo at `echo` when given. */
 const sentRow = ({ echo, ...overrides } = {}) => ({
@@ -111,13 +112,44 @@ test('document feature state and delete flag in Eagle', async (t) => {
 
   await t.test('with neither echo nor send, Eagle\'s own featured answer stops a second feature', async (tt) => {
     wireRow(tt, sentRow({ isFeatured: true }));
-    const GET = `GET ${at('?fields=isFeatured')}`;
     const calls = wireEagle(tt, { [GET]: { body: [{ _id: EAGLE_ID, read: PUBLIC_ACL, isFeatured: true }] }, [PUT]: {} });
 
     await run();
 
     assert.deepStrictEqual(keys(calls), [GET, PUT]);
   });
+
+  // eagle-api filters its GET by the caller's roles, so a record the staff-only client cannot read comes back empty.
+  const unreadable = (saved, overrides = {}) => ({ [GET]: { body: [] }, [PUT]: { body: { _id: EAGLE_ID, ...saved } }, ...overrides });
+
+  await t.test('after an empty GET, the record the PUT saved shows Eagle\'s feature, so it is not featured again', async (tt) => {
+    wireRow(tt, sentRow({ isFeatured: true, read: ['staff'], isPublished: false }));
+    const calls = wireEagle(tt, unreadable({ read: STAFF_ACL, isFeatured: true }));
+
+    const result = await run();
+
+    assert.strictEqual(result.status, 'sent');
+    assert.deepStrictEqual(keys(calls), [GET, PUT], 'no feature, which eagle-api would refuse with 403, and no unpublish');
+  });
+
+  await t.test('after an empty GET, a featured row the PUT shows unfeatured is featured', async (tt) => {
+    wireRow(tt, sentRow({ isFeatured: true, read: ['staff'], isPublished: false }));
+    const calls = wireEagle(tt, unreadable({ read: STAFF_ACL, isFeatured: false }, { [FEATURE]: {} }));
+
+    await run();
+
+    assert.deepStrictEqual(keys(calls), [GET, PUT, FEATURE]);
+  });
+
+  await t.test('after an empty GET, a deleted row the PUT shows public and featured is unpublished and unfeatured',
+    async (tt) => {
+      wireRow(tt, sentRow({ isDeleted: true, isFeatured: true, read: STAFF_ACL, isPublished: false }));
+      const calls = wireEagle(tt, unreadable({ read: PUBLIC_ACL, isFeatured: true }, { [UNPUBLISH]: {}, [UNFEATURE]: {} }));
+
+      await run();
+
+      assert.deepStrictEqual(keys(calls), [GET, PUT, UNPUBLISH, UNFEATURE]);
+    });
 
   await t.test('Eagle\'s 403 at its featured limit fails the send and logs the limit', async (tt) => {
     const rowOf = wireRow(tt, sentRow({ isFeatured: true, echo: { read: PUBLIC_ACL, isFeatured: false } }));
@@ -195,13 +227,12 @@ test('document feature state and delete flag in Eagle', async (t) => {
 
   await t.test('a deleted row whose minted create never reached Eagle is held unsent, not failed', async (tt) => {
     const rowOf = wireRow(tt, sentRow({ isDeleted: true, syncOut: unrecordedCreate }));
-    const GET = `GET ${at('?fields=isFeatured')}`;
-    const calls = wireEagle(tt, { [GET]: { body: [] } });
+    const calls = wireEagle(tt, { [GET]: { body: [] }, [PUT]: { status: 404 } });
 
     const result = await run();
 
     assert.strictEqual(result.status, 'held');
-    assert.deepStrictEqual(keys(calls), [GET]);
+    assert.deepStrictEqual(keys(calls), [GET, PUT]);
     assert.strictEqual(rowOf().syncOut.eagle.sentVersion, undefined);
   });
 
