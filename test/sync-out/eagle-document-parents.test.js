@@ -165,6 +165,26 @@ test('a document create by parent', async (t) => {
     });
   }
 
+  for (const [name, overrides] of Object.entries({
+    'attached to a comment under a notification': { projectId: NOTIFICATION_ID, documentSource: 'COMMENT' },
+    'under a notification': { projectId: NOTIFICATION_ID, documentSource: 'PROJECT-NOTIFICATION' },
+    'that is an Update image under a project': { projectId: PROJECT_ID, documentSource: 'UPDATE' }
+  })) {
+    await t.test(`${name} POSTs its documentSource`, async (tt) => {
+      assert.strictEqual((await postedBody(tt, overrides)).documentSource, overrides.documentSource);
+    });
+  }
+
+  for (const [name, overrides] of Object.entries({
+    'a blank source': { projectId: PROJECT_ID, documentSource: '' },
+    'a null source': { projectId: PROJECT_ID, documentSource: null },
+    'no source field': { projectId: PROJECT_ID }
+  })) {
+    await t.test(`with ${name} POSTs no documentSource`, async (tt) => {
+      assert.ok(!Object.hasOwn(await postedBody(tt, overrides), 'documentSource'));
+    });
+  }
+
   await t.test('under a DEMI-created notification takes its echo on the same row', async (tt) => {
     const store = wireRow(tt, { projectId: NOTIFICATION_ID });
     wireQueue(tt);

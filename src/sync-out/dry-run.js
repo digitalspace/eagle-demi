@@ -78,16 +78,28 @@ async function lookup(state, schema, id) {
 
 const refusal = (status, message, extra) => ({ status, body: { message, ...extra } });
 
+/** The sent source each parent refuses; eagle-api's enum check is left to intake. */
+const OTHER_PARENT_SOURCE = Object.freeze({ project: 'PROJECT-NOTIFICATION', notification: 'PROJECT' });
+
+/** eagle-api's 400 for a document's sent source under `parent`, else null. */
+function sourceRefusal(parent, sent) {
+  if (!sent && parent === 'notification') return 'documentSource is required under a notification';
+  return sent === OTHER_PARENT_SOURCE[parent] ? `documentSource ${sent} does not fit a ${parent} parent` : null;
+}
+
 /** What eagle-api reads of a new record's parent: `refused` with its 400, else the `fields` it stores from it. */
 async function parentOf(state, { kind }, body) {
   if (kind === COMMENT && !await lookup(state, 'CommentPeriod', body.period)) {
     return { refused: refusal(400, `comment period ${body.period} does not exist`) };
   }
   if (kind !== DOCUMENT) return {};
-  if (await lookup(state, 'Project', body.project)) return { fields: { documentSource: '', isFeatured: false } };
-  if (!await lookup(state, 'ProjectNotification', body.project)) return { refused: refusal(400, `project ${body.project} does not exist`) };
-  if (!state.notificationDocuments) return { refused: refusal(400, 'this eagle-api accepts only a project parent') };
-  return { fields: { documentSource: 'PROJECT-NOTIFICATION', isFeatured: false } };
+  const parent = await lookup(state, 'Project', body.project) ? 'project' : 'notification';
+  if (parent === 'notification' && !await lookup(state, 'ProjectNotification', body.project)) return { refused: refusal(400, `project ${body.project} does not exist`) };
+  if (!state.notificationDocuments && parent === 'notification') return { refused: refusal(400, 'this eagle-api accepts only a project parent') };
+  // Without notification parents, eagle-api ignores a sent source.
+  const sent = state.notificationDocuments ? body.documentSource : '';
+  const refused = sourceRefusal(parent, sent);
+  return refused ? { refused: refusal(400, refused) } : { fields: { documentSource: sent || '', isFeatured: false } };
 }
 
 async function createRecord(state, route, query, body) {

@@ -172,11 +172,40 @@ test('the dry run result', async (t) => {
 
   await t.test('a notification document is created with the option', async (tt) => {
     wireWorld(tt);
-    const { status, created, after, nrsKeys } = await dryRun(DOCUMENT, underNotification, { notificationDocuments: true });
+    const stored = { ...underNotification, documentSource: 'PROJECT-NOTIFICATION' };
+    const { status, created, after, nrsKeys } = await dryRun(DOCUMENT, stored, { notificationDocuments: true });
     assert.deepStrictEqual([status, created, nrsKeys], ['sent', true, [KEY]]);
     assert.deepStrictEqual([after.project, after.documentSource, after.documentAuthor, after.read],
       [NOTIFICATION_EAGLE, 'PROJECT-NOTIFICATION', 'EAO', PUBLIC]);
   });
+
+  await t.test('a comment attachment under a notification is created with the option, as a comment document', async (tt) => {
+    wireWorld(tt);
+    const result = await dryRun(DOCUMENT, { ...underNotification, documentSource: 'COMMENT' }, { notificationDocuments: true });
+    assert.deepStrictEqual([result.status, result.created, result.after.documentSource], ['sent', true, 'COMMENT']);
+  });
+
+  await t.test('a comment attachment under a project is stored with a blank source without the option', async (tt) => {
+    wireWorld(tt);
+    const result = await dryRun(DOCUMENT, ROWS[DOCUMENT]({ documentSource: 'COMMENT', isFeatured: false }));
+    assert.deepStrictEqual([result.status, result.created, result.after.documentSource], ['sent', true, '']);
+  });
+
+  const NO_SOURCE = 'documentSource is required under a notification';
+  for (const [name, stored, reason] of [
+    ['a notification document with a null source', { ...underNotification, documentSource: null }, NO_SOURCE],
+    ['a notification document with no source field', underNotification, NO_SOURCE],
+    ['a project source under a notification', { ...underNotification, documentSource: 'PROJECT' },
+      'documentSource PROJECT does not fit a notification parent'],
+    ['a notification source under a project', ROWS[DOCUMENT]({ documentSource: 'PROJECT-NOTIFICATION', isFeatured: false }),
+      'documentSource PROJECT-NOTIFICATION does not fit a project parent']
+  ]) {
+    await t.test(`fails with the option for ${name}`, async (tt) => {
+      wireWorld(tt);
+      const result = await dryRun(DOCUMENT, stored, { notificationDocuments: true });
+      assert.deepStrictEqual([result.status, result.reason, result.created], ['failed', reason, false]);
+    });
+  }
 
   const featured = ROWS[DOCUMENT](SENT);
   const siblings = Array.from({ length: 5 }, (_, i) => recordOf(DOCUMENT, { _id: `f${i}`, isFeatured: true }));

@@ -500,9 +500,11 @@ test('what landed before a send fails is listed with the failure', async (t) => 
   assert.deepStrictEqual(doneBeforeFailure.changes.displayName, { from: 'Old title', to: 'New title' });
 });
 
+const NOTICE_FILE = { projectId: 'notice-1', displayName: 'Letter', documentAuthor: 'EAO', s3Key: 'p/a.pdf' };
+
 test('a notification document is a create only with --eagle-notification-documents', async (t) => {
   const args = script.parseArgs(['--kind', 'document', '--eagle-notification-documents']);
-  const world = { rows: [row('document', 'd-1', { projectId: 'notice-1', displayName: 'Letter', documentAuthor: 'EAO', s3Key: 'p/a.pdf' })] };
+  const world = { rows: [row('document', 'd-1', { ...NOTICE_FILE, documentSource: 'PROJECT-NOTIFICATION' })] };
 
   const without = await setUp(t, world).check('document');
   const { report } = await setUp(t, world).check(args.kind, args);
@@ -511,6 +513,14 @@ test('a notification document is a create only with --eagle-notification-documen
   const { changes, level } = report[WOULD_CREATE][0];
   assert.deepStrictEqual([changes.project.to, changes.documentSource.to, changes.documentAuthor.to, level],
     [NOTICE_EAGLE, 'PROJECT-NOTIFICATION', 'EAO', 'staff only']);
+});
+
+test('a notification document with no source fails with --eagle-notification-documents', async (t) => {
+  const args = script.parseArgs(['--kind', 'document', '--eagle-notification-documents']);
+  const { report } = await setUp(t, { rows: [row('document', 'd-1', NOTICE_FILE)] }).check(args.kind, args);
+
+  assert.deepStrictEqual(report[WOULD_FAIL].map(entry => [entry.id, entry.reason]),
+    [['d-1', 'documentSource is required under a notification']]);
 });
 
 test('documents come from all three lists once each, read in full, and sealed ones are only counted', async (t) => {

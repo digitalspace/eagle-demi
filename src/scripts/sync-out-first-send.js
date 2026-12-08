@@ -40,7 +40,7 @@ const USAGE = [
   `usage: node src/scripts/sync-out-first-send.js [--kind <${Object.keys(KINDS).join('|')}>] [--eagle-notification-documents] [--json] [--help]`,
   `Lists, per kind, the rows sync-out still owes Eagle and the documents it would owe on take-over, each in one of: ${CLASSES.join(', ')}.`,
   `A row whose level moves is in ${WOULD_PUBLISH} or ${WOULD_UNPUBLISH}, with its other changes. Sealed documents are only counted.`,
-  '--eagle-notification-documents: the deployed eagle-api accepts a notification as a document\'s parent.',
+  '--eagle-notification-documents: the deployed eagle-api accepts a notification as a document\'s parent and stores the sent documentSource.',
   'Needs EAGLE_PROTECTED_API_BASE, EAGLE_KC_CLIENT_ID, EAGLE_KC_CLIENT_SECRET, the KEYCLOAK_URL of the same environment, and',
   'EAGLE_ENGAGE_MILESTONE for comment periods. Writes nothing.',
   '--json prints one JSON array, one entry per kind. Exit 0 when every row was checked, 1 when any is in "failed".'
