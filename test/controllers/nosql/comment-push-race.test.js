@@ -46,12 +46,15 @@ const pushComment = () => push(commentController.upsertFromEagle, { eagleId: COM
 const pushPeriod = () => push(periodController.upsertFromEagle, { eagleId: PERIOD_EAGLE_ID }, {
   pushedAt: PUSHED_AT, doc: { _id: PERIOD_EAGLE_ID, project: PROJECT_EAGLE_ID, read: OWN_PUBLIC }
 });
-const pushEngagement = () => push(upsertFromEngage, { engagementId: '42' }, {
+const pushEngagement = (over = {}) => push(upsertFromEngage, { engagementId: '42' }, {
   pushedAt: new Date(PUSHED_AT).toISOString(),
   engagement: {
     id: 42, projectId: PROJECT_EAGLE_ID, trackingId: null, isPublished: true, isDeleted: false,
-    start: '2026-10-01 07:00:00', end: '2026-10-31 06:59:00', metURL: 'https://engage.gov.bc.ca/example'
+    start: '2026-10-01 07:00:00', end: '2026-10-31 06:59:00', metURL: 'https://engage.gov.bc.ca/example', ...over
   }
+});
+const engagePeriod = (read, over = {}) => periodRow(read, {
+  id: 'engage-42', sourceSystem: 'engage', engagementId: '42', sources: { engage: { read: OWN_PUBLIC } }, ...over
 });
 
 /** The project closes just before the push's `call` on `container`, and the close has landed when this returns. */
@@ -193,9 +196,6 @@ test('an Eagle push whose parent goes while it runs ends staff-only', async (t) 
 });
 
 test('an ENGAGE push of a published engagement while its project closes', async (t) => {
-  const engagePeriod = (read, over = {}) => periodRow(read, {
-    id: 'engage-42', sourceSystem: 'engage', engagementId: '42', sources: { engage: { read: OWN_PUBLIC } }, ...over
-  });
   const cases = [
     ['a stored row, the close over before it is read', 'query', 200, () => [engagePeriod(PUBLIC)]],
     ['a stored row, the close between that read and the write', 'replace', 200, () => [engagePeriod(PUBLIC)]],
@@ -217,6 +217,56 @@ test('an ENGAGE push of a published engagement while its project closes', async 
       assert.deepStrictEqual(store.queued.map(access), [CLOSED]);
     });
   }
+});
+
+test('the copy an ENGAGE project move leaves under the old project', async (t) => {
+  const copies = store => store.rows('commentPeriods').map(row => [row.projectId, row.isPublished]);
+
+  for (const [cause, breakCheck, openAfterRetry] of [
+    ['cannot read the project', store => store.before('query', 'projects', () => { throw new Error('throttled'); }), true],
+    ['loses every write', async (store) => {
+      await store.setProject(STAFF_ONLY);
+      const touch = () => cosmos.upsert('commentPeriods', { ...store.rows('commentPeriods').find(row => row.projectId === '207') });
+      for (let lost = 0; lost < 3; lost++) store.before('replace', 'commentPeriods', touch);
+    }, false]
+  ]) {
+    await t.test(`is removed, and the row queued, when the check after the write ${cause}`, async (t) => {
+      const store = writeRaceStore(t, [project(), engagePeriod(PUBLIC, { projectId: '100' })]);
+      store.before('upsert', 'commentPeriods', () => breakCheck(store));
+
+      assert.strictEqual((await pushEngagement()).statusCode, 500);
+      assert.deepStrictEqual(copies(store), [['207', true]]);
+      assert.deepStrictEqual(store.queued.map(row => [row.id, row.projectId]), [['engage-42', '207']]);
+
+      assert.strictEqual((await pushEngagement()).statusCode, 200);
+      assert.deepStrictEqual(copies(store), [['207', openAfterRetry]]);
+
+      assert.strictEqual((await pushEngagement({ isPublished: false })).statusCode, 200);
+      assert.deepStrictEqual(copies(store), [['207', false]]);
+    });
+  }
+
+  for (const [name, stored] of [
+    ['by the next push', [engagePeriod(PUBLIC, { projectId: '100' }), engagePeriod(PUBLIC, { movedFromProjectId: '100' })]],
+    ['by a push that moves the row again',
+      [engagePeriod(PUBLIC, { projectId: '50' }), engagePeriod(PUBLIC, { projectId: '100', movedFromProjectId: '50' })]]
+  ]) {
+    await t.test(`is removed ${name} when an earlier one left it`, async (t) => {
+      const store = writeRaceStore(t, [project(), ...stored]);
+
+      assert.strictEqual((await pushEngagement({ isPublished: false })).statusCode, 200);
+
+      assert.deepStrictEqual(copies(store), [['207', false]]);
+    });
+  }
+
+  await t.test('a move back to the old project keeps the row it wrote there', async (t) => {
+    const store = writeRaceStore(t, [project(), engagePeriod(PUBLIC, { projectId: '100', movedFromProjectId: '207' })]);
+
+    assert.strictEqual((await pushEngagement()).statusCode, 200);
+
+    assert.deepStrictEqual(copies(store), [['207', true]]);
+  });
 });
 
 test('a comment published under a moved period just before its second write closes with it', async (t) => {
