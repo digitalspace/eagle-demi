@@ -77,6 +77,14 @@ test('anonymous list and count carry the hidden notification inside the gate cla
   }
 });
 
+test('an anonymous read by id list leaves out a document under a staff-only notification', async (t) => {
+  stored(t, D7);
+  const access = anonymous();
+
+  assert.deepStrictEqual(await documents.listByIds(access, ['d7'], ['n1']), [], 'chunk parents');
+  assert.deepStrictEqual(await documents.listByIdsUnscoped(access, ['d7'], 'c.id'), [], 'bulk download');
+});
+
 test('parentGate: false leaves the notification gate off', async (t) => {
   stored(t, D7);
 

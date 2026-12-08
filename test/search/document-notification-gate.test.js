@@ -28,6 +28,8 @@ const N1 = { id: 'n1', read: ['staff', 'sysadmin'] };
 const D7 = { id: '5c1f7a3e9b1d2c0012360007', projectId: 'n1', read: ['staff', 'idir', 'public'], isPublished: true };
 const GATE = "(not search.in(projectId, 'n1', ','))";
 const STAFF = { realm_access: { roles: ['staff'] } };
+// `/search/summary` needs a login, so the caller is signed in with no role, read as anonymous is.
+const NO_ROLE = { realm_access: { roles: [] } };
 
 /** `n1` is staff-only; a documents query answers D7 unless `@hiddenNotifications` names its parent. */
 function stored(t) {
@@ -59,27 +61,36 @@ async function countsFilter(t, user) {
   return sent.mock.calls[0].arguments[0].filter;
 }
 
-/** The filter `/documents/passages` sends to the chunks index. */
-async function passagesFilter(t, user) {
+/** Each route that searches the chunks index, as `[handler, query]`. */
+const CHUNK_ROUTES = {
+  '/documents/passages': [passages.getPassages, 'q=water'],
+  '/search?dataset=DocumentChunk': [searchController.search, 'dataset=DocumentChunk&keywords=water'],
+  '/search/summary': [searchController.summarize, 'keywords=water']
+};
+
+/** The filter `route` sends to the chunks index; '' when it sends none. */
+async function chunksFilter(t, route, user) {
   const sent = t.mock.method(aiSearch, 'searchChunks', async () => ({ items: [], count: 0 }));
-  await call(passages.getPassages, 'q=water', user);
-  return sent.mock.calls[0].arguments[0].filter;
+  await call(...CHUNK_ROUTES[route], user);
+  return sent.mock.calls[0].arguments[0].filter || '';
 }
 
 test('notification gate on the index filters', async (t) => {
   t.afterEach(() => t.mock.restoreAll());
 
-  await t.test('anonymous counts and passages leave out the staff-only notification', async (t) => {
+  await t.test('counts leave out the staff-only notification for anonymous, not for staff', async (t) => {
     stored(t);
     assert.ok((await countsFilter(t)).includes(GATE));
-    assert.ok((await passagesFilter(t)).includes(GATE));
+    assert.ok(!(await countsFilter(t, STAFF)).includes('not search.in(projectId'));
   });
 
-  await t.test('staff counts and passages carry no gate clause', async (t) => {
-    stored(t);
-    assert.ok(!(await countsFilter(t, STAFF)).includes('not search.in(projectId'));
-    assert.ok(!(await passagesFilter(t, STAFF)).includes('not search.in(projectId'));
-  });
+  for (const route of Object.keys(CHUNK_ROUTES)) {
+    await t.test(`${route} leaves out the staff-only notification for a caller with no role, not for staff`, async (t) => {
+      stored(t);
+      assert.ok((await chunksFilter(t, route, NO_ROLE)).includes(GATE));
+      assert.ok(!(await chunksFilter(t, route, STAFF)).includes('not search.in(projectId'));
+    });
+  }
 
   await t.test('a document grant opens the gate on the field each index keys it by', async (t) => {
     stored(t);
