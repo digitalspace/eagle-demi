@@ -67,6 +67,7 @@ test('search-data-probe.sh', async (t) => {
     assert.match(run.stderr,
       /node scripts\/demi-repush\.js --kinds project --concurrency 1 --ids-file <file> --live/);
     assert.match(run.stderr, /PT5M/);
+    assert.match(run.stderr, /\/demi\/runbooks\/search-outage\//);
   });
 
   // A check that could not run is not a check that passed. The endpoint reports no count for it,

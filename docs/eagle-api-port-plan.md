@@ -39,7 +39,6 @@ Who runs it: the developer working on organizations, on branch `feat-port-organi
   - `routes.js`: a "Ported objects" section before `];` at line 355, with one comment anchor per slice in section 3 order and blank lines between anchors.
   - `README.md`: the same anchors under "Parity with eagle-api" (line 369).
   - Tracker: the Layering section, and the inventory text at line 48, now one file per object.
-  - Docs site `/demi/architecture/`: a new layering section. The page has none today; its only "layer" heading is "Map boundary layers" at line 219.
 - **Swagger rule:** slice 0 adds no swagger anchors for objects that already have path blocks. A slice adds its methods inside the existing block, because a second path key is a duplicate YAML key and no test parses the spec. The existing blocks are:
   - `/api/users` 4028 and `/api/users/{id}` 4098
   - `/api/groups` 4127 and `/api/groups/{id}` 4197
