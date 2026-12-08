@@ -35,6 +35,11 @@ param logsWorkspaceId string
 @description('Resource id of demi-alerts-<env>')
 param actionGroupId string
 
+@description('Id of the custom role eagle-demi-intake-tag-read-<env>, which holds only blobs/tags/read. scripts/bootstrap-infra.sh creates it.')
+@minLength(36)
+@maxLength(36)
+param tagReaderRoleId string
+
 @description('Days to retain soft-deleted blobs')
 @minValue(1)
 @maxValue(365)
@@ -56,7 +61,6 @@ var privateEndpointName = 'demi-intake-pe-${environmentName}'
 var corsOrigins = concat(map(allowedOrigins, h => 'https://${h}'), extraOrigins)
 
 var blobDataContributorRoleId = 'ba92f5b4-2d11-453d-a403-e96b0029c9fe'
-var blobDataOwnerRoleId = 'b7e6dc6d-f1e8-4753-8033-0f276bb0955b'
 var blobDelegatorRoleId = 'db58b8e5-c6ad-4a2a-8342-4190687cbf4a'
 
 resource intakeStorage 'Microsoft.Storage/storageAccounts@2023-05-01' = {
@@ -150,25 +154,6 @@ resource defenderForStorage 'Microsoft.Security/defenderForStorageSettings@2025-
 var blobsAction = 'Microsoft.Storage/storageAccounts/blobServices/containers/blobs'
 var containerNameAttr = '@Resource[Microsoft.Storage/storageAccounts/blobServices/containers:name]'
 
-// Data Contributor cannot set a tag (no blobs/tags/write), so its grants carry no tag clause: one would also
-// refuse every tagless upload and copy, since those still match Blob.Write.WithTagHeaders.
-var tagHeaderDeny = join([
-  '('
-  ' !(ActionMatches{\'${blobsAction}/write\'} AND SubOperationMatches{\'Blob.Write.WithTagHeaders\'})'
-  ' AND'
-  ' !(ActionMatches{\'${blobsAction}/add/action\'} AND SubOperationMatches{\'Blob.Write.WithTagHeaders\'})'
-  ')'
-], '\n')
-
-// Owner can set tags, so its grant denies tag-header writes and Set Blob Tags (blobs/tags/write).
-var tagWriteDeny = join([
-  '('
-  tagHeaderDeny
-  ' AND'
-  ' !(ActionMatches{\'${blobsAction}/tags/write\'})'
-  ')'
-], '\n')
-
 // The quarantine copy is the only write demi-intake-<env> makes; reads and deletes are not limited here.
 var intakeCondition = join([
   '('
@@ -204,17 +189,14 @@ resource intakeBlobContributor 'Microsoft.Authorization/roleAssignments@2022-04-
   }
 }
 
-// Data Contributor lacks blobs/tags/read, which the sweep needs. Owner adds it, on `incoming` only
-// (containers[0]); tagWriteDeny takes back the tag writes Owner would also grant.
+// Data Contributor lacks blobs/tags/read, which the sweep needs; this role adds only that, on `incoming`.
 resource intakeTagReader 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
   scope: containers[0]
-  name: guid(containers[0].id, intakeIdentity.id, blobDataOwnerRoleId)
+  name: guid(containers[0].id, intakeIdentity.id, tagReaderRoleId)
   properties: {
-    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', blobDataOwnerRoleId)
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', tagReaderRoleId)
     principalId: intakeIdentity.properties.principalId
     principalType: 'ServicePrincipal'
-    condition: tagWriteDeny
-    conditionVersion: '2.0'
   }
 }
 

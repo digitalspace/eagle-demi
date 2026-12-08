@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Post-deploy check that the deployed API still ANSWERS a search, not merely that it started.
-# Details: docs/ci-search-guards.md.
+# Details: docs site /demi/operations/ci-deploy-workflows/.
 
 usage() {
   cat <<'EOF'

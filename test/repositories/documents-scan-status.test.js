@@ -18,8 +18,9 @@ const ROW = { id: 'd1', projectId: '207', read: ['public'] };
 
 function captureQueries(t) {
   const specs = [];
-  t.mock.method(cosmos, 'query', async (_container, spec) => {
-    specs.push(spec);
+  // The notification gate's parent-row read finds no notification, so it adds no clause.
+  t.mock.method(cosmos, 'query', async (container, spec) => {
+    if (container === documentsRepo.CONTAINER) specs.push(spec);
     return { items: [] };
   });
   t.mock.method(cosmos, 'queryValue', async (_container, spec) => {

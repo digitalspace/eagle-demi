@@ -7,10 +7,10 @@
 
 const aiSearch = require('../../search/ai-search');
 const chunkQuery = require('../../search/chunk-query');
+const { chunksAcl } = require('../../search/document-query');
 const { andOData, indexFilter } = require('../../search/native-index');
 const { DOCUMENT_FACETS } = require('../../search/eagle-query');
 const { CHUNK_PARENT_LIST_REFS } = require('../../repositories/chunks');
-const { filterFor } = require('../../helpers/access-odata');
 const { MAX_IDS, projectParentJoin } = require('../../helpers/native-query');
 const { listHandler } = require('../nosql/mirror-reads');
 const { recoverChunkFilters } = require('../search/index-filters');
@@ -47,7 +47,7 @@ async function readPassages(access, parsed) {
     throw failure(400, `pageSize takes at most ${aiSearch.SERVICE_MAX_TOP} on passages`);
   }
 
-  const acl = filterFor(access, 'projectId', 'documentId');
+  const acl = await chunksAcl(access);
   if (acl.empty) return { rows: [], count: 0 };
 
   const facets = CHUNK_PARENT_LIST_REFS.filter(column => parsed.filters[column]);

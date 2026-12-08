@@ -16,8 +16,8 @@ const ADMIN = { tier: TIER.PRIVILEGED, roles: ['public', 'sysadmin'], projectSco
 const SCOPED = { tier: TIER.SCOPED, roles: ['public', 'project-team'], projectScope: ['207'] };
 const COMPLIANCE = { tier: TIER.PUBLIC, roles: ['public', 'compliance'], projectScope: null };
 
-// Mocks both entry points: queryValue() calls the module-internal query(), not the export, so
-// mocking query() alone would miss every count.
+// Mocks both entry points: queryValue() calls the internal query(), so a query() mock misses every
+// count. The notification gate's parent-row read finds no notification and is not recorded.
 function captureQuery(t) {
   const calls = [];
   const record = (container, spec, options = {}) => {
@@ -27,7 +27,7 @@ function captureQuery(t) {
   };
 
   t.mock.method(cosmos, 'query', async (container, spec, options = {}) => {
-    record(container, spec, options);
+    if (!/^SELECT c\.id, (c\.eagleId, )?c\.read FROM c\b/.test(spec.query)) record(container, spec, options);
     return { items: [], continuationToken: undefined, requestCharge: 0 };
   });
   // Returns 1, not 0: a count of zero can short-circuit a caller before it emits the query the
@@ -496,7 +496,7 @@ test('fetchAll and the reconcile/extraction reads it backs', async (t) => {
     // moved one, the pending pair carries a raised flag forward, `_etag` clears it conditionally.
     assert.strictEqual(spec.query.split(' FROM ')[0].replace('SELECT ', ''),
       ['c.id', 'c._etag', ...[...documents.DEMI_OWNED_FIELDS, ...chunks.CHUNK_PARENT_FIELDS,
-        ...documents.PARENT_PENDING_FIELDS, 'read', 'ownRead'].map(f => `c.${f}`)].join(', '));
+        ...documents.PARENT_PENDING_FIELDS, 'read', 'ownRead', 'sourceSystem'].map(f => `c.${f}`)].join(', '));
     // Named, not taken from the list above: dropped from the list, it would vanish from both sides.
     assert.match(spec.query, /c\.pdfTitle\b/,
       'not read, so every re-seed drops the record of the original PDF bytes');

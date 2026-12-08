@@ -529,6 +529,45 @@ test('a DEMI takedown survives a re-seed', async (t) => {
   });
 });
 
+test('a row released back to Eagle at level 3 keeps it through a staff-level push', async (t) => {
+  const STAFF_PUSH = { ...EAGLE_DOC, read: ['staff', 'sysadmin'] };
+  const idir = ['staff', 'idir'];
+  const released = {
+    id: EAGLE_DOC._id, levelHeldAt: '2026-10-01T00:00:00.000Z', levelThreeReleasedAt: '2026-12-01T00:00:00.000Z',
+    read: idir, ownRead: idir
+  };
+  const push = (existing, projectRead) => transformDocument(STAFF_PUSH, '207', LIST, { ...OPTS, existing, projectRead });
+
+  await t.test('a staff project caps read, ownRead stays at level 3', () => {
+    const out = push(released, ['staff']);
+
+    assert.deepStrictEqual(out.read, ['staff']);
+    assert.deepStrictEqual(out.ownRead, idir);
+  });
+
+  await t.test('a public project, or a notification parent, leaves both at level 3', () => {
+    assert.deepStrictEqual([push(released, ['public']).read, push(released, ['public']).ownRead], [idir, idir]);
+    assert.deepStrictEqual([push(released).read, push(released).ownRead], [idir, idir]);
+  });
+
+  await t.test('without the marker the held row drops to staff', () => {
+    const { levelThreeReleasedAt: _none, ...unmarked } = released;
+
+    assert.deepStrictEqual(push(unmarked, ['public']).read, ['staff']);
+  });
+
+  await t.test('other held levels still only lower', () => {
+    const heldAt = released.levelHeldAt;
+    const sysadminPush = transformDocument({ ...EAGLE_DOC, read: ['sysadmin'] }, '207', LIST,
+      { ...OPTS, existing: { id: EAGLE_DOC._id, levelHeldAt: heldAt, read: ['staff'], ownRead: ['staff'] } });
+    const publicPush = transformDocument(EAGLE_DOC, '207', LIST,
+      { ...OPTS, existing: { id: EAGLE_DOC._id, levelHeldAt: heldAt, read: ['team'], ownRead: ['team'] } });
+
+    assert.deepStrictEqual(sysadminPush.read, ['sysadmin']);
+    assert.deepStrictEqual(publicPush.read, ['team']);
+  });
+});
+
 test('isFeatured is carried onto the Cosmos row', async (t) => {
   await t.test('true only when upstream says exactly true', () => {
     assert.strictEqual(transformDocument({ ...EAGLE_DOC, isFeatured: true }, '207', LIST, OPTS)

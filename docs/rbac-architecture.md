@@ -110,8 +110,18 @@ A parent sealed by an Eagle push (level 0, no `sealedAt`) is no ceiling for an U
 `ceilingRead` helper uses that parent's Eagle read minus compliance instead, so the Update can land
 at level 2 or 4 under a stored level-0 parent.
 
-A comment period or document under a `ProjectNotification` keeps its own `eagleBaseAcl` read
-uncapped (`comment-period.js`, `document.js`). An Update under a notification is capped by it.
+A comment period or document under a `ProjectNotification` keeps its own read uncapped
+(`comment-period.js`, `document.js`). An Update under a notification is capped by it.
+
+Document readers (list, detail, chunks, search, count, suggest, passages, summaries and bulk
+downloads) hide a document under a notification while the caller cannot read its notification,
+because the notification's `read` decides. A credential naming the document, or a project-scope
+credential naming the notification, still opens it.
+
+The file link `GET /api/documents/{id}/download` is the one exception: it opens a document whose own
+`read` holds `public`, so a link staff copied works while the notification is unpublished. Any other
+document there answers 404 to a caller with neither the notification nor such a credential. The Update email uses the
+same rule for its image (`publicSkipsGate` in `repositories/documents.js`).
 
 A row DEMI sealed (`POST /sealed` stamps `sealedAt`) stays sealed until released. A row sealed by a
 push has no `sealedAt`, and its next push derives it again from Eagle's read and the parent.
@@ -134,7 +144,8 @@ A ladder read under a parent with no ladder token keeps only the parent's privil
 left with no names becomes `['sysadmin']`, never `[]`. Updates follow the same cap (`readUnder` in
 `helpers/update-parent.js`), except that an empty Update read stays `[]`.
 
-A document's `ownRead` is Eagle's base read, so `read` and `ownRead` differ only by the parent cap.
+A document's `ownRead` is its own level: Eagle's base read for a pushed row, the requested level
+for a row staff wrote. `read` and `ownRead` differ only by the parent cap.
 The `--reverse` mode of `src/scripts/backfill-eagle-ladder.js` strips a `staff` token Eagle never
 sent; see the README section "Eagle read ladder backfill".
 
@@ -150,9 +161,13 @@ On every other move `reason` is optional, because the audit row carries actor, t
 Nothing else widens automatically: no job or merge raises a record's level, and an Eagle push
 stores the read Eagle sent (above).
 
-A document cannot out-rank its project, nor a comment period, nor a comment its period, and a
-project's change cascades to all three. A document or period parented by a `ProjectNotification`
-has no such ceiling, since a notification carries no access list, so it keeps the read Eagle sent.
+The `read` of a document or comment period cannot out-rank its project, nor a comment's its
+period, and a project's change cascades to all three. A document's requested level is kept in
+`ownRead`, while its effective `read`, index entry and chunks stay capped by its project.
+
+A document or period parented by a `ProjectNotification` has no such ceiling, so it keeps its own
+read. Document readers still hide the document while the caller cannot read its notification, except
+the file link of a public document (above).
 
 The parent is decided in one place, `helpers/parent-admit.js`, and a notification wins over a
 project row carrying the same id. Some Track projects hold a `ProjectNotification` `_id` in
@@ -180,15 +195,20 @@ container. Only the `compliance` role matches that token, and only on the `/api/
 those audit every read, which is the compartment's whole mechanism. No new store, no separate ACL
 mechanism.
 
-EVERY OTHER READ EXCLUDES THESE ROWS. `readClause`, `canRead` and `filterFor` add
+EVERY OTHER READ EXCLUDES THESE ROWS. Each of `readClause`, `canRead` and `filterFor` adds
 `NOT ARRAY_CONTAINS(c.read, 'compliance')` — `not read/any(r: r eq 'compliance')` in OData — for
-every caller on every ordinary path: the privileged ones (`isPrivileged`: `sysadmin`, `demi-admin`,
-`demi-service-read`, `demi-service-write`), whose predicate otherwise collapses to `true`, and the
-`compliance` holder itself, which is what keeps `GET /api/documents`, `/api/documents/{id}`,
-`/api/documents/{id}/download` and `/api/search` from answering with a sealed row unaudited. The
-exclusion is lifted only by an access context carrying `compartment: true`, which
-`controllers/nosql/sealed.js` builds and nothing else does; `opensSealed` requires the flag AND the
-role. `systemAccess()` sets neither, so exports, seed and reconcile never read a sealed row.
+every caller on every ordinary path. That covers the privileged ones (`isPrivileged`: `sysadmin`,
+`demi-admin`, `demi-service-read`, `demi-service-write`), whose predicate otherwise collapses to
+`true`.
+
+It also covers the `compliance` holder itself, which is what keeps `GET /api/documents`,
+`/api/documents/{id}`, `/api/documents/{id}/download` and `/api/search` from answering with a sealed
+row unaudited. Only an access context carrying `compartment: true` lifts the exclusion. The file
+`controllers/nosql/sealed.js` builds that context and nothing else does.
+
+The `opensSealed` check requires the flag AND the role. The `systemAccess()` context sets neither,
+so exports and reconcile never read a sealed row. The seed reads only the ids of sealed documents,
+so that it never writes over one.
 
 Sealing is an application-layer guarantee. Cosmos data-plane operators, backups and the
 `ADMIN_API_KEY` break-glass sit outside it, so the seal is real only under three conditions:

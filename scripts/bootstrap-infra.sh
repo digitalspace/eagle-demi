@@ -17,6 +17,8 @@ with gh signed in: the federated credential subject uses the repo's OIDC prefix 
 Rerunning updates the roles, assignments and federated credentials in place. Rerun after a deploy creates an identity the
 templates grant roles to: the deploy identity may grant Azure roles only to principals that existed
 here. That limit does not cover Cosmos data-plane role assignments, which the templates deploy.
+Rerun after intakeTagReaderRoleId changes in the param file: this run creates the intake tag-read role
+under that id and lets the deploy identity grant it.
 EOF
 }
 
@@ -302,19 +304,25 @@ print(json.dumps({"properties": p}))' \
   done
 }
 
-# custom_role <key> <name> <description> <assignable-scope> <action>... [-- <not-action>...]: creates
-# the role or updates it in place (a fixed id) and sets ROLE_GUID.
+# custom_role <role-id> <name> <description> <assignable-scope> <action>... [-- <not-action>...
+# [-- <data-action>...]]: creates the role or updates it in place and sets ROLE_GUID.
 custom_role() {
-  local key=$1 name=$2 description=$3 scope=$4 body
+  local name=$2 description=$3 scope=$4 body
+  ROLE_GUID=$1
   shift 4
-  ROLE_GUID=$(uuid5 "${scope}/${key}")
   body=$(python3 -c '
 import json, sys
 name, description, scope, *rest = sys.argv[1:]
-i = rest.index("--") if "--" in rest else len(rest)
-actions, not_actions = rest[:i], rest[i + 1:]
+groups = [[]]
+for arg in rest:
+    if arg == "--":
+        groups.append([])
+    else:
+        groups[-1].append(arg)
+actions, not_actions, data_actions = (groups + [[], []])[:3]
 print(json.dumps({"properties": {"roleName": name, "type": "CustomRole", "description": description,
-    "permissions": [{"actions": actions, "notActions": not_actions}], "assignableScopes": [scope]}}))' \
+    "permissions": [{"actions": actions, "notActions": not_actions, "dataActions": data_actions}],
+    "assignableScopes": [scope]}}))' \
     "$name" "$description" "$scope" "$@")
   run az rest --method put -o none --body "$body" \
     --url "https://management.azure.com${scope}/providers/Microsoft.Authorization/roleDefinitions/${ROLE_GUID}?api-version=2022-04-01"
@@ -337,6 +345,13 @@ PARAM_FILE="${REPO_ROOT}/azure/main.${ENVIRONMENT}.bicepparam"
 PARAMS_JSON=$(DEVBOX_SSH_PUBLIC_KEY='ssh-ed25519 AAAA' \
   az bicep build-params --file "$PARAM_FILE" --stdout --only-show-errors | jq -r .parametersJson)
 
+# The intake identity's grant on `incoming` names this role; bicep cannot create it, the deploy role
+# has no roleDefinitions/write.
+TAG_READER_ROLE=$(jq -r '.parameters.intakeTagReaderRoleId.value // empty' <<<"$PARAMS_JSON")
+[ -z "$TAG_READER_ROLE" ] || [[ $TAG_READER_ROLE =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]] \
+  || fail "intakeTagReaderRoleId in ${PARAM_FILE##*/} is not a lowercase GUID: ${TAG_READER_ROLE}"
+TAG_READER_NAME="eagle-demi-intake-tag-read-${ENVIRONMENT}"
+
 # Every subnet the deployment joins (private endpoints, VNet integration, Container Apps, devbox NIC).
 mapfile -t SUBNETS < <(jq -r '.parameters | to_entries[] | select(.key | endswith("SubnetId"))
   | .value.value // empty | select(. != "")' <<<"$PARAMS_JSON" | sort -u)
@@ -355,6 +370,7 @@ printf '  action     %s\n' "${DEPLOY_ACTIONS[@]}"
 printf '  notAction  %s\n' "${DEPLOY_NOT_ACTIONS[@]}"
 echo "  roleAssignments write and delete only for these roles:"
 printf '    %s\n' "${GRANTABLE[@]}"
+[ -z "$TAG_READER_ROLE" ] || echo "    ${TAG_READER_ROLE} ${TAG_READER_NAME}"
 echo "  and only to these principals:"
 resolve_grantees
 echo "Subnet join on ${NETWORK_RG_ID##*/}:"
@@ -362,7 +378,7 @@ printf '  %s\n' "${SUBNETS[@]##*/}"
 echo
 
 guid_set() { echo "{$(printf '%s\n' "$@" | sort -u | paste -sd, | sed 's/,/, /g')}"; }
-ROLES=$(guid_set "${GRANTABLE[@]%% *}")
+ROLES=$(guid_set "${GRANTABLE[@]%% *}" ${TAG_READER_ROLE:+"$TAG_READER_ROLE"})
 WHO=$(guid_set "${GRANTEE_IDS[@]}")
 CONDITION="((!(ActionMatches{'Microsoft.Authorization/roleAssignments/write'})) OR (@Request[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals ${ROLES} AND @Request[Microsoft.Authorization/roleAssignments:PrincipalId] ForAnyOfAnyValues:GuidEquals ${WHO})) AND ((!(ActionMatches{'Microsoft.Authorization/roleAssignments/delete'})) OR (@Resource[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals ${ROLES} AND @Resource[Microsoft.Authorization/roleAssignments:PrincipalId] ForAnyOfAnyValues:GuidEquals ${WHO}))"
 # Azure caps a role assignment condition at 8 KB.
@@ -383,7 +399,7 @@ if [ "$ENVIRONMENT" = test ]; then
   PLAN_PRINCIPAL_ID=$PRINCIPAL_ID
   assign "$RG_ID" "$READER" "$PRINCIPAL_ID"
   # what-if with --validation-level ProviderNoRbac needs only read access on each resource.
-  custom_role eagle-demi-infra-whatif "eagle-demi-infra-plan-${ENVIRONMENT}" \
+  custom_role "$(uuid5 "${RG_ID}/eagle-demi-infra-whatif")" "eagle-demi-infra-plan-${ENVIRONMENT}" \
     'Run a what-if of azure/main.bicep. Cannot change a resource.' "$RG_ID" 'Microsoft.Resources/deployments/*'
   assign "$RG_ID" "$ROLE_GUID" "$PRINCIPAL_ID"
 fi
@@ -396,14 +412,21 @@ for id in "${GRANTEE_IDS[@]}"; do
     fail "${id} is the deploy or plan identity; the condition must never let it grant roles to itself" ;;
   esac
 done
-custom_role eagle-demi-infra "$ROLE_NAME" 'Deploy azure/main.bicep from GitHub Actions.' "$RG_ID" \
+custom_role "$(uuid5 "${RG_ID}/eagle-demi-infra")" "$ROLE_NAME" 'Deploy azure/main.bicep from GitHub Actions.' "$RG_ID" \
   "${DEPLOY_ACTIONS[@]}" -- "${DEPLOY_NOT_ACTIONS[@]}"
 assign "$RG_ID" "$ROLE_GUID" "$INFRA_PRINCIPAL_ID" "$CONDITION"
+
+if [ -n "$TAG_READER_ROLE" ]; then
+  echo "[intake] ${TAG_READER_NAME}: blob tag read only, granted to demi-intake-${ENVIRONMENT} by the templates"
+  custom_role "$TAG_READER_ROLE" "$TAG_READER_NAME" \
+    'Read blob index tags. The intake sweep reads the malware scan result with it and can never set one.' "$RG_ID" \
+    -- -- 'Microsoft.Storage/storageAccounts/blobServices/containers/blobs/tags/read'
+fi
 
 # A custom role is defined no lower than a resource group, so it lives on the networking group and is
 # assigned on each subnet only.
 echo "[subnets] ${INFRA_IDENTITY}: join on each subnet"
-custom_role eagle-demi-subnet-join "eagle-demi-subnet-join-${ENVIRONMENT}" \
+custom_role "$(uuid5 "${NETWORK_RG_ID}/eagle-demi-subnet-join")" "eagle-demi-subnet-join-${ENVIRONMENT}" \
   'Join DEMI private endpoints, VNet integration and the devbox to a landing-zone subnet.' "$NETWORK_RG_ID" \
   'Microsoft.Network/virtualNetworks/read' 'Microsoft.Network/virtualNetworks/subnets/read' \
   'Microsoft.Network/virtualNetworks/subnets/join/action'

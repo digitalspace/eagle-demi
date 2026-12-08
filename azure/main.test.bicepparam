@@ -19,6 +19,7 @@ param devboxExists = bool(readEnvironmentVariable('DEVBOX_EXISTS', 'false'))
 // (10.46.52.144/28). Created by a foundation run.
 param deployDocumentIntake = true
 param intakeCapGBPerMonth = 5
+param intakeTagReaderRoleId = 'bbcaaf8d-e6fc-4b02-8498-16eacd032918'
 param intakePrivateEndpointSubnetId = '/subscriptions/7897ceb1-9a86-4639-87d7-7f9ff67142b3/resourceGroups/c4b0a8-test-networking/providers/Microsoft.Network/virtualNetworks/c4b0a8-test-vwan-spoke/subnets/privateEndpoint'
 // The documents endpoint has its own subnet too, `snet-demi-pe-test` (10.46.52.0/28), made by hand
 // because the shared one is full.
@@ -40,6 +41,7 @@ param documentCapGBPerMonth = 10000
 param storageBackend = 'minio'
 param storeSyncSchedule = '0 */5 * * * *'
 param storeSyncFullSchedule = '0 30 2 * * *'
+param deployStoreSyncAlert = true
 
 // ── Extraction job ────────────────────────────────────────────────────────────────────────────
 // snet-demi-extract-test (10.46.52.192/27) needs an NSG, delegation to Microsoft.App/environments
@@ -231,7 +233,7 @@ var centreTestSite = 'https://eagle-centre-test-cubshzbydzescra2.a02.azurefd.net
 param centreWebUrl = centreTestSite
 // Each client id stays empty until its client exists and its secret is in demi-kv-test.
 param centreKcReadClientId = 'demi-centre-read'
-param centreKcManageClientId = ''
+param centreKcManageClientId = 'demi-centre-manage'
 param centreDstEmail = ''
 // Empty until the Submit test API host is known.
 param centreSubmitApiUrl = ''

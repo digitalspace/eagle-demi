@@ -2,6 +2,10 @@
 
 // Module object, not a destructured function, so a test can stub the token call (src/utils/audit.js does the same).
 const azureCredential = require('../utils/azure-credential');
+const config = require('../config');
+// The same literal the writer stamps on every row. One source of truth, or the reader filters on a
+// name nothing writes and the panel goes blank.
+const { SOURCE_APP } = require('../utils/audit');
 
 const LOGS_SCOPE = 'https://api.loganalytics.io/.default';
 const { ARM_SCOPE } = azureCredential;
@@ -42,6 +46,18 @@ async function queryLogs(customerId, query, timespan) {
   return table ? zip(table.columns, table.rows) : [];
 }
 
+/**
+ * Workspace and table expression over the DemiAudit_CL archive and the shared EagleAudit_CL table.
+ * SourceApp filter sits inside the EagleAudit_CL leg: outside it, DemiAudit_CL rows lack the column and drop.
+ */
+function auditSource() {
+  const { auditWorkspaceCustomerId: archive, analyticsWorkspaceCustomerId: live } = config;
+  const eagleLeg = `EagleAudit_CL | where SourceApp == '${SOURCE_APP}'`;
+  if (!live) return { workspaceId: archive, table: 'DemiAudit_CL' };
+  if (!archive) return { workspaceId: live, table: eagleLeg };
+  return { workspaceId: archive, table: `union DemiAudit_CL, (workspace('${live}').${eagleLeg})` };
+}
+
 /** Month-to-date actual cost at `scope`, one row per resource-and-service pair. */
 async function queryCost(scope) {
   const body = await call(
@@ -80,4 +96,4 @@ async function getBudget(scope, name) {
   };
 }
 
-module.exports = { queryLogs, queryCost, getBudget };
+module.exports = { queryLogs, auditSource, queryCost, getBudget };

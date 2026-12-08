@@ -622,19 +622,18 @@ async function runSeed(args, deps, summary) {
     const buffers = new Map();          // projectId -> pending raw docs
     const perProject = new Map();       // projectId -> total transformed
     const unresolvedRefs = new Set();
-    // Complete, not capped: the reconcile gate intersects these against the ids in Cosmos, and a
-    // sample would let a dropped row that IS in Cosmos through.
+    const keptIds = await documentWrite.keptEagleIds(repos, cosmosReady);
+    // Never capped: the reconcile gate must see every dropped id that IS in Cosmos.
     const droppedIds = [];
     const stats = {
       fetched: 0, built: 0, unresolved: 0, notificationParented: 0,
-      noKey: 0, preserved: 0, written: 0, writeFailed: 0,
+      noKey: 0, preserved: 0, owned: 0, sealed: 0, written: 0, writeFailed: 0,
       // Documents and chunk operations (~19 per document) are counted apart so both stay readable.
       reStamped: 0, reStampFailedDocuments: 0, reStampFailedChunks: 0, reStampSkipped: 0,
       // `pendingRaised` counts flags written (would be, in a dry run); the other three are their fates:
       // cleared, `conflict` (a newer write owns it), `missing` (row gone before the clear).
       pendingRaised: 0, pendingCleared: 0, pendingConflicts: 0, pendingMissed: 0,
-      // Documents left flagged because their re-stamp did not land. Capped in the summary, as
-      // the dropped ids beside it are.
+      // Documents left flagged because their re-stamp did not land. Capped in the summary.
       pendingLeftRaised: []
     };
     // Run-wide, so a systematic fault names its first few documents and then goes quiet.
@@ -686,21 +685,21 @@ async function runSeed(args, deps, summary) {
       await holdParentRead(projectId);
       const transformOne = (raw, existing) => transform.transformDocument(raw, projectId, listLookup,
         { now, existing, projectRead: projectRead.get(projectId) });
-      const batch = documentWrite.buildBatch(rawDocs, existingRows, transformOne, repos);
+      const batch = documentWrite.buildBatch(rawDocs, existingRows, transformOne, repos, keptIds);
       stats.preserved += batch.preserved;
+      documentWrite.addKept(stats, batch);
+      // Fetched, though not written: the reconcile must not read an older copy's id as missing from the feed.
+      [...batch.ownedIds, ...batch.sealedIds].forEach(id => fetchedKeys.add(`${projectId}|${id}`));
       for (const row of batch.docs) {
         if (!row.s3Key) stats.noKey++;
-        // id is unique per PARTITION in Cosmos, so a repeat within one project silently
-        // overwrites. Counted so a shortfall is attributable rather than mysterious.
+        // id is unique per PARTITION in Cosmos, so a repeat within one project silently overwrites.
         const key = `${projectId}|${row.id}`;
         if (fetchedKeys.has(key)) duplicateIds++; else fetchedKeys.add(key);
       }
-      // Counted outside the write, so a dry run reports how many rows this seed would put on the
-      // reconcile line without writing one of them.
+      // Counted outside the write, so a dry run reports it too.
       stats.pendingRaised += batch.reStamp.length;
 
-      // Verify each batch rather than the whole corpus: the gates are per-item, and holding
-      // 60,661 documents just to check them is what streaming exists to avoid.
+      // Verified per batch: the gates are per-item, and streaming avoids holding the whole corpus.
       gateFailures.push(...verifyItems(batch.docs, 'documents', 'projectId', projectRead));
       if (args.live) {
         // Count what landed, not what was sent: Cosmos bulk reports per-operation status and never throws.
@@ -710,6 +709,7 @@ async function runSeed(args, deps, summary) {
         stats.pendingRaised += r.reStamp.length - batch.reStamp.length;
         stats.written += r.succeeded;
         stats.writeFailed += r.failed;
+        documentWrite.addKept(stats, r);
         for (const id of r.failedIds) writeFailedIds.add(String(id));
         for (const [code, n] of Object.entries(r.statusCounts)) {
           writeStatus[code] = (writeStatus[code] || 0) + n;
@@ -770,8 +770,7 @@ async function runSeed(args, deps, summary) {
         if (projectId && notificationIds.has(projectId)) stats.notificationParented++;
 
         if (!projectId) {
-          // Dropped, not filed under an invented parent; refs go into the summary so a new class of drops
-          // shows in the run output.
+          // Dropped, not filed under an invented parent; the summary shows the refs.
           stats.unresolved++;
           unresolvedRefs.add(String(doc.project));
           droppedIds.push(String(doc._id));
@@ -802,7 +801,8 @@ async function runSeed(args, deps, summary) {
     }
     buffers.clear();
 
-    log(`  ${count} fetched · ${stats.built} transformed across ${perProject.size} parents`);
+    const kept = stats.owned + stats.sealed;
+    log(`  ${count} fetched · ${stats.built - kept} transformed, ${stats.owned} DEMI-owned and ${stats.sealed} sealed kept, across ${perProject.size} parents`);
     log(`  ${stats.notificationParented} filed under a Project Notification rather than a project`);
     log(`  dropped ${stats.unresolved} with an unresolvable parent ` +
       `(${unresolvedRefs.size} distinct refs: ${[...unresolvedRefs].slice(0, 3).join(', ')})`);
@@ -854,6 +854,7 @@ async function runSeed(args, deps, summary) {
       droppedIds: droppedIds.slice(0, 20),
       withoutObjectKey: stats.noKey,
       preserved: stats.preserved,
+      demiOwned: stats.owned, sealedKept: stats.sealed,
       duplicateIds,
       projects: perProject.size,
       written: stats.written,
@@ -879,18 +880,17 @@ async function runSeed(args, deps, summary) {
       summary.failures.push(`${stats.writeFailed} document writes FAILED after retries ` +
         `(status counts: ${JSON.stringify(writeStatus)})`);
     }
-    if (args.live && stats.written !== stats.built) {
+    if (args.live && stats.written + kept !== stats.built) {
       summary.failures.push(
         `document count mismatch: built ${stats.built} but only ${stats.written} were confirmed ` +
-        'written');
+        `written and ${kept} kept (${stats.owned} DEMI-owned, ${stats.sealed} sealed)`);
     }
-    // Deduplicated: a per-item fault repeats once per batch, which would otherwise print
-    // hundreds of identical lines.
+    // Deduplicated: a per-item fault repeats once per batch.
     summary.failures.push(...new Set(gateFailures.map(f => f.replace(/^\d+ /, 'some '))));
     gateFailures = [];
 
     log(`  extraction state carried forward on ${stats.preserved} existing rows`);
-    log(`  documents ${args.live ? 'written' : 'would write'}: ${stats.built}\n`);
+    log(`  documents ${args.live ? 'written' : 'would write'}: ${stats.built - kept}\n`);
 
     documentFetch = { keys: fetchedKeys, total: documentsTotal, fetched: count, droppedIds, writeFailedIds };
   }

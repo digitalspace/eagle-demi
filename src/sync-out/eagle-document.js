@@ -18,12 +18,12 @@ const sync = require('../storage/store-sync');
 const storeSync = require('../jobs/store-sync');
 const { DOCUMENT } = require('./kinds');
 const {
-  requireSettings, putRecord, call, failure, claimHeld, refreshClaim, endClaim, createMinted, refuseStray, setPublished, isPublic, refsFor
+  requireSettings, call, failure, claimHeld, refreshClaim, endClaim, createMinted, refuseStray, setPublished, isPublic, refsFor
 } = require('./eagle');
 
 const NAME = 'eagle';
 
-/** DEMI row field to the eagle-api PUT field it fills. `eaoStatus` is left out: it moves `read`. */
+/** DEMI row field to the eagle-api PUT field it fills. */
 const PUT_FIELDS = Object.freeze({
   displayName: 'displayName',
   description: 'description',
@@ -37,12 +37,19 @@ const PUT_FIELDS = Object.freeze({
   sortOrder: 'sortOrder'
 });
 
+/**
+ * `eaoStatus` set by eagle-api's publish (true) and unpublish (false). Its PUT sets `read` on either,
+ * opening a sysadmin-only record to staff on Rejected, so they ride only on those calls.
+ */
+const LEVEL_STATUS = Object.freeze({ Published: true, Rejected: false });
+
 /** eagle-api's document PUT body. Visibility rides only on publish or unpublish, never here. */
 function bodyFor(row) {
   const body = {};
   for (const [field, eagleField] of Object.entries(PUT_FIELDS)) {
     if (row[field] !== undefined && row[field] !== null) body[eagleField] = row[field];
   }
+  if (row.eaoStatus && !Object.hasOwn(LEVEL_STATUS, row.eaoStatus)) body.eaoStatus = row.eaoStatus;
   return body;
 }
 
@@ -73,12 +80,20 @@ const narrowOnly = row => isDeleted(row) && needsCreate(row) && Boolean(row.eagl
 const wants = row => owned(row) &&
   (!needsCreate(row) || narrowOnly(row) || (settings.eagle.nativeEnabled && !isDeleted(row)));
 
-/** The level and feature state Eagle's copy should hold: a deleted row is neither public nor featured. */
-const targetOf = row => ({
-  published: !isDeleted(row) && isPublic(row.read),
-  // DEMI's featured limit counts no deleted row, so Eagle's must not either.
-  featured: !isDeleted(row) && row.isFeatured === true
-});
+/**
+ * The level and feature state Eagle's copy should hold: a deleted row is neither public nor featured.
+ * `restamp` asks for the level call even when Eagle's level already matches, to carry `eaoStatus`.
+ */
+function targetOf(row) {
+  // The document's own level: `read` is capped while its project is closed, and eagle-api hides the child itself.
+  const published = !isDeleted(row) && isPublic(Array.isArray(row.ownRead) ? row.ownRead : row.read);
+  return {
+    published,
+    // DEMI's featured limit counts no deleted row, so Eagle's must not either.
+    featured: !isDeleted(row) && row.isFeatured === true,
+    restamp: LEVEL_STATUS[row.eaoStatus] === published
+  };
+}
 
 /**
  * Take the row's send claim: `{ claim, last }` with the state last sent, `{ missing: true }`,
@@ -111,18 +126,22 @@ const noDocument = (row, eagleId = row.eagleId) =>
 
 const pathOf = eagleId => `/document/${encodeURIComponent(eagleId)}`;
 
-/** Eagle's copy as `{ published, featured }`, from the echo's raw copy, else `last` sent, else one GET. */
-async function eagleState(s, row, eagleId, stored, last, logFields) {
+/** An eagle-api document record as `{ published, featured }`; `isFeatured` defaults to false there. */
+const stateOf = doc => ({ published: isPublic(doc.read), featured: doc.isFeatured === true });
+
+/**
+ * Eagle's copy as `{ published, featured }`, from the echo's raw copy, else `last` sent, else one GET.
+ * Null when the GET, filtered by the staff-only client's roles, finds nothing: missing or unreadable.
+ */
+async function eagleState(s, eagleId, stored, last, logFields) {
   const copy = stored?.sources?.eagle;
-  // eagle-api's push carries the whole saved record, where `isFeatured` defaults to false.
-  if (copy && Array.isArray(copy.read)) return { published: isPublic(copy.read), featured: copy.isFeatured === true };
+  if (copy && Array.isArray(copy.read)) return stateOf(copy);
   if (last) return last;
   const target = `${pathOf(eagleId)}?fields=isFeatured`;
   const res = await call(s, 'GET', target, null, logFields);
   if (!res.ok) throw failure('GET', target, res);
   const [doc] = Array.isArray(res.body) ? res.body : [];
-  if (!doc) throw noDocument(row, eagleId);
-  return { published: isPublic(doc.read), featured: doc.isFeatured === true };
+  return doc ? stateOf(doc) : null;
 }
 
 /** Feature or unfeature Eagle's copy. eagle-api answers 403 when its project already holds its featured limit. */
@@ -141,16 +160,24 @@ async function setFeatured(s, eagleId, featured, logFields) {
 const sentState = (target, last) =>
   ({ published: target.published, ...(target.featured || last?.featured ? { featured: target.featured } : {}) });
 
-/** Move Eagle's level, then its feature state, to `target` where `before` differs. */
+/** Move Eagle's level, then its feature state, to `target` where `before` differs or `target` asks a restamp. */
 async function moveState(s, eagleId, before, target, logFields) {
-  // eagle-api's unpublish marks the document Rejected, so it is called only when the level moved.
-  if (before.published !== target.published) await setPublished(s, pathOf(eagleId), target.published, logFields);
+  // eagle-api's unpublish marks the document Rejected, so it is called only when the level moved or the row is Rejected.
+  // A Published row is published again for the same reason: publish is the only call that sets it.
+  if (before.published !== target.published || target.restamp) {
+    await setPublished(s, pathOf(eagleId), target.published, logFields);
+  }
   // Asked again, eagle-api counts the document itself against the limit and answers 403.
   if (before.featured !== target.featured) await setFeatured(s, eagleId, target.featured, logFields);
 }
 
-/** PUT the row's fields; false when Eagle has no document under the id. */
-const put = async (s, eagleId, row, logFields) => putRecord(s, pathOf(eagleId), bodyFor(row), logFields);
+/** PUT the row's fields: `null` when Eagle has no document under the id, else the record eagle-api saved. */
+async function putFields(s, eagleId, row, logFields) {
+  const res = await call(s, 'PUT', pathOf(eagleId), bodyFor(row), logFields);
+  if (res.status === 404) return null;
+  if (!res.ok) throw failure('PUT', pathOf(eagleId), res);
+  return res.body ?? {};
+}
 
 const internalExtOf = row => String(row.fileExt || path.posix.extname(row.s3Key || '')).replace(/^\./, '').toLowerCase();
 
@@ -216,7 +243,9 @@ async function ensureInNrs(key, logFields) {
 /** Move a just-created record to the row's level and feature state, from the echo, else Eagle's own answer. */
 async function stateAfterCreate(s, row, eagleId, logFields) {
   const stored = await documents.readForWrite(row.id, row.projectId);
-  await moveState(s, eagleId, await eagleState(s, row, eagleId, stored, null, logFields), targetOf(row), logFields);
+  const before = await eagleState(s, eagleId, stored, null, logFields);
+  if (!before) throw noDocument(row, eagleId);
+  await moveState(s, eagleId, before, targetOf(row), logFields);
 }
 
 /** POST a row Eagle does not hold yet under a minted id; eagle-api points the record at DEMI's stored object. */
@@ -236,7 +265,7 @@ async function create(s, row, update) {
     kind: DOCUMENT,
     path: '/document/stored',
     noun: 'document',
-    put: (eagleId, fields) => put(s, eagleId, row, fields),
+    put: async (eagleId, fields) => Boolean(await putFields(s, eagleId, row, fields)),
     mintedOnly: true,
     unknownId: () => ({
       line: 'Eagle stored the document under an unknown id; find it by project and file name',
@@ -264,9 +293,21 @@ async function send(row, { update }) {
   const { claim } = claimed;
   let changed;
   try {
-    const before = await eagleState(s, row, eagleId, row, claimed.last, logFields);
+    let before = await eagleState(s, eagleId, row, claimed.last, logFields);
+    if (!before) {
+      logger.warn(`[sync-out eagle] document ${row.id}: Eagle GET returned no record the sync-out client can read; sending the PUT`,
+        logFields);
+    }
+    // eagle-api's PUT finds the record with no read filter, so its 404 alone says Eagle holds nothing.
+    const saved = await putFields(s, eagleId, row, logFields);
+    if (!saved) {
+      if (isMintedNative(row)) throw noDocument(row);
+      logger.warn(`[sync-out eagle] document ${row.id}: Eagle has no ${eagleId}, not sent`, logFields);
+      await endClaim(update, claim, 'skipped');
+      return { status: 'skipped' };
+    }
+    before ||= stateOf(saved);
     changed = published !== before.published;
-    if (!await put(s, eagleId, row, logFields)) throw noDocument(row);
     // A PUT slower than the lease may have lost the claim; the new holder sends the newer state.
     await refreshClaim(row, update, claim);
     await moveState(s, eagleId, before, target, logFields);

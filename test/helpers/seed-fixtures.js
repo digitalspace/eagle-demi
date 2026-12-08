@@ -91,6 +91,7 @@ const makeRepos = () => {
         // The seeder reads the extraction state of each partition before writing it. Empty
         // here: these fixtures describe a first seed, where nothing exists to carry forward.
         extractionRowsForProject: async () => [],
+        listSeedKeptIds: async () => ({ owned: [], sealed: [] }),
         bulkUpsertForProject: async (pid, docs) => {
           written.documents.push([pid, docs]);
           return { succeeded: docs.length, failed: 0, statusCounts: { 201: docs.length } };

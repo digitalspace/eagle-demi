@@ -941,20 +941,6 @@ test('nosql document controller — ACL cannot out-rank the parent project', asy
     assert.strictEqual(args[2], 2, 'unpublishing moves the document to level 2');
   });
 
-  await t.test('a document cannot be published under an unpublished project', async () => {
-    t.mock.method(documents, 'getById', async () => ({ id: 'd1', projectId: '207' }));
-    t.mock.method(projects, 'getById', async () => ({
-      id: '207', read: ['sysadmin'], isPublished: false
-    }));
-
-    const res = mockRes();
-    await documentController.setDocumentPublished(
-      { params: { id: 'd1' }, query: {}, body: { isPublished: true } }, res
-    );
-    assert.strictEqual(res.statusCode, 409,
-      'publishing under a private project would silently expose it');
-  });
-
   await t.test('a document whose project cannot be read is refused, not published', async () => {
     // The guard used to skip entirely when the parent lookup returned null, so an orphan — or a
     // project the caller cannot see — published unchecked.

@@ -1234,7 +1234,7 @@ test('seed --reconcile end to end', async (t) => {
         listNative: async () => []
       },
       documents: {
-        extractionRowsForProject: async () => [],
+        extractionRowsForProject: async () => [], listSeedKeptIds: async () => ({ owned: [], sealed: [] }),
         bulkUpsertForProject: async (_pid, docs) => (
           { succeeded: docs.length, failed: 0, statusCounts: { 201: docs.length } }),
         listSeededIds: async () => seededDocs,
@@ -2024,7 +2024,7 @@ test('--reconcile refuses a surplus over the ceiling', async (t) => {
         listNative: async () => []
       },
       documents: {
-        extractionRowsForProject: async () => [],
+        extractionRowsForProject: async () => [], listSeedKeptIds: async () => ({ owned: [], sealed: [] }),
         bulkUpsertForProject: async (_pid, d) => (
           { succeeded: d.length, failed: 0, statusCounts: { 201: d.length } }),
         listSeededIds: async () => docRows,
@@ -2199,7 +2199,7 @@ test('a re-seed carries extraction state forward', async (t) => {
       documents: {
         // The REAL raise. A fake returning a constant would let a seed that re-uses the token
         // already on the row pass, and that is the bug the strictly-greater rule exists for.
-        pendingRaiseOps: documentsRepo.pendingRaiseOps,
+        pendingRaiseOps: documentsRepo.pendingRaiseOps, listSeedKeptIds: async () => ({ owned: [], sealed: [] }),
         async setParentFieldsPending(id, projectId, pending, guard) {
           cleared.push({ id: String(id), projectId, pending, guard });
           return opts.clearOutcome || { status: 'cleared', pendingAt: null };
