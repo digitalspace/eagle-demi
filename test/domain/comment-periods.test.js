@@ -316,7 +316,8 @@ test('comment period domain', async (t) => {
     assert.strictEqual(row.isDeleted, true);
     assert.strictEqual(row.isPublished, false);
     assert.strictEqual(levelOfRead(row.read), levelOfRead(DELETED_CEILING));
-    assert.deepStrictEqual(store.cascades, [{ periodId: PERIOD_ID, read: DELETED_CEILING, deletedYet: false }]);
+    const cascade = { periodId: PERIOD_ID, read: DELETED_CEILING, deletedYet: false };
+    assert.deepStrictEqual(store.cascades, [cascade, cascade]);
     assert.deepStrictEqual(store.queued, [[PERIOD_ID, 'e2', COMMENT_PERIOD]]);
     assert.strictEqual(rows[0].Action, 'commentPeriod.delete');
   });
@@ -351,12 +352,13 @@ test('comment period domain', async (t) => {
     assert.deepStrictEqual(store.queued, [[PERIOD_ID, 'e2', COMMENT_PERIOD]]);
   });
 
-  await t.test('delete of a DEMI period Eagle never got hard-deletes it after its comments drop to staff', async (t) => {
+  await t.test('delete of a DEMI period Eagle never got hard-deletes it, its comments dropped to staff before and after', async (t) => {
     const store = fakeStore(t, { ...STORED, sourceSystem: 'demi', eagleId: null });
     const { result } = await audited(() => period.remove(STAFF, PERIOD_ID));
     assert.strictEqual(result.status, 'ok');
     assert.deepStrictEqual(store.deleted, [[PERIOD_ID, PROJECT_ID, 'e1']]);
-    assert.deepStrictEqual(store.cascades, [{ periodId: PERIOD_ID, read: DELETED_CEILING, deletedYet: false }]);
+    const cascade = { periodId: PERIOD_ID, read: DELETED_CEILING };
+    assert.deepStrictEqual(store.cascades, [{ ...cascade, deletedYet: false }, { ...cascade, deletedYet: true }]);
     assert.strictEqual(store.written.length, 0);
     assert.strictEqual(store.queued.length, 0);
   });

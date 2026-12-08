@@ -13,6 +13,7 @@ const { systemAccess } = require('../helpers/access-sql');
 const { eagleBaseAcl, eagleReadUnder } = require('../helpers/eagle-acl');
 const { refusedWriteKeys } = require('../vis/redact');
 const { check, without } = require('./_schema');
+const { closeUnderClosedParent } = require('./eagle-push');
 const { writeRow, queued, actorOf, auditFor, notWritable, STAFF_READ, PUBLIC_READ } = require('./_write');
 const { COMMENT_PERIOD } = require('../sync-out/kinds');
 const { logger } = require('../utils/logger');
@@ -54,6 +55,7 @@ const IGNORED_ON_UPDATE = ['read', 'isPublished'];
 
 const ENGAGE_OWNED = 'This comment period is run in ENGAGE. Change it there.';
 const ABOVE_PROJECT = 'Cannot publish a comment period above the level of its project.';
+const NO_PROJECT = 'The comment period has no project.';
 
 const readPeriod = (ctx, id) => commentPeriods.getById(ctx.access, id);
 const auditOf = auditFor('commentPeriod');
@@ -102,6 +104,13 @@ async function ownedByDemi(row) {
   const cap = await parentCap(row.projectId);
   // A period whose parent is gone keeps its read, so a takeover never widens it.
   return ownedWith(row, own, cap === undefined ? row.read : readUnder(own, cap));
+}
+
+/** A DEMI-owned `row` at its own read under its parent as stored now; a parent that is gone allows staff. */
+async function underStoredParent(row) {
+  const { read: own } = row.sources.demi;
+  const cap = await parentCap(row.projectId);
+  return ownedWith(row, own, readUnder(own, cap === undefined ? DELETED_CEILING : cap));
 }
 
 /** One write's takeover log: `seen` marks the row each try builds on, so only the try that landed decides. */
@@ -191,7 +200,8 @@ async function create(ctx, input) {
     sources: { demi: { read: own } }
   };
 
-  return queued(await writeRow({
+  // Queued before the check, which can throw after the period has landed.
+  const written = await queued(await writeRow({
     ctx,
     repo: commentPeriods,
     existing: null,
@@ -199,6 +209,8 @@ async function create(ctx, input) {
     build: () => row,
     audit: auditOf('commentPeriod.create', Object.keys(checked.value))
   }), COMMENT_PERIOD);
+  if (written.status !== 'ok') return written;
+  return { ...written, value: await closeUnderClosedParent(commentPeriods, underStoredParent, written.value) };
 }
 
 /**
@@ -270,7 +282,11 @@ async function remove(ctx, id) {
     },
     audit: auditOf('commentPeriod.delete')
   }));
-  return written.status === 'ok' && written.value.isDeleted ? queued(written, COMMENT_PERIOD) : written;
+  if (written.status !== 'ok') return written;
+  if (written.value.isDeleted) await queued(written, COMMENT_PERIOD);
+  // Again: a project that opened before the period was written opened its comments too. Last, as it can throw.
+  await cascadeToComments(existing, DELETED_CEILING);
+  return written;
 }
 
 /** eagle-api `Actions.publish` and `unPublish` (actions.js:7,31): the period's own `read` and flag only. */
@@ -280,26 +296,29 @@ function setPublished(published) {
     const { existing, refusal } = await loadWritable(ctx, id);
     if (refusal) return refusal;
 
-    const cap = await parentCap(existing.projectId);
-    if (cap === undefined) return { status: 'conflict', error: 'The comment period has no project.' };
     const own = eagleBaseAcl(published ? PUBLIC_READ : STAFF_READ);
-    const read = readUnder(own, cap);
-    if (published && !read.includes('public')) return { status: 'conflict', error: ABOVE_PROJECT };
-
     const actor = actorOf(ctx);
     const takeover = takeoverLog();
+    let conflict = null;
     // Queued before the cascade, which can throw after the period has landed.
     const written = await queued(takeover.noted(await writeRow({
       ctx,
       repo: commentPeriods,
       existing,
       reread: () => readPeriod(ctx, id),
-      build: (current) => current && {
-        ...ownedWith(takeover.seen(current), own, read), updatedBy: actor, dateUpdated: new Date().toISOString()
+      build: async (current) => {
+        if (!current) return null;
+        // After the period, on every try: a project that closes later patches the period, so this write loses its etag.
+        const cap = await parentCap(current.projectId);
+        const read = cap === undefined ? null : readUnder(own, cap);
+        if (!read) conflict = NO_PROJECT;
+        else if (published && !read.includes('public')) conflict = ABOVE_PROJECT;
+        return conflict ? null : { ...ownedWith(takeover.seen(current), own, read), updatedBy: actor, dateUpdated: new Date().toISOString() };
       },
       audit: auditOf(action, ['isPublished'])
     })), COMMENT_PERIOD);
-    if (written.status === 'ok') await cascadeToComments(written.value, read);
+    if (conflict) return { status: 'conflict', error: conflict };
+    if (written.status === 'ok') await cascadeToComments(written.value, written.value.read);
     return written;
   };
 }

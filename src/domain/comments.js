@@ -9,10 +9,12 @@ const crypto = require('node:crypto');
 
 const comments = require('../repositories/comments');
 const commentPeriods = require('../repositories/comment-periods');
+const { DELETED_CEILING } = require('../repositories/documents');
 const { systemAccess } = require('../helpers/access-sql');
 const { eagleReadUnder } = require('../helpers/eagle-acl');
 const { refusedWriteKeys } = require('../vis/redact');
 const { check, without } = require('./_schema');
+const { closeUnderClosedParent } = require('./eagle-push');
 const { writeRow, queued, actorOf, notWritable, STAFF_READ, PUBLIC_READ } = require('./_write');
 const { COMMENT } = require('../sync-out/kinds');
 const { logger } = require('../utils/logger');
@@ -113,26 +115,39 @@ const readComment = (ctx, id) => comments.getById(ctx.access, id);
 const periodOf = (comment) =>
   commentPeriods.getById(systemAccess(), comment.periodId, comment.projectId, { includeDeleted: true });
 
+/** `comment` at the read its status gives under its period as stored now; a period that is gone allows staff. */
+async function underStoredPeriod(comment) {
+  const period = await periodOf(comment) || { read: DELETED_CEILING };
+  return { ...comment, ...statusFields(comment, comment.eaoStatus, period) };
+}
+
 /**
- * Write `changes(owned)` over the stored comment as DEMI owns it, and log a takeover once: only the attempt
- * that wrote decides, as a lost race may rebuild from a row another DEMI write already took over.
+ * Write `fields`, and `status` when given, over the stored comment as DEMI owns it, and log a takeover once: only the
+ * attempt that wrote decides, as a lost race may rebuild from a row another DEMI write already took over.
  */
-async function demiWrite(ctx, id, existing, changes, audit) {
+async function demiWrite(ctx, id, existing, { status, ...fields }, audit) {
   const actor = actorOf(ctx);
   let tookOver = false;
+  let orphaned = false;
   const written = await queued(await writeRow({
     ctx,
     repo: comments,
     existing,
     reread: () => readComment(ctx, id),
-    build: (current) => {
+    build: async (current) => {
       if (!current) return null;
       tookOver = current.sourceSystem !== 'demi';
       const owned = ownedByDemi(current);
-      return { ...owned, ...changes(owned), updatedBy: actor, dateUpdated: new Date().toISOString() };
+      const row = { ...owned, ...fields, updatedBy: actor, dateUpdated: new Date().toISOString() };
+      if (status === undefined) return row;
+      // After the comment, on every try: a period that closes later patches the comment, so this write loses its etag.
+      const period = await periodOf(current);
+      orphaned = !period;
+      return period && { ...row, ...statusFields(owned, status, period) };
     },
     audit
   }), COMMENT);
+  if (orphaned) return { status: 'conflict', error: NO_PERIOD };
   if (written.status === 'ok' && tookOver) {
     logger.info('[Comment] DEMI write took over an Eagle comment', { id: written.value.id, eagleId: written.value.eagleId });
   }
@@ -187,7 +202,8 @@ async function create(ctx, input) {
   };
   logger.info('[Comment] numbered a new comment', { periodId: row.periodId, commentId });
 
-  return queued(await writeRow({
+  // Queued before the check, which can throw after the comment has landed.
+  const written = await queued(await writeRow({
     ctx,
     repo: comments,
     existing: null,
@@ -195,6 +211,8 @@ async function create(ctx, input) {
     build: () => row,
     audit: auditOf('comment.create', Object.keys(checked.value))
   }), COMMENT);
+  if (written.status !== 'ok') return written;
+  return { ...written, value: await closeUnderClosedParent(comments, underStoredPeriod, written.value) };
 }
 
 /**
@@ -215,11 +233,7 @@ async function update(ctx, id, changes) {
   if (refused.length) return notWritable(refused);
 
   const { eaoStatus: status, ...rest } = checked.value;
-  const period = status === undefined ? null : await periodOf(existing);
-  if (status !== undefined && !period) return { status: 'conflict', error: NO_PERIOD };
-
-  return demiWrite(ctx, id, existing, owned => ({ ...rest, ...(period && statusFields(owned, status, period)) }),
-    auditOf('comment.update', fields));
+  return demiWrite(ctx, id, existing, { ...rest, status }, auditOf('comment.update', fields));
 }
 
 /**
@@ -232,11 +246,8 @@ async function setStatus(ctx, id, input) {
 
   const existing = await readComment(ctx, id);
   if (!existing) return { status: 'not-found' };
-  const period = await periodOf(existing);
-  if (!period) return { status: 'conflict', error: NO_PERIOD };
 
-  return demiWrite(ctx, id, existing, owned => statusFields(owned, checked.value.status, period),
-    auditOf('comment.setStatus', ['eaoStatus']));
+  return demiWrite(ctx, id, existing, checked.value, auditOf('comment.setStatus', ['eaoStatus']));
 }
 
 module.exports = { create, update, setStatus };

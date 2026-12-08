@@ -31,7 +31,7 @@ const { nextSyncVersion } = require('../../sync-out/kinds');
 const { logger } = require('../../utils/logger');
 const { auditEvent } = require('../../utils/audit');
 const { eaglePush, mismatchedPush, ignoreStalePush, pushConflict } = require('./eagle-mirror');
-const { upsertWithRetry } = require('../../domain/eagle-push');
+const { upsertWithRetry, closeUnderClosedParent } = require('../../domain/eagle-push');
 
 /** Staff fields an Eagle echo leaves alone, by the `sourceSystem` that writes them. */
 const KEPT_FROM_ECHO = Object.freeze({
@@ -169,6 +169,21 @@ async function readTarget(eagleId, doc, projectId) {
 }
 
 /**
+ * `parent` as stored now; one that is gone, or whose ref now names another parent, allows staff. Called after each read
+ * of the stored period: a parent that closes later patches that period, so the write gets a 412.
+ */
+async function parentNow(ref, childId, parent) {
+  const now = await admitParent(ref, { childId });
+  return now && now.id === String(parent.id) ? now : { id: parent.id, read: DELETED_CEILING };
+}
+
+/** The read Eagle's period takes under `parent`. A notification has no ACL to out-rank; a deleted period allows staff. */
+function readUnder(doc, parent) {
+  const read = parent.kind === 'notification' ? eagleBaseAcl(doc.read) : eagleReadUnder(doc.read, parent.read);
+  return doc.isDeleted === true ? constrainToProject(read, DELETED_CEILING) : read;
+}
+
+/**
  * Mirror one raw Eagle `CommentPeriod` for the push handler or src/scripts/seed-public-reads.js; null
  * when the parent is missing (push answers 404, backfill counts it). `ignored` (stale, dropped-by-sync-out) wrote nothing.
  * @param {object} [parentRow] the admitted parent from `helpers/parent-admit`; no `kind` = project
@@ -177,14 +192,6 @@ async function readTarget(eagleId, doc, projectId) {
 async function mirrorFromEagle(eagleId, doc, parentRow, { pushedAt = null } = {}) {
   const parent = parentRow || await admitParent(doc.project, { childId: eagleId });
   if (!parent) return null;
-
-  // A notification carries no ACL a period could out-rank, so there is nothing to narrow against
-  // and the period keeps what Eagle published it as.
-  const constrained = parent.kind === 'notification' ? eagleBaseAcl(doc.read) : eagleReadUnder(doc.read, parent.read);
-  // Both ceilings, lower wins: the parent's, and level 2 once Eagle has deleted the record.
-  const read = doc.isDeleted === true
-    ? constrainToProject(constrained, DELETED_CEILING)
-    : constrained;
 
   // An unknown delete is tombstoned, so a create that arrives after it lands staff-only, not live. The
   // one exception is the echo of sync-out deleting the old Eagle period of an ENGAGE project move.
@@ -199,18 +206,18 @@ async function mirrorFromEagle(eagleId, doc, parentRow, { pushedAt = null } = {}
       { eagleId, projectId: parent.id });
   }
 
-  const written = await upsertWithRetry(
-    commentPeriods,
-    (current) => (ownedElsewhere(current)
+  const build = async (current) => {
+    const read = readUnder(doc, parentRow || await parentNow(doc.project, eagleId, parent));
+    return ownedElsewhere(current)
       ? eagleOwnedOnto(current, eagleId, doc, read)
-      : mirrorItem(eagleId, doc, parent.id, read, current)),
-    () => readTarget(eagleId, doc, parent.id),
-    { pushedAt }
-  );
+      : mirrorItem(eagleId, doc, parent.id, read, current);
+  };
+  const written = await upsertWithRetry(commentPeriods, build, () => readTarget(eagleId, doc, parent.id), { pushedAt });
   // Nothing was written, so neither the partition cleanup nor the cascade below has anything to
   // answer for — the newer push settled both, or no write landed at all.
   if (written.status === 'conflict' || written.ignored) return written;
-  const { saved, existing } = written;
+  const { saved: first, existing } = written;
+  let saved = first;
   if (ownedElsewhere(existing)) {
     logger.info('[Comment Period Controller] eagle push kept to Eagle fields on a row it does not own',
       { eagleId, id: saved.id, projectId: saved.projectId, sourceSystem: existing.sourceSystem });
@@ -226,13 +233,13 @@ async function mirrorFromEagle(eagleId, doc, parentRow, { pushedAt = null } = {}
 
   // A period whose parent changed lands in a NEW partition, and Cosmos leaves the old row
   // behind — still listable under the old parent. Same removal as the document mirror.
-  if (existing && String(existing.projectId) !== saved.projectId) {
-    await commentPeriods.deleteById(existing.id, existing.projectId);
-  }
+  const isNew = !existing || String(existing.projectId) !== saved.projectId;
+  if (existing && isNew) await commentPeriods.deleteById(existing.id, existing.projectId);
+  if (isNew) saved = await closeUnderClosedParent(commentPeriods, build, first, { pushedAt });
 
   // Any read change, not only a delete: nothing re-reads the period at query time, so its
-  // comments stay readable until re-derived here.
-  const moved = !existing || !sameAccess(existing.read, saved.read);
+  // comments stay readable until re-derived here. `first` too: a comment may have opened under it.
+  const moved = !existing || [first, saved].some(row => !sameAccess(existing.read, row.read));
   const cascadeError = moved ? await cascadeToComments(saved) : null;
 
   return { saved, existing, cascadeError };
@@ -264,6 +271,7 @@ async function cascadeToComments(period) {
 
 exports.mirrorFromEagle = mirrorFromEagle;
 exports.cascadeToComments = cascadeToComments;
+exports.parentNow = parentNow;
 exports.staffFields = staffFields;
 
 exports.upsertFromEagle = async (req, res) => {

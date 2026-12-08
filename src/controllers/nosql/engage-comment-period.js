@@ -16,8 +16,8 @@ const syncOut = require('../../sync-out');
 const { COMMENT_PERIOD, nextSyncVersion } = require('../../sync-out/kinds');
 const { logger } = require('../../utils/logger');
 const { auditEvent } = require('../../utils/audit');
-const { upsertWithRetry } = require('../../domain/eagle-push');
-const { cascadeToComments } = require('./comment-period');
+const { upsertWithRetry, closeUnderClosedParent } = require('../../domain/eagle-push');
+const { cascadeToComments, parentNow } = require('./comment-period');
 const { levelOfRead, systemAccess } = require('../../helpers/access-sql');
 
 const LABEL = '[ENGAGE Comment Period Controller]';
@@ -171,6 +171,21 @@ function engageItem({ engagementId, engagement, trackingId, start, end }, parent
   };
 }
 
+/**
+ * Write the push under its project as stored on each try, and check a row that is new in that project once more.
+ * Adds `first`, the row as first saved, to what `upsertWithRetry` answers.
+ */
+async function writePush(push, parent) {
+  const build = async (current) =>
+    engageItem(push, await parentNow(push.engagement.projectId, push.trackingId, parent), current);
+  const options = { pushedAt: push.pushedAt, pushedAtField: PUSHED_AT_FIELD };
+  const written = await upsertWithRetry(commentPeriods, build, () => readTarget(push, parent.id), options);
+  const { saved: first, existing } = written;
+  if (!first) return written;
+  const isNew = !existing || String(existing.projectId) !== first.projectId;
+  return { first, existing, saved: isNew ? await closeUnderClosedParent(commentPeriods, build, first, options) : first };
+}
+
 function refuseStale(req, res, { engagementId, pushedAt, current }) {
   const { engagePushedAt } = current;
   logger.info(`${LABEL} engage push refused, a newer push already landed`,
@@ -214,12 +229,7 @@ async function upsertFromEngage(req, res) {
 
     let written;
     try {
-      written = await upsertWithRetry(
-        commentPeriods,
-        (current) => engageItem(push, parent, current),
-        () => readTarget(push, parent.id),
-        { pushedAt, pushedAtField: PUSHED_AT_FIELD }
-      );
+      written = await writePush(push, parent);
     } catch (err) {
       if (err.refusal !== TRACKING_ID_CLAIMED) throw err;
       logger.warn(`${LABEL} tracking id already tied to another engagement`,
@@ -237,7 +247,7 @@ async function upsertFromEngage(req, res) {
     }
     if (written.ignored) return refuseStale(req, res, { engagementId, pushedAt, current: written.existing });
 
-    const { saved, existing } = written;
+    const { first, saved, existing } = written;
     logUrlJoin(push, existing, saved);
     const queued = await syncOut.enqueueQuietly(saved, { kind: COMMENT_PERIOD });
     // Same partition move as the Eagle mirror: Cosmos leaves the old row behind. The new row is marked,
@@ -251,7 +261,7 @@ async function upsertFromEngage(req, res) {
       }
     }
     // Comments carry their own `read[]`, so a period that changed level re-derives them, as the mirror does.
-    const moved = existing && levelOfRead(existing.read) !== levelOfRead(saved.read);
+    const moved = existing && [first, saved].some(row => levelOfRead(existing.read) !== levelOfRead(row.read));
     const cascadeError = moved ? await cascadeToComments(saved) : null;
 
     auditEvent(req, {
