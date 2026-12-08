@@ -55,12 +55,8 @@ STATUS=$(curl -sS --max-time 60 -o "$RESPONSE" -w '%{http_code}' \
   exit 1
 }
 
-# One line per check, in the order the committed file lists them. Written to the stream the caller
-# is reading: stdout on a pass, stderr on a failure, so a red step's log carries the reason.
-#
-# Exits NON-ZERO when the body carried no checks. An empty committed list, an error payload and a
-# proxy page all land there, and none of them counted anything — so a 200 with an unreadable body
-# must not reach the success line below.
+# Exits NON-ZERO when the body carries no checks: an empty list, an error payload or a proxy page
+# counted nothing, so a 200 with such a body must not pass.
 print_checks() {
   node -e '
     const fs = require("fs");
