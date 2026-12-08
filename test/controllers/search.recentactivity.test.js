@@ -451,7 +451,7 @@ test('GET /search?dataset=RecentActivity — the parent gates its updates', asyn
 
     await get('/api/search?dataset=RecentActivity');
 
-    const scans = specsFor(seen, 'projects').filter(spec => /c\.read FROM c WHERE IS_DEFINED/.test(spec.query));
+    const scans = specsFor(seen, 'projects').filter(spec => /^SELECT c\.id, c\.eagleId, c\.read FROM c$/.test(spec.query));
     assert.strictEqual(scans.length, 1, 'the page and its count share one lookup');
   });
 

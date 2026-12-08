@@ -10,6 +10,7 @@ const crypto = require('crypto');
 const documents = require('../../repositories/documents');
 const projects = require('../../repositories/projects');
 const chunks = require('../../repositories/chunks');
+const { settleAclWrite } = require('../../domain/documents');
 const storage = require('../../storage');
 const {
   resolveAccess, systemAccess, pageSizeFor, readForLevel, levelOfRead
@@ -214,6 +215,8 @@ exports.releaseSealed = async (req, res) => {
     // The COMPARTMENT's access, not systemAccess(): system carries the exclusion, so it cannot see
     // the sealed chunks it must re-derive and they would stay sealed under a released document.
     const chunkAcl = await chunks.setAclForDocument(access, existing.id, acl);
+    // Staff can widen the document once its row is released, and their chunk write skips sealed chunks.
+    await settleAclWrite(updated);
     if (chunkAcl.failed > 0) {
       logger.error('[sealed] chunk ACL patch partially failed', {
         documentId: existing.id, ...chunkAcl

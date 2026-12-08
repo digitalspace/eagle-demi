@@ -8,18 +8,22 @@ const trackProjects = require('../../src/data/track_projects_enriched.json');
 
 const NOW = '2026-07-30T00:00:00.000Z';
 
-// Real `parentFieldsChanged` and `reStampAfterWrite`, so counters follow the repository rules; only
-// `stamp` is faked. `rejectChunksOf` = documents that land with a chunk operation rejected.
+// Real comparisons and `reStampAfterWrite`, so counters follow the repository rules; only `stamp` is faked, as
+// one chunk per document. `rejectChunksOf` = documents that land with a chunk operation rejected.
 function fakeChunks(onStamp, rejectChunksOf = [], onStampedAt = () => {}) {
   const rejected = new Set(rejectChunksOf);
+  const { parentFieldsChanged, walkFieldsOf, chunkMatchesParent } = chunksRepo;
+  const chunkOf = new Map();
   return {
-    parentFieldsChanged: chunksRepo.parentFieldsChanged,
+    parentFieldsChanged, walkFieldsOf, chunkMatchesParent,
+    parentFieldRowsForDocument: async (_access, id) => (chunkOf.has(String(id)) ? [chunkOf.get(String(id))] : []),
     reStampAfterWrite(access, docs, failedIds, options) {
       onStampedAt(options.stampedAt);
       return chunksRepo.reStampAfterWrite(access, docs, failedIds, {
         ...options,
         stamp: async (_access, id, doc) => {
           onStamp(id, doc);
+          chunkOf.set(String(id), walkFieldsOf(doc));
           return rejected.has(String(id))
             ? { succeeded: 0, failed: 1, statusCounts: { 429: 1 }, requestCharge: 1, chunks: 1 }
             : { succeeded: 1, failed: 0, statusCounts: { 200: 1 }, requestCharge: 1, chunks: 1 };
@@ -92,6 +96,7 @@ const makeRepos = () => {
         // here: these fixtures describe a first seed, where nothing exists to carry forward.
         extractionRowsForProject: async () => [],
         listSeedKeptIds: async () => ({ owned: [], sealed: [] }),
+        getById: async (_access, id) => written.documents.flatMap(([, docs]) => docs).findLast(d => d.id === id) ?? null,
         bulkUpsertForProject: async (pid, docs) => {
           written.documents.push([pid, docs]);
           return { succeeded: docs.length, failed: 0, statusCounts: { 201: docs.length } };
@@ -103,6 +108,7 @@ const makeRepos = () => {
           return { succeeded: items.length, failed: 0, statusCounts: { 201: items.length } };
         }
       },
+      notifications: { listEvery: async () => [] }
     }
   };
 };

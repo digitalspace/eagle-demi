@@ -33,6 +33,9 @@ const { readForLevel } = require('../../../src/helpers/access-sql');
 const { naturalSortKey } = require('../../../src/helpers/natural-sort');
 const { code } = require('../../helpers/router-source');
 const { mockRes } = require('../../helpers/mock-res');
+const { documentChunksStore, chunkOf } = require('../../helpers/document-chunks-store');
+const restampChunks = require('../../../src/jobs/restamp-chunks');
+const syncOut = require('../../../src/sync-out');
 
 const SCRIPTS_DIR = path.join(__dirname, '..', '..', '..', 'src', 'scripts');
 
@@ -320,6 +323,38 @@ test('the sealed compartment routes', async (t) => {
 
     assert.strictEqual(res.statusCode, 200);
     assert.deepStrictEqual(saved.read, ['team']);
+  });
+
+  await t.test('text released under a document staff widened meanwhile is flagged, queued and widened', async () => {
+    const IDIR = readForLevel(3);
+    const row = { ...SEALED_ROW, sourceSystem: 'demi', ownRead: SEALED_ROW.read };
+    const message = { documentId: 's1', projectId: '207' };
+    const store = documentChunksStore(t, row, [chunkOf(row)], { project: { id: '207', read: readForLevel(4) } });
+    const messages = [];
+    t.mock.method(restampChunks, 'enabled', () => true);
+    t.mock.method(restampChunks, 'enqueue', async (body) => { messages.push(body); });
+    t.mock.method(syncOut, 'enqueueQuietly', async () => {});
+    t.mock.method(aiSearch, 'writeAcls', async () => 1);
+    // Staff widen the document after the release stored its row and before it writes the chunks.
+    aiSearch.writeAcls.mock.mockImplementationOnce(async () => {
+      const widened = mockRes();
+      await documentController.setLevel(
+        { params: { id: 's1' }, query: { project: '207' }, user: SYSADMIN, body: { level: 3 } }, widened);
+      assert.strictEqual(widened.statusCode, 200);
+    });
+
+    const res = mockRes();
+    await sealedController.releaseSealed({
+      params: { id: 's1' }, query: { project: '207' }, user: COMPLIANCE,
+      body: { caseNumber: 'CE-2026-014', decision: 'released' }
+    }, res);
+
+    assert.strictEqual(res.statusCode, 200);
+    assert.deepStrictEqual(store.document.read, IDIR);
+    assert.strictEqual(store.document.parentFieldsPending, true, 'the text is narrower than the document and nothing says so');
+    assert.deepStrictEqual(messages, [message]);
+    await restampChunks.run(message);
+    assert.deepStrictEqual([store.chunks[0].read, store.document.parentFieldsPending], [IDIR, false]);
   });
 
   await t.test('seal writes the record at level 0', async () => {

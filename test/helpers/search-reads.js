@@ -104,7 +104,7 @@ function stubCosmos(t, rows, counts = {}, { strict = false } = {}) {
     return { items: served.slice() };
   };
 
-  t.mock.method(cosmos, 'query', async (container, spec, options) => run(container, spec, options));
+  t.mock.method(cosmos, 'query', async (container, spec, options = {}) => run(container, spec, options));
   // Its own entry point: it drains one iterator, since the SDK gives no continuation token on the
   // cross-partition path. Same spec, so assertions still read it out of `seen`.
   t.mock.method(cosmos, 'queryFirst', async (container, spec, options = {}) =>

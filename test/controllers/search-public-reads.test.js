@@ -370,7 +370,7 @@ test('GET /search?dataset=RecentActivity', async (t) => {
       ['Project 0', 'Project 1', 'Project 2']);
 
     // The parent gate's one whole-container read aside, which is per request, not per row.
-    const projectSpecs = specsFor(seen, 'projects').filter(spec => !/c\.read FROM c WHERE IS_DEFINED/.test(spec.query));
+    const projectSpecs = specsFor(seen, 'projects').filter((_, i, all) => i !== all.findIndex(spec => /^SELECT c\.id, c\.eagleId, c\.read FROM c$/.test(spec.query)));
     assert.strictEqual(projectSpecs.length, 1, 'one batched read, not one per row');
     assert.match(projectSpecs[0].query, /c\.eagleId IN \(@eid0, @eid1, @eid2\)/);
     assert.match(projectSpecs[0].query, /SELECT c\.id, c\.name, c\.eagleId, c\.address, c\.vis FROM/,

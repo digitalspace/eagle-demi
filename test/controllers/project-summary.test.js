@@ -5,32 +5,70 @@ process.env.NODE_ENV = 'test';
 const test = require('node:test');
 const assert = require('node:assert');
 
+const cosmos = require('../../src/db/cosmos-nosql');
 const controller = require('../../src/controllers/project-summary');
 const projectsRepo = require('../../src/repositories/projects');
 const summariesRepo = require('../../src/repositories/projectSummaries');
 const config = require('../../src/config');
+const { forgetParents } = require('../../src/repositories/parent-gate');
 const { mockRes } = require('../helpers/mock-res');
+const { useConfig } = require('../helpers/use-config');
 
 const RECORD = {
   id: '272', projectId: '272', generatedAt: '2026-09-09T02:00:00Z',
-  // The generator's assertion that every cited document was public. Without it the project gate
-  // would not be enough, so the write route refuses a record that omits it.
+  // The generator's assertion that every cited document was public. The write route refuses a record
+  // that omits it.
   sourceAccess: 'public',
   model: 'gpt-4.1-mini', pricedAs: 'gpt-4.1-mini', estimatedCostCad: 0.08,
-  facts: { documentTotal: 2158 },
+  facts: { documentTotal: 2158, keyDocuments: [{ role: 'certificate', documentId: 'docB', displayName: 'Certificate' }] },
   sections: { status: { sentence: 'A sentence.', citations: [1] } },
   citations: [{ n: 1, chunkId: 'docB::p2::c0', documentId: 'docB', pageNumber: 2 }]
 };
 
 const req = (id, body) => ({ params: { id }, query: {}, body });
 
+const OPEN = { id: 'docB', projectId: '272', read: ['staff', 'public'] };
+const CLOSED = { id: 'docC', projectId: '272', read: ['staff'] };
+
+/**
+ * The documents container, honouring the id list, the project list and the role arm of the query.
+ * Returns the number of ids each read asked for.
+ */
+function storeDocuments(t, rows) {
+  forgetParents();
+  t.after(forgetParents);
+  const reads = [];
+  t.mock.method(cosmos, 'query', async (container, spec) => {
+    if (container !== 'documents') return { items: [] };
+    const bound = prefix => spec.parameters.filter(p => p.name.startsWith(prefix)).map(p => p.value);
+    const [ids, projectIds, roles] = [bound('@did'), bound('@dpid'), bound('@role')];
+    const roleArm = spec.query.includes('r IN c.read WHERE r IN (');
+    reads.push(ids.length);
+    return {
+      items: rows.filter(row => ids.includes(row.id))
+        .filter(row => !projectIds.length || projectIds.includes(row.projectId))
+        .filter(row => !roleArm || row.read.some(role => roles.includes(role)))
+    };
+  });
+  return reads;
+}
+
+/** GET the stored `record` of project 272. */
+async function getSummary(t, record, user) {
+  useConfig(t, { summaryEnabled: true });
+  t.mock.method(projectsRepo, 'getById', async () => ({ id: '272', name: 'Site C' }));
+  t.mock.method(summariesRepo, 'getById', async () => record);
+  const res = mockRes();
+  await controller.getProjectSummary({ ...req('272'), user }, res);
+  return res;
+}
+
 test('GET /projects/:id/summary', async (t) => {
   const originalEnabled = config.summaryEnabled;
   t.afterEach(() => { config.summaryEnabled = originalEnabled; });
 
   await t.test('404s when the caller cannot read the project', async () => {
-    // The record carries no ACL of its own, so the project read under the caller's access is the
-    // whole gate.
+    // The record carries no ACL of its own, so the project read under the caller's access comes first.
     config.summaryEnabled = true;
     t.mock.method(projectsRepo, 'getById', async () => null);
     let summaryReads = 0;
@@ -66,38 +104,33 @@ test('GET /projects/:id/summary', async (t) => {
     assert.deepStrictEqual(res.body, { summary: null, reason: 'disabled' });
   });
 
-  await t.test('returns the stored record unchanged', async () => {
-    config.summaryEnabled = true;
-    t.mock.method(projectsRepo, 'getById', async () => ({ id: '272', name: 'Site C' }));
-    t.mock.method(summariesRepo, 'getById', async () => RECORD);
+  await t.test('returns the stored record unchanged', async (tt) => {
+    storeDocuments(tt, [OPEN]);
 
-    const res = mockRes();
-    await controller.getProjectSummary(req('272'), res);
+    const res = await getSummary(tt, RECORD);
 
     assert.strictEqual(res.statusCode, 200);
     assert.deepStrictEqual(res.body, RECORD);
   });
 
-  await t.test('withholds a record that does not assert public sources', async () => {
+  await t.test('withholds a record that does not assert public sources', async (tt) => {
     // Stored records the write gate never checked exist, so the read side checks the same
     // public-sources claim.
-    config.summaryEnabled = true;
-    t.mock.method(projectsRepo, 'getById', async () => ({ id: '272', name: 'Site C' }));
+    storeDocuments(tt, [OPEN]);
     const { sourceAccess, ...stale } = RECORD;
-    t.mock.method(summariesRepo, 'getById', async () => stale);
 
-    const res = mockRes();
-    await controller.getProjectSummary(req('272'), res);
+    const res = await getSummary(tt, stale);
 
     assert.strictEqual(res.statusCode, 404);
     assert.strictEqual(res.body.error, 'no_summary');
     assert.strictEqual(sourceAccess, 'public', 'the field the stale record is missing');
   });
 
-  await t.test('looks the record up by the DEMI id, not the id in the URL', async () => {
+  await t.test('looks the record up by the DEMI id, not the id in the URL', async (tt) => {
     // eagle-public holds Eagle ObjectIds; the record is stored under the DEMI project id. Keying on
     // the URL id would 404 every request that arrived through an Eagle id.
     config.summaryEnabled = true;
+    storeDocuments(tt, [OPEN]);
     t.mock.method(projectsRepo, 'getByEagleId', async () => ({ id: '272', name: 'Site C' }));
     let lookedUp = null;
     t.mock.method(summariesRepo, 'getById', async (id) => { lookedUp = id; return RECORD; });
@@ -105,6 +138,67 @@ test('GET /projects/:id/summary', async (t) => {
     await controller.getProjectSummary(req('588511a0aaecd9001b82316d'), mockRes());
 
     assert.strictEqual(lookedUp, '272');
+  });
+});
+
+// Every place the generator writes a document id, each naming the closed document and nothing else new.
+const NAMES_CLOSED = {
+  'a citation': { citations: [...RECORD.citations, { n: 2, chunkId: 'docC::p1::c0', documentId: 'docC' }] },
+  'a fact': { facts: { ...RECORD.facts, inspections: { count: 1, latest: { documentId: 'docC' } } } },
+  'a section waiting for its text': { sectionSources: { conditions: { documentId: 'docC', displayName: 'Schedule B' } } },
+  'a section source': { sections: { ...RECORD.sections, compliance: { sourceDocumentId: 'docC', items: [] } } },
+  'an amendment': { sections: { ...RECORD.sections, amendments: [{ documentId: 'docC', sentence: 'A change.', citations: [1] }] } },
+  'the failed-amendments text': { sectionErrors: { amendments: 'truncated: docB; no_text: docB, docC' } }
+};
+
+test('GET /projects/:id/summary checks each document the record names', async (t) => {
+  for (const [place, change] of Object.entries(NAMES_CLOSED)) {
+    await t.test(`withholds a record naming an unreadable document in ${place}`, async (tt) => {
+      storeDocuments(tt, [OPEN, CLOSED]);
+
+      const res = await getSummary(tt, { ...RECORD, ...change });
+
+      assert.strictEqual(res.statusCode, 404);
+      assert.deepStrictEqual(res.body, { error: 'no_summary' });
+    });
+  }
+
+  await t.test('a caller who can read the closed document still gets the record', async (tt) => {
+    storeDocuments(tt, [OPEN, CLOSED]);
+
+    const res = await getSummary(tt, { ...RECORD, ...NAMES_CLOSED['a citation'] }, { realm_access: { roles: ['staff'] } });
+
+    assert.strictEqual(res.statusCode, 200);
+  });
+
+  await t.test('withholds a record naming a document that moved to another project', async (tt) => {
+    storeDocuments(tt, [{ ...OPEN, projectId: '999' }]);
+
+    const res = await getSummary(tt, RECORD);
+
+    assert.strictEqual(res.statusCode, 404);
+  });
+
+  await t.test('a federal registry document does not withhold the record', async (tt) => {
+    storeDocuments(tt, [OPEN]);
+
+    const res = await getSummary(tt, {
+      ...RECORD,
+      sections: { ...RECORD.sections, federal: { source: 'iaac', sourceDocumentId: 'iaac:158078', items: [] } },
+      citations: [...RECORD.citations, { n: 2, chunkId: 'iaac:158078:3', documentId: 'iaac:158078' }]
+    });
+
+    assert.strictEqual(res.statusCode, 200);
+  });
+
+  await t.test('a record naming many documents is checked in bounded reads', async (tt) => {
+    const rows = Array.from({ length: 450 }, (_, i) => ({ ...OPEN, id: `doc${i}` }));
+    const reads = storeDocuments(tt, [OPEN, ...rows]);
+
+    const res = await getSummary(tt, { ...RECORD, facts: { amendments: rows.map(row => ({ documentId: row.id })) } });
+
+    assert.strictEqual(res.statusCode, 200);
+    assert.ok(Math.max(...reads) <= 200, `ids per read: ${reads}`);
   });
 });
 
@@ -135,8 +229,6 @@ test('PUT /projects/:id/summary', async (t) => {
   });
 
   await t.test('400s a record that does not assert public sources', async () => {
-    // The record is read back under the project's ACL alone, so one not asserting every cited
-    // document is public is refused.
     t.mock.method(projectsRepo, 'getById', async () => ({ id: '272' }));
     let writes = 0;
     t.mock.method(summariesRepo, 'upsert', async (r) => { writes++; return r; });

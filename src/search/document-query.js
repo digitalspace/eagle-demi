@@ -6,7 +6,7 @@
 
 const { filterFor, quote } = require('../helpers/access-odata');
 const documents = require('../repositories/documents');
-const { notificationFilter } = require('../repositories/parent-gate');
+const { notificationFilter, chunkProjectFilter } = require('../repositories/parent-gate');
 const aiSearch = require('./ai-search');
 const { logger } = require('../utils/logger');
 
@@ -17,21 +17,21 @@ if (typeof UPDATE_SOURCE !== 'string') {
   throw new Error('[document-query] UPDATE_SOURCE did not load; check for a require cycle');
 }
 
-/** `filterFor` plus the notification gate, so an index count and ranking leave out hidden rows too. */
-async function gatedAcl(access, documentField) {
+/** `filterFor` plus the parent gates, so an index count and ranking leave out hidden rows too. */
+async function gatedAcl(access, documentField, ...gates) {
   const acl = filterFor(access, 'projectId', documentField);
   if (acl.empty) return acl;
-  const gate = await notificationFilter(access, documentField);
-  if (!gate) return acl;
-  return { ...acl, filter: acl.filter ? `${acl.filter} and ${gate}` : gate };
+  const terms = await Promise.all([notificationFilter, ...gates].map(gate => gate(access, documentField)));
+  return { ...acl, filter: [acl.filter, ...terms].filter(Boolean).join(' and ') || null };
 }
 
 /**
  * The visibility clauses for the `documents` and `chunks` indexes: a document-scoped credential's ids
- * live in `id` on documents and in `documentId` on chunks, so the two never share one clause.
+ * live in `id` on documents and in `documentId` on chunks, so the two never share one clause. Chunks
+ * gate on projects too: a project cascade reaches a document's `read` long before its chunks'.
  */
 const documentsAcl = access => gatedAcl(access, 'id');
-const chunksAcl = access => gatedAcl(access, 'documentId');
+const chunksAcl = access => gatedAcl(access, 'documentId', chunkProjectFilter);
 
 /**
  * Leaves out images uploaded through the Update form: they show on their Update only. `ne` rather

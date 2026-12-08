@@ -44,6 +44,18 @@ test('parent gate floors the net count at the rows it returns', async (t) => {
   assert.strictEqual(out.count, 1);
 });
 
+test('a page emptied by the facet check alone keeps its upper bound, with no second search', async (t) => {
+  t.mock.method(documentsRepo, 'listByIds', async () => [{ id: 'd1', projectId: 'p1', typeId: 't2' }]);
+  t.mock.method(projectsRepo, 'listByIds', async () => []);
+  const search = t.mock.method(aiSearch, 'searchChunks', async () => ({ items: [{ documentId: 'd1', projectId: 'p1' }], count: 40 }));
+
+  const out = await chunkQuery.searchVisibleChunks(anonymous, { skip: 10, top: 10 }, [['typeId', ['t1']]]);
+
+  assert.deepStrictEqual(out.visible, []);
+  assert.strictEqual(out.count, 39);
+  assert.strictEqual(search.mock.callCount(), 1);
+});
+
 test('column liveness reports unstamped scope', async (t) => {
   chunkQuery.resetStaleChunkScopeCache();
   t.mock.method(aiSearch, 'chunkParentFieldStatus', async () => (
