@@ -292,6 +292,7 @@ async function send(row, { update, copyToNrs = ensureInNrs }) {
     // A PUT slower than the lease may have lost the claim; the new holder sends the newer state.
     await refreshClaim(row, update, claim);
     await moveState(s, eagleId, before, target, logFields);
+    // Nothing here reads these two fields; they stay current so a rollback to the older sender, which trusts them, is safe.
     await endClaim(update, claim, 'sent', null, { published, featured: target.featured });
   } catch (err) {
     if (narrowing && err.code === NO_DOCUMENT) {
