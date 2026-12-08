@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 'use strict';
 
-// Public-API checks for a prod -> test re-seed. Runbook: wiki Runbook-Test-Reseed-from-Prod (S1, S6, S8).
+// Public-API checks for a prod -> test re-seed. Runbook: docs site /demi/runbooks/test-reseed/ (S1, S6, S8).
 const USAGE = `usage: reseed-public-check.js <command>
   snapshot --out DIR --keep-ids FILE
   residue  --out DIR --keep-ids FILE

@@ -12,13 +12,15 @@ This repository houses:
    `eagle-search`.
 
 > **Status: live in staging and prod.** Staging (`c4b0a8-test`, resources `demi-*-test`) redeploys
-> on every push to `main`. Dev is an empty sandbox shell (redeploy from Bicep on demand; the dev
-> estate was torn down 2026-08-11). Prod (`c4b0a8-prod`, resources `demi-*-prod`) deploys from a
-> tag verified on staging and has served EPIC's search since 2026-08-26.
->
-> This file covers what you need at the keyboard. Architecture, measured facts, Azure environment
-> detail and the traps live in the [wiki](https://github.com/digitalspace/eagle-demi/wiki) — start at
-> [Environment Reality & Operational Gotchas](https://github.com/digitalspace/eagle-demi/wiki/Environment-Reality-and-Operational-Gotchas).
+> on every push to `main`. Prod (`c4b0a8-prod`, resources `demi-*-prod`) deploys from a tag verified
+> on staging and serves EPIC's search; dev is an empty sandbox shell, redeployed from Bicep on demand.
+
+This file covers what you need at the keyboard. Architecture, measured facts, Azure environment
+detail and the traps live on the [EAO docs site](https://docs-prod-fghdb3gjf6cehmdk.a01.azurefd.net)
+(IDIR sign-in required). Start at `/demi/operations/known-issues/`.
+
+A path in backticks such as `/demi/architecture/` is a page on that site. Some code comments use
+[old wiki page names](#old-wiki-page-names).
 
 ---
 
@@ -746,7 +748,7 @@ run with no change logs `appended=0 closed=0`. A dry run reports the counts with
 
 ### NRPTI sync (test only)
 
-`src/scripts/sync-nrpti.js` copies NRPTI mines and regulatory records onto test projects that carry an EPIC project id. Rows with no matching project are dropped, and no project is created. Link rules, datasets, fields and routes: wiki `Sources-and-Status`.
+`src/scripts/sync-nrpti.js` copies NRPTI mines and regulatory records onto test projects that carry an EPIC project id. Rows with no matching project are dropped, and no project is created. Link rules, datasets, fields and routes: `/demi/data/sources-and-status/`.
 
 Set `NRPTI_SYNC_SCHEDULE` to an NCRONTAB expression and the API app registers a `syncNrpti` timer; unset, no timer is registered. Test and prod set no schedule, so no timer runs. The timer writes only when `ENRICHMENT_SOURCES` lists `nrpti`, and prod lists no source.
 
@@ -985,7 +987,7 @@ Some implementation details worth knowing before you touch them:
 - **GeoJSON is `[longitude, latitude]`** end to end. Cosmos stores it, AI Search indexes it as a
   `GeographyPoint`, and the API returns it unchanged.
 
-Fuller detail: [Architecture](https://github.com/digitalspace/eagle-demi/wiki/Architecture).
+Fuller detail: `/demi/architecture/`.
 
 ---
 
@@ -1069,8 +1071,7 @@ app never loads, and `scripts/package-api.py` excludes it from the deploy packag
 
 ## Authentication & authorization
 
-See [ADR-004: Read ACL Authorization Model](https://github.com/digitalspace/eagle-demi/wiki/ADR-004-Read-ACL-Authorization-Model)
-for the full rationale.
+See `/demi/decisions/adr-004-read-acl-authorization-model/` for the full rationale.
 
 **Authentication.** Keycloak (BC Gov loginproxy), realm `eao-epic`. Tokens are verified against JWKS
 with `RS256` pinned and the issuer checked (`src/helpers/auth.js`). `KEYCLOAK_URL`, `KEYCLOAK_REALM`,
@@ -1105,13 +1106,14 @@ ability to mint a wider key.
 The Eagle mirror, `PUT /api/eagle/*`, is narrower still: only eagle-api may call it. Its handlers
 write any project, so `requireEagleMirror` also demands that the caller's registry row id
 (`req.user.keyId`) is listed in `DEMI_EAGLE_MIRROR_PRINCIPALS`, that it holds
-`demi-service-write`, and that it has no project scope. The setting is a comma list and
-defaults to `apim:eagle-api`, which is eagle-api arriving through API Management. Set but empty,
-it refuses everyone. Staff users, the break-glass `ADMIN_API_KEY`, the extractor key and any
-other minted `demi-service-write` key get 403, and each refusal logs a warning with the
-principal and route. See
-[ADR-007](https://github.com/digitalspace/eagle-demi/wiki/ADR-007-Service-to-Service-Credentials)
-and [Connecting an Application to DEMI](https://github.com/digitalspace/eagle-demi/wiki/Connecting-an-Application-to-DEMI).
+`demi-service-write`, and that it has no project scope.
+
+The setting is a comma list and defaults to `apim:eagle-api`, which is eagle-api arriving through
+API Management. Set but empty, it refuses everyone.
+
+Staff users, the break-glass `ADMIN_API_KEY`, the extractor key and any other minted
+`demi-service-write` key get 403, and each refusal logs a warning with the principal and route. See
+`/demi/decisions/adr-007-service-to-service-credentials/` and `/demi/access/connect-an-application/`.
 
 The PDF title worker routes, `/api/documents/pdf-title/*` and `/api/documents/:id/pdf-title*`,
 use the same check with their own list, `DEMI_PDF_TITLE_WORKER_PRINCIPALS` (bicep
@@ -2063,8 +2065,7 @@ Things that will cost you time if you rediscover them:
   that sync runs asynchronously after the package upload succeeds.
 - **Never ship `.env`.** App settings supply every variable in Azure.
 
-More in
-[Environment Reality & Operational Gotchas](https://github.com/digitalspace/eagle-demi/wiki/Environment-Reality-and-Operational-Gotchas).
+More in `/demi/operations/known-issues/`.
 
 ### Alerts
 
@@ -2241,7 +2242,7 @@ REST API, so it cannot be scripted. CodeQL above provides the same analysis engi
 
 React app under `frontend/`, built with Vite to `frontend/dist`. Every route requires a Keycloak
 session with `staff`, `sysadmin` or `demi-admin`; there is no anonymous screen. Screen list, routes
-and backend calls: [[Frontend]] on the wiki.
+and backend calls: `/demi/frontend/`.
 
 ```bash
 cd frontend
@@ -2265,8 +2266,43 @@ every API call from `parity/fixtures/`, so nothing on disk changes and no API is
 
 ---
 
+## Old wiki page names
+
+Some code comments and docs name a wiki page, such as `wiki CI-Workflows`. This table gives the docs
+site page for each name. A short form such as `ADR-006` means the row that starts with it, and a
+`#section` after a name can have a different heading on the site.
+
+| Old name | Docs site page |
+|---|---|
+| `Access-Checks-and-Credentials` | `/demi/access/access-checks-and-credentials/` |
+| `ADR-004-Read-ACL-Authorization-Model` | `/demi/decisions/adr-004-read-acl-authorization-model/` |
+| `ADR-006-AI-Summarization-over-BM25` | `/demi/decisions/adr-006-ai-summarization-over-bm25/` |
+| `ADR-011-Public-Read-Surface` | `/demi/decisions/adr-011-public-read-surface/` |
+| `ADR-013-Stored-Project-Summaries` | `/demi/decisions/adr-013-stored-project-summaries/` |
+| `ADR-014-Sync-Out` | `/demi/decisions/adr-014-sync-out/` |
+| `Architecture` | `/demi/architecture/` |
+| `Attribute-Level-Access` | `/demi/access/attribute-level-access/` |
+| `Bulk-Download` | `/demi/documents/bulk-download/` |
+| `Bulk-Download-Operations` | `/demi/documents/bulk-download-operations/` |
+| `Chunk-Parent-Field-Backfill` | `/demi/runbooks/chunk-parent-field-backfill/` |
+| `CI-Deploy-Workflows` | `/demi/operations/ci-deploy-workflows/` |
+| `CI-Workflows` | `/demi/operations/ci-workflows/` |
+| `Document-Backup` | `/demi/documents/backup/` |
+| `Document-Backup-Restore` | `/demi/runbooks/document-backup-restore/` |
+| `Eagle-DEMI-Re-Push-And-Backfill` (eagle-dev-guides wiki) | `/eagle-api/runbooks/demi-re-push-and-backfill/` |
+| `Eagle-Mirror-Reference` | `/demi/data/eagle-mirror/` |
+| `Edge-Ban-Detector` | `/edge/download-bans/` |
+| `Native-List-Reads` | `/demi/search/list-reads/` |
+| `Release-Process` | `/demi/operations/release-process/` |
+| `Search-and-Retrieval` | `/demi/search/` |
+| `Search-Index-Reference` | `/demi/search/indexes/` |
+| `Search-Measurements` | `/demi/search/measurements/` |
+| `Search-Query-Construction` | `/demi/search/query-construction/`; sections on chunks, Deep Search and the summary endpoint are in `/demi/search/deep-search/` |
+| `Sources-and-Status` | `/demi/data/sources-and-status/` |
+| `Sync-Architecture` | `/demi/data/sync/` |
+
+---
+
 ## Related repositories
 
 - [eagle-api](https://github.com/bcgov/eagle-api) — reads read-only cached project/document entries
-- [eagle-demi wiki](https://github.com/digitalspace/eagle-demi/wiki) — architecture, measurements,
-  Azure environment, ADRs

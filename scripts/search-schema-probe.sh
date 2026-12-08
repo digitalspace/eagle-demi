@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Ask a RUNNING API whether the live AI Search indexes can answer the selects the COMMITTED index
-# definitions describe. Details: docs/ci-search-guards.md.
+# definitions describe. Details: docs site /demi/operations/ci-deploy-workflows/.
 
 usage() {
   cat <<'EOF'
