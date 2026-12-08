@@ -11,6 +11,7 @@ const documentsRepo = require('../repositories/documents');
 const projectsRepo = require('../repositories/projects');
 const { redactForAccess, redactAllForAccess } = require('../vis/redact');
 const { inClause } = require('../helpers/access-odata');
+const { isPrivileged } = require('../helpers/access-sql');
 const { logger } = require('../utils/logger');
 
 // What clears each: the backfill finishing, the service answering, the index definition applied.
@@ -190,11 +191,35 @@ function checkParents(gated, checks) {
   return { ...gated, visible, count: Math.max(gated.count - removed, visible.length) };
 }
 
+/** One window of chunk hits after both checks. `readable` counts the rows the access gate left, before the facet checks. */
+async function readWindow(access, query, checks) {
+  const { items, count, meta } = await aiSearch.searchChunks(query);
+  if (!items.length) return { visible: [], docById: new Map(), projById: new Map(), count, meta, readable: 0 };
+  const gated = await gateChunksByParent(access, items, count);
+  return { ...checkParents(gated, checks), meta, readable: gated.visible.length };
+}
+
+/**
+ * The chunk search both routes answer from. An unprivileged page with no readable row never answers
+ * the raw index total, which counts hits the caller may not read: it answers the first page's total.
+ *
+ * @param {object} access    the caller's resolved access
+ * @param {object} query     `searchChunks` options
+ * @param {Array} checks     `[column, values]` pairs for `checkParents`
+ * @returns {Promise<{visible: object[], docById: Map, projById: Map, count: number, meta: ?object}>}
+ */
+async function searchVisibleChunks(access, query, checks) {
+  const page = await readWindow(access, query, checks);
+  if (page.readable > 0 || isPrivileged(access.roles || [])) return page;
+  const first = query.skip > 0 ? await readWindow(access, { ...query, skip: 0 }, checks) : page;
+  return { ...page, count: first.readable > 0 ? first.count : 0 };
+}
+
 module.exports = {
   liveFacetColumns,
   facetReasons,
   resetStaleChunkScopeCache,
   gateChunksByParent,
   parentCheckClauses,
-  checkParents
+  searchVisibleChunks
 };

@@ -2,7 +2,7 @@
 
 const documents = require('../repositories/documents');
 const chunks = require('../repositories/chunks');
-const { systemAccess, readForLevel } = require('../helpers/access-sql');
+const { systemAccess } = require('../helpers/access-sql');
 const aiSearch = require('../search/ai-search');
 const { logger } = require('../utils/logger');
 const { auditEvent } = require('../utils/audit');
@@ -155,11 +155,6 @@ function recordIndexDeleteIncomplete(req, document, detail) {
   return message;
 }
 
-/** The ACL a new chunk carries: the live document's, never the request's. */
-function chunkReadOf(document) {
-  return Array.isArray(document.read) && document.read.length > 0 ? document.read : readForLevel(2);
-}
-
 /** Chunks the row still holds, as its last good ingest counted them. */
 function storedChunkCount(document) {
   return Number(document.contentPageCount) || 0;
@@ -283,7 +278,6 @@ module.exports = {
   recordBadRequest,
   recordIndexDeleteIncomplete,
   recordIngested,
-  chunkReadOf,
   recordReportedError,
   recordEmptyResult,
   removeOverCapChunks,

@@ -1,8 +1,8 @@
 'use strict';
 
 /**
- * One project's stored summary. Dry run unless `--live`; `--section` merges one section; `--store`
- * uploads an `--out` file unchanged. Never hand-edit a record: only the generator runs the gates.
+ * One project's stored summary. Dry run unless `--live`; `--section` merges one section into it;
+ * `--store` uploads an `--out` file unchanged. Never hand-edit a record: only the generator runs the gates.
  */
 
 const fs = require('fs');
@@ -39,12 +39,19 @@ function parseArgs(argv) {
   return args;
 }
 
+/** The API answers a withheld record like a missing one, so saving one section could overwrite the rest. */
+function requireStored(stored, section) {
+  if (stored) return;
+  throw new Error(`[project-summary] the API returned no stored record to merge "${section}" into; ` +
+    'regenerate the whole record instead of one section');
+}
+
 /**
  * Fold a one-section run into the stored record. Citations are renumbered, not appended, so kept
  * sections still point at their own sources; `facts`, `usage` and cost describe this run.
  */
 function mergeSection(stored, fresh, section) {
-  if (!stored) return fresh;
+  requireStored(stored, section);
 
   // Kept sections keep the stored sources. A record with another `sourceAccess` was built from a
   // wider document set, and merging into it would relabel the rest as public.
@@ -164,6 +171,9 @@ async function run({ project, live = false, section = null, out = null, store = 
   const adapter = sources || sourceFor();
 
   if (store) return storeRecord(adapter, project, store);
+
+  // Before the paid model calls. The merge reads the record again, since generating takes minutes.
+  if (section && config.summaryEnabled) requireStored(await adapter.summary(project), section);
 
   const fresh = await generateProjectSummary(project, { sources: adapter, section });
   if (!fresh) {

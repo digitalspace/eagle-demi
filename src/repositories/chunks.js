@@ -8,6 +8,7 @@
 const crypto = require('crypto');
 const cosmos = require('../db/cosmos-nosql');
 const { canRead } = require('../helpers/access-sql');
+const { chunkReadOf, chunkReadMoved } = require('../helpers/chunk-acl');
 const { logger } = require('../utils/logger');
 const { eq, inList, selectWhere, pageOptions } = require('./_sql');
 
@@ -87,14 +88,19 @@ function parentStampFieldsOf(document, stampedAt) {
   return { ...parentFieldsOf(document), [STAMPED_AT_FIELD]: assertStampedAt(stampedAt) };
 }
 
-/**
- * Whether an edit moved any parent field, so the caller can skip a no-op patch. Values only: a
- * version bump is a corpus re-stamp for `backfill-chunk-parent-fields.js`.
- */
+/** `isPublished` mirrors `read[]` here as everywhere: `/isPublished` is indexed, so it must not go stale. */
+const aclFieldsOf = read => ({ read, isPublished: read.includes('public') });
+
+/** What a re-stamp walk writes on each chunk. With the hash and the stamp that is ten operations,
+ * the most one Cosmos patch takes. Throws on a row with no `read`. */
+const walkFieldsOf = document => ({ ...parentFieldsOf(document), ...aclFieldsOf(chunkReadOf(document)) });
+
+/** Whether an edit moved `read` or a parent field, so the caller can skip a no-op patch. Values only:
+ * a version bump is a corpus re-stamp for `backfill-chunk-parent-fields.js`. */
 function parentFieldsChanged(before, after) {
   const from = parentFieldsOf(before);
   const to = parentFieldsOf(after);
-  return CHUNK_PARENT_FIELDS.some(field => from[field] !== to[field]);
+  return chunkReadMoved(before, after) || CHUNK_PARENT_FIELDS.some(field => from[field] !== to[field]);
 }
 
 /** Chunks visible to this caller, paged like every bulk reader expects, so whole-corpus passes use it. */
@@ -264,7 +270,7 @@ function logSkipped(documentId, total, sent, healedIds) {
 }
 
 /**
- * Id, parent fields and version of every chunk of one document, never `content`. The backfill
+ * Id, `read`, parent fields and version of every chunk of one document, never `content`. The backfill
  * compares them to the document, so it also catches a stale value whose fix is `null`.
  */
 async function parentFieldRowsForDocument(access, documentId) {
@@ -272,7 +278,7 @@ async function parentFieldRowsForDocument(access, documentId) {
     access,
     partitionField: SCOPE_FIELD,
     criteria: [eq('documentId', String(documentId), '@documentId')],
-    select: ['c.id', ...CHUNK_PARENT_FIELDS.map(f => `c.${f}`), 'c.parentFieldsVersion'].join(', ')
+    select: ['c.id', 'c.read', ...CHUNK_PARENT_FIELDS.map(f => `c.${f}`), 'c.parentFieldsVersion'].join(', ')
   });
   const { items } = await cosmos.query(CONTAINER, spec, { partitionKey: String(documentId) });
   return items;
@@ -319,7 +325,6 @@ async function upsertBatch(access, documentId, chunkItems, opts = {}) {
  * Rewrite the ACL copied onto every chunk of one document at ingest. The bulk PATCH advances `_ts`,
  * so the `_ts`-driven indexer sees it; an upsert would read back every chunk's `content` first.
  *
- * @param {string} documentId
  * @param {string[]} read  the document's new ACL — a chunk must never out-rank its document
  */
 async function setAclForDocument(access, documentId, read) {
@@ -327,12 +332,7 @@ async function setAclForDocument(access, documentId, read) {
     throw new TypeError('[chunks] setAclForDocument requires a non-empty read[] ACL');
   }
 
-  return setFieldsForDocument(access, documentId, {
-    read,
-    // `isPublished` mirrors `read[]` here as everywhere; nothing reads it while `read[]` is set, but
-    // `/isPublished` is indexed, and a stale mirror is how the two come to disagree.
-    isPublished: read.includes('public')
-  });
+  return setFieldsForDocument(access, documentId, aclFieldsOf(read));
 }
 
 /**
@@ -392,13 +392,13 @@ async function setFieldsForChunks(
 }
 
 /**
- * Re-stamp a document's filter fields onto its chunks; the patch advances `_ts` so the indexer sees
+ * Re-stamp a document's filter fields and ACL onto its chunks; the patch advances `_ts` so the indexer sees
  * it. Call only when a value moved (`parentFieldsChanged`): this walks every chunk.
  *
  * @param {{stampedAt?: string}} [opts]  the walk's instant: the pending token, else its start; absent = unconditional
  */
 async function setParentFieldsForDocument(access, documentId, document, opts = {}) {
-  return setFieldsForDocument(access, documentId, parentFieldsOf(document), opts);
+  return setFieldsForDocument(access, documentId, walkFieldsOf(document), opts);
 }
 
 /**
@@ -539,8 +539,7 @@ async function deleteSurplus(access, documentId, keepIds, opts = {}) {
 /**
  * Replace a document's chunks: upsert, then delete surplus, so a live document never has zero chunks.
  *
- * @param {string} documentId
- * @param {Array}  chunkItems  fully-formed items; each MUST carry a non-empty read[]
+ * @param {Array} chunkItems  fully-formed items; each MUST carry a non-empty read[]
  */
 async function replaceForDocument(access, documentId, chunkItems, opts = {}) {
   const pk = String(documentId);
@@ -577,6 +576,7 @@ module.exports = {
   chunkId,
   parentFieldsOf,
   parentStampFieldsOf,
+  walkFieldsOf,
   parentFieldsChanged,
   parentFieldRowsForDocument,
   chunkMatchesParent,

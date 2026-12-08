@@ -16,6 +16,8 @@ const {
 // The fields the chunks carry a copy of, read from the one list that owns them.
 const { CHUNK_PARENT_FIELDS } = require('./chunks');
 const { eagleReadUnder } = require('../helpers/eagle-acl');
+const { chunkReadMoved } = require('../helpers/chunk-acl');
+const { logger } = require('../utils/logger');
 // Safe at the top only because `parent-gate` requires `./projects` lazily: that chain leads back here.
 const { notificationCriteria, hiddenNotificationIds } = require('./parent-gate');
 
@@ -316,14 +318,14 @@ async function listByIds(access, ids, projectIds) {
 
 /**
  * Every document in one project with what the ACL cascade needs. `isDeleted`: a row Eagle deleted
- * keeps a `public` snapshot. `sourceSystem` picks the Eagle rule for Eagle mirrors.
+ * keeps a `public` snapshot. `sourceSystem` picks the Eagle rule; the last two decide the pending mark.
  */
 async function aclRowsForProject(access, projectId) {
   const spec = selectWhere({
     access,
     partitionField: PARTITION_FIELD,
     criteria: [eq('projectId', String(projectId), '@projectId')],
-    select: 'c.id, c.read, c.ownRead, c.isDeleted, c.sourceSystem'
+    select: 'c.id, c._etag, c.read, c.ownRead, c.isDeleted, c.sourceSystem, c.scanStatus, c.parentFieldsPendingAt'
   });
   const { items } = await cosmos.query(CONTAINER, spec, { partitionKey: String(projectId) });
   return items;
@@ -343,18 +345,42 @@ function constrainToProject(ownRead, projectRead) {
  */
 const DELETED_CEILING = readForLevel(2);
 
+/** Passes a cascade makes over rows other writers keep moving; a row refused on the last one counts as failed. */
+const ACL_CASCADE_PASSES = 3;
+
 /**
- * Cap each document's own ACL (`ownRead`, else `read`) at its project's, never widening; one bulk PATCH.
- * Returns the bulk result plus touched `ids` and each row's derived `{id, read, isPublished}`.
+ * Cap each document's own ACL (`ownRead`, else `read`) at its project's, never widening. Returns the bulk totals,
+ * `ids`, each derived `{id, read, isPublished}` in `rows`, and `flagged`: rows sent the pending mark.
  */
 async function setAclForProject(access, projectId, read) {
   if (!Array.isArray(read) || read.length === 0) {
     throw new TypeError('[documents] setAclForProject requires a non-empty read[] ACL');
   }
 
-  const rows = await aclRowsForProject(access, projectId);
+  const { refused, ...total } = await patchAcls(projectId, await aclRowsForProject(access, projectId), read);
+  let lost = refused;
+  for (let pass = 2; lost.size > 0 && pass <= ACL_CASCADE_PASSES; pass++) {
+    logger.warn('[documents] rows moved during the project cascade, reading them again', { projectId, pass, rows: lost.size });
+    try {
+      const moved = (await aclRowsForProject(access, projectId)).filter(row => lost.has(String(row.id)));
+      const again = await patchAcls(projectId, moved, read);
+      for (const key of ['succeeded', 'failed', 'requestCharge', 'flagged']) total[key] += again[key];
+      for (const key of ['failedIds', 'rows']) total[key] = [...total[key], ...again[key]];
+      lost = again.refused;
+    } catch (err) {
+      // Not thrown: the caller still has to index the rows that landed.
+      logger.error('[documents] project cascade pass failed', { projectId, pass, error: err.message, stack: err.stack });
+      break;
+    }
+  }
+
+  return { ...total, failed: total.failed + lost.size, failedIds: [...total.failedIds, ...lost], ids: total.rows.map(row => row.id) };
+}
+
+/** One guarded pass. `refused`: ids written since they were read, left out of `rows`. */
+async function patchAcls(projectId, rows, read) {
   if (rows.length === 0) {
-    return { succeeded: 0, failed: 0, statusCounts: {}, requestCharge: 0, ids: [], rows: [] };
+    return { succeeded: 0, failed: 0, statusCounts: {}, requestCharge: 0, failedIds: [], rows: [], flagged: 0, refused: new Set() };
   }
 
   const pk = String(projectId);
@@ -362,6 +388,7 @@ async function setAclForProject(access, projectId, read) {
   // Each row's derived ACL, kept so the caller can write the same values into the search index
   // without re-deriving the rule a second way.
   const derived = [];
+  let flagged = 0;
   const result = await cosmos.bulkVerified(CONTAINER, rows.map(row => {
     // No snapshot: on a first cascade `read` is the row's own ACL. No `read` either: `[]`, since
     // Cosmos rejects a valueless `set` and the failed patch would leave the old, wider ACL.
@@ -375,23 +402,22 @@ async function setAclForProject(access, projectId, read) {
     // Both ceilings, lower wins: the project's, and level 2 once Eagle has deleted the record —
     // without the second, the next project publish would republish a document Eagle deleted.
     const next = row.isDeleted === true ? constrainToProject(capped, DELETED_CEILING) : capped;
-    derived.push({ id: String(row.id), read: next, isPublished: next.includes('public') });
-    return {
-      operationType: 'Patch',
-      partitionKey: pk,
-      id: String(row.id),
-      resourceBody: {
-        operations: [
-          { op: 'set', path: '/ownRead', value: own },
-          { op: 'set', path: '/read', value: next },
-          { op: 'set', path: '/isPublished', value: next.includes('public') },
-          { op: 'set', path: '/updatedAt', value: updatedAt }
-        ]
-      }
-    };
+    const isPublished = next.includes('public');
+    derived.push({ id: String(row.id), read: next, isPublished });
+    // An uncleared row has no chunks, and the re-stamp worker cannot read it to take the mark down.
+    const owed = isScanCleared(row) && chunkReadMoved(row, { read: next });
+    if (owed) flagged++;
+    const operations = setOps({
+      ownRead: own, read: next, isPublished, updatedAt,
+      ...(owed && pendingRaiseOps(row.parentFieldsPendingAt))
+    });
+    // Without the etag a staff close or delete since the read is undone, in `read` and in `ownRead`.
+    return { operationType: 'Patch', partitionKey: pk, id: String(row.id), ifMatch: row._etag, resourceBody: { operations } };
   }));
 
-  return { ...result, ids: derived.map(row => row.id), rows: derived };
+  const { skippedIds, failedIds = [], ...counts } = result;
+  const refused = new Set(skippedIds);
+  return { ...counts, failedIds, rows: derived.filter(row => !refused.has(row.id)), flagged, refused };
 }
 
 /**
@@ -487,34 +513,36 @@ async function projectedRowsWithNoProject(access, fields) {
 }
 
 /**
- * Chunk parent fields and the pending pair of one partition, projected for the backfill walk. The
- * pair rides this read because the walk clears on its token, and a second read could race a write.
+ * What the backfill walk copies onto chunks, and the pending pair. The pair rides this read because
+ * the walk clears on its token, and a second read could race a write.
  */
+const PARENT_FIELD_ROW = ['read', ...CHUNK_PARENT_FIELDS, ...PARENT_PENDING_FIELDS];
+
+/** `PARENT_FIELD_ROW` of every document in one partition. */
 async function parentFieldRowsForProject(access, projectId) {
-  return projectedRowsForProject(access, projectId,
-    [...CHUNK_PARENT_FIELDS, ...PARENT_PENDING_FIELDS]);
+  return projectedRowsForProject(access, projectId, PARENT_FIELD_ROW);
 }
 
 /** The same columns for the no-project bucket. */
 async function parentFieldRowsWithNoProject(access) {
-  return projectedRowsWithNoProject(access, [...CHUNK_PARENT_FIELDS, ...PARENT_PENDING_FIELDS]);
+  return projectedRowsWithNoProject(access, PARENT_FIELD_ROW);
 }
 
 /**
- * Every document flagged `parentFieldsPending`, `{id, projectId}` only. Cross-partition on
- * purpose: which partitions they sit in is what is not known in advance, and the set is small.
+ * Every document flagged `parentFieldsPending`, `{id, projectId}` only: one project's when
+ * `projectId` is given, else across partitions, since which ones hold them is not known in advance.
  */
-async function listParentFieldsPending(access) {
+async function listParentFieldsPending(access, { projectId } = {}) {
   const spec = selectWhere({
     access,
     partitionField: PARTITION_FIELD,
-    criteria: buildCriteria({ parentFieldsPending: true }),
+    criteria: buildCriteria({ projectId, parentFieldsPending: true }),
     select: 'c.id, c.projectId'
   });
-  return fetchAll(CONTAINER, spec);
+  return fetchAll(CONTAINER, spec, { partitionKey: partitionKeyFor(projectId) });
 }
 
-/** COUNT of exactly what `listParentFieldsPending` reads — the number the drift alert matches on. */
+/** COUNT of what `listParentFieldsPending` reads across every project — the number the drift alert matches on. */
 async function countParentFieldsPending(access) {
   const spec = countWhere({
     access,
@@ -788,52 +816,24 @@ module.exports = {
   SCAN_CLEARED_CLAUSE,
   isScanCleared, scanCleared, notUpdateImage, partitionKeyFor,
   PARTITION_FIELD,
-  EXTRACTION_FIELDS,
-  DEMI_OWNED_FIELDS,
-  EAGLE_ADMIN_HOLD_REASONS,
-  levelHoldAfter,
-  levelHeldReasonAfter,
-  holdLevel,
-  PARENT_PENDING_FIELDS,
-  MANIFEST_FIELDS,
+  EXTRACTION_FIELDS, DEMI_OWNED_FIELDS, PARENT_PENDING_FIELDS, MANIFEST_FIELDS,
+  EAGLE_ADMIN_HOLD_REASONS, levelHoldAfter, levelHeldReasonAfter, holdLevel,
   buildCriteria,
-  listVisible,
-  projectUploadMaxima,
-  newestUploads,
+  listVisible, countVisible,
+  projectUploadMaxima, newestUploads,
   listSealed,
-  countVisible,
   countFeatured,
   getById,
-  readForWrite,
-  readForWriteByEagleId,
+  readForWrite, readForWriteByEagleId, readStored,
   clearMovedFrom,
-  readStored,
-  listByIds,
-  listByIdsUnscoped,
-  aclRowsForProject,
-  constrainToProject,
-  DELETED_CEILING,
-  setAclForProject,
+  listByIds, listByIdsUnscoped,
+  aclRowsForProject, setAclForProject, constrainToProject, DELETED_CEILING,
   extractionRowsForProject,
   listOwnedCopies, countOwnedCopies, listSeedKeptIds,
-  parentFieldRowsForProject,
-  projectedRowsForProject, projectedRowsWithNoProject,
-  parentFieldRowsWithNoProject,
-  listSeededIds,
-  countSeededIds,
-  listDistinctProjectIds,
-  listParentFieldsPending,
-  countParentFieldsPending,
-  setParentFieldsPending,
-  freshPendingAt,
-  pendingRaiseOps,
-  RAISE_MAX_TRIES,
-  upsert,
-  bulkUpsertForProject,
-  patchExtraction,
-  setPublished,
-  listSyncPending,
-  listSyncRefs,
-  upsertForSync,
-  deleteById
+  projectedRowsForProject, projectedRowsWithNoProject, parentFieldRowsForProject, parentFieldRowsWithNoProject,
+  listSeededIds, countSeededIds, listDistinctProjectIds,
+  listParentFieldsPending, countParentFieldsPending, setParentFieldsPending,
+  freshPendingAt, pendingRaiseOps, RAISE_MAX_TRIES,
+  upsert, bulkUpsertForProject, upsertForSync, patchExtraction, setPublished, deleteById,
+  listSyncPending, listSyncRefs
 };

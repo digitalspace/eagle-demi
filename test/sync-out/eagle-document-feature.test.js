@@ -1,7 +1,7 @@
 'use strict';
 
-// Which eagle-api calls a document send makes for DEMI's feature state and delete flag. eagle-api moves
-// `isFeatured` only through /feature and /unfeature, and /feature answers 403 at its per-project limit.
+// Which eagle-api calls a document send makes for DEMI's level, feature state and delete flag, against the record
+// eagle-api's PUT answers. It moves `isFeatured` only through /feature, 403 at its per-project limit, and /unfeature.
 
 process.env.NODE_ENV = 'test';
 
@@ -38,7 +38,13 @@ const UNFEATURE = `PUT ${at('/unfeature')}`;
 const PUBLISH = `PUT ${at('/publish')}`;
 const UNPUBLISH = `PUT ${at('/unpublish')}`;
 const POST = 'POST /document/stored';
-const GET = `GET ${at('?fields=isFeatured')}`;
+
+const STAFF_ONLY = { read: STAFF_ACL, isPublished: false };
+/** eagle-api's answer to a write: the record it saved. */
+const saved = fields => ({ body: { _id: EAGLE_ID, read: PUBLIC_ACL, isFeatured: false, ...fields } });
+
+/** eagle-api stores a new record staff-only and unfeatured, under the `_id` it was sent. */
+const accept = body => saved({ _id: body._id, read: STAFF_ACL });
 
 /** A DEMI row Eagle holds under EAGLE_ID, with Eagle's echo at `echo` when given. */
 const sentRow = ({ echo, ...overrides } = {}) => ({
@@ -69,9 +75,10 @@ function wireRow(t, row) {
   return () => store.rows('documents').find(r => r.id === ROW_ID);
 }
 
-const run = () => syncOut.run({ kind: DOCUMENT, consumer: 'eagle', id: ROW_ID, projectId: '1234', attempt: 1 });
+const run = ({ attempt = 1, maxAttempts } = {}) =>
+  syncOut.run({ kind: DOCUMENT, consumer: 'eagle', id: ROW_ID, projectId: '1234', attempt }, { maxAttempts });
 
-test('document feature state and delete flag in Eagle', async (t) => {
+test('document level, feature state and delete flag in Eagle', async (t) => {
   t.beforeEach((tt) => {
     useEnv(tt, ENV);
     eagle.clearToken();
@@ -80,80 +87,70 @@ test('document feature state and delete flag in Eagle', async (t) => {
     wireNrs(tt).nrs.set('p/abc.pdf', Buffer.from('%PDF-1.7 report'));
   });
 
-  await t.test('a featured row whose echo is not featured is featured after the PUT', async (tt) => {
-    wireRow(tt, sentRow({ isFeatured: true, echo: { read: PUBLIC_ACL, isFeatured: false } }));
-    const calls = wireEagle(tt, { [PUT]: {}, [FEATURE]: {} });
+  await t.test('a staff-only row Eagle answers as public is unpublished, though the stored copy says staff-only', async (tt) => {
+    wireRow(tt, sentRow({ ...STAFF_ONLY, echo: { read: STAFF_ACL } }));
+    const calls = wireEagle(tt, { [PUT]: saved({ read: PUBLIC_ACL }), [UNPUBLISH]: {} });
+
+    assert.strictEqual((await run()).status, 'sent');
+
+    assert.deepStrictEqual(keys(calls), [PUT, UNPUBLISH]);
+  });
+
+  await t.test('an answer with no level is retried, with no level call and no version recorded as sent', async (tt) => {
+    const rowOf = wireRow(tt, sentRow({ ...STAFF_ONLY, echo: { read: PUBLIC_ACL }, syncOut: { eagle: { sentVersion: 1 } } }));
+    const calls = wireEagle(tt, { [PUT]: saved({ read: undefined }), [UNPUBLISH]: {} });
+
+    assert.deepStrictEqual(await run({ maxAttempts: 3 }), { retryQueued: 2 });
+
+    assert.deepStrictEqual(keys(calls), [PUT]);
+    assert.strictEqual(rowOf().syncOut.eagle.sentVersion, 1);
+    assert.match(logger.error.mock.calls[0].arguments[0], new RegExp(`no read list for document ${EAGLE_ID}`));
+  });
+
+  await t.test('an unpublish that fails after the PUT is made by the retry, though the stored copy says staff-only', async (tt) => {
+    const rowOf = wireRow(tt, sentRow({ ...STAFF_ONLY, echo: { read: STAFF_ACL } }));
+    const calls = wireEagle(tt, { [PUT]: saved({ read: PUBLIC_ACL }), [UNPUBLISH]: [{ status: 500 }, {}] });
+
+    assert.deepStrictEqual(await run({ maxAttempts: 3 }), { retryQueued: 2 });
+    assert.strictEqual(rowOf().syncOut.eagle.sentVersion, undefined);
+
+    assert.strictEqual((await run({ attempt: 2, maxAttempts: 3 })).status, 'sent');
+    assert.deepStrictEqual(keys(calls), [PUT, UNPUBLISH, PUT, UNPUBLISH]);
+  });
+
+  await t.test('a featured row Eagle holds unfeatured is featured, though the stored copy says featured', async (tt) => {
+    wireRow(tt, sentRow({ isFeatured: true, echo: { read: PUBLIC_ACL, isFeatured: true } }));
+    const calls = wireEagle(tt, { [PUT]: saved({ isFeatured: false }), [FEATURE]: {} });
 
     await run();
 
     assert.deepStrictEqual(keys(calls), [PUT, FEATURE]);
   });
 
-  await t.test('an unfeatured row whose echo is featured is unfeatured', async (tt) => {
-    wireRow(tt, sentRow({ isFeatured: false, echo: { read: PUBLIC_ACL, isFeatured: true } }));
-    const calls = wireEagle(tt, { [PUT]: {}, [UNFEATURE]: {} });
+  await t.test('an unfeatured row Eagle holds featured is unfeatured, though the stored copy says unfeatured', async (tt) => {
+    wireRow(tt, sentRow({ isFeatured: false, echo: { read: PUBLIC_ACL, isFeatured: false } }));
+    const calls = wireEagle(tt, { [PUT]: saved({ isFeatured: true }), [UNFEATURE]: {} });
 
     await run();
 
     assert.deepStrictEqual(keys(calls), [PUT, UNFEATURE]);
   });
 
-  await t.test('without an echo, the feature a send made is not made again', async (tt) => {
-    const rowOf = wireRow(tt, sentRow({ isFeatured: true, syncOut: { eagle: { status: 'sent', sentVersion: 1, published: true } } }));
-    const calls = wireEagle(tt, { [PUT]: {}, [FEATURE]: {} });
-    await run();
-    assert.strictEqual(rowOf().syncOut.eagle.featured, true);
-    rowOf().syncVersion = 3;
+  await t.test('a feature Eagle already holds is not set again, though the stored copy and the last send lack it', async (tt) => {
+    const rowOf = wireRow(tt, sentRow({
+      isFeatured: true, echo: { read: PUBLIC_ACL, isFeatured: false }, syncOut: { eagle: { sentVersion: 1, published: true } }
+    }));
+    const calls = wireEagle(tt, { [PUT]: saved({ isFeatured: true }), [FEATURE]: {} });
 
     await run();
 
-    assert.deepStrictEqual(keys(calls), [PUT, FEATURE, PUT]);
+    assert.deepStrictEqual(keys(calls), [PUT], 'no feature, which eagle-api would refuse with 403 at its limit');
+    assert.strictEqual(rowOf().syncOut.eagle.featured, true, 'the state sent is recorded');
   });
-
-  await t.test('with neither echo nor send, Eagle\'s own featured answer stops a second feature', async (tt) => {
-    wireRow(tt, sentRow({ isFeatured: true }));
-    const calls = wireEagle(tt, { [GET]: { body: [{ _id: EAGLE_ID, read: PUBLIC_ACL, isFeatured: true }] }, [PUT]: {} });
-
-    await run();
-
-    assert.deepStrictEqual(keys(calls), [GET, PUT]);
-  });
-
-  // eagle-api filters its GET by the caller's roles, so a record the staff-only client cannot read comes back empty.
-  const unreadable = (saved, overrides = {}) => ({ [GET]: { body: [] }, [PUT]: { body: { _id: EAGLE_ID, ...saved } }, ...overrides });
-
-  await t.test('after an empty GET, the record the PUT saved shows Eagle\'s feature, so it is not featured again', async (tt) => {
-    wireRow(tt, sentRow({ isFeatured: true, read: ['staff'], isPublished: false }));
-    const calls = wireEagle(tt, unreadable({ read: STAFF_ACL, isFeatured: true }));
-
-    const result = await run();
-
-    assert.strictEqual(result.status, 'sent');
-    assert.deepStrictEqual(keys(calls), [GET, PUT], 'no feature, which eagle-api would refuse with 403, and no unpublish');
-  });
-
-  await t.test('after an empty GET, a featured row the PUT shows unfeatured is featured', async (tt) => {
-    wireRow(tt, sentRow({ isFeatured: true, read: ['staff'], isPublished: false }));
-    const calls = wireEagle(tt, unreadable({ read: STAFF_ACL, isFeatured: false }, { [FEATURE]: {} }));
-
-    await run();
-
-    assert.deepStrictEqual(keys(calls), [GET, PUT, FEATURE]);
-  });
-
-  await t.test('after an empty GET, a deleted row the PUT shows public and featured is unpublished and unfeatured',
-    async (tt) => {
-      wireRow(tt, sentRow({ isDeleted: true, isFeatured: true, read: STAFF_ACL, isPublished: false }));
-      const calls = wireEagle(tt, unreadable({ read: PUBLIC_ACL, isFeatured: true }, { [UNPUBLISH]: {}, [UNFEATURE]: {} }));
-
-      await run();
-
-      assert.deepStrictEqual(keys(calls), [GET, PUT, UNPUBLISH, UNFEATURE]);
-    });
 
   await t.test('Eagle\'s 403 at its featured limit fails the send and logs the limit', async (tt) => {
-    const rowOf = wireRow(tt, sentRow({ isFeatured: true, echo: { read: PUBLIC_ACL, isFeatured: false } }));
-    wireEagle(tt, { [PUT]: {}, [FEATURE]: { status: 403, body: { status: 403, message: 'Feature document limit reached', limit: 5 } } });
+    const rowOf = wireRow(tt, sentRow({ isFeatured: true }));
+    wireEagle(tt, { [PUT]: saved(), [FEATURE]: { status: 403, body: { status: 403, message: 'Feature document limit reached', limit: 5 } } });
 
     const result = await run();
 
@@ -176,16 +173,12 @@ test('document feature state and delete flag in Eagle', async (t) => {
 
   await t.test('a featured create is featured in Eagle after the POST', async (tt) => {
     const rowOf = wireRow(tt, newRow({ isFeatured: true }));
-    const calls = wireEagle(tt, {
-      [POST]: body => ({ body: { _id: body._id } }),
-      'GET *': () => ({ body: [{ _id: rowOf().eagleId, read: STAFF_ACL, isFeatured: false }] }),
-      'PUT *': {}
-    });
+    const calls = wireEagle(tt, { [POST]: accept, 'PUT *': {} });
 
     await run();
 
     const id = rowOf().eagleId;
-    assert.deepStrictEqual(keys(calls), [POST, `GET ${at('?fields=isFeatured', id)}`, `PUT ${at('/feature', id)}`]);
+    assert.deepStrictEqual(keys(calls), [POST, `PUT ${at('/feature', id)}`]);
   });
 
   await t.test('a document under a notification is created under the notification\'s Eagle id', async (tt) => {
@@ -195,29 +188,29 @@ test('document feature state and delete flag in Eagle', async (t) => {
       { container: 'notifications', id: NOTIFICATION_ID, eagleId: NOTIFICATION_EAGLE_ID },
       { container: 'documents', ...newRow({ projectId: NOTIFICATION_ID }) }
     ]);
-    const calls = wireEagle(tt, { [POST]: body => ({ body: { _id: body._id } }), 'GET *': { body: [{ read: STAFF_ACL }] } });
+    const calls = wireEagle(tt, { [POST]: accept });
 
     await syncOut.run({ kind: DOCUMENT, consumer: 'eagle', id: ROW_ID, projectId: NOTIFICATION_ID, attempt: 1 });
 
     assert.strictEqual(calls.find(c => c.key === POST)?.body.project, NOTIFICATION_EAGLE_ID);
   });
 
-  await t.test('a deleted row Eagle holds as public is unpublished, never deleted, whatever its read says', async (tt) => {
-    wireRow(tt, sentRow({ isDeleted: true, read: PUBLIC_ACL, echo: { read: PUBLIC_ACL } }));
-    const calls = wireEagle(tt, { [PUT]: {}, [UNPUBLISH]: {} });
+  await t.test('a deleted row Eagle holds public and featured is unpublished and unfeatured, whatever its own state', async (tt) => {
+    wireRow(tt, sentRow({ isDeleted: true, isFeatured: true, read: PUBLIC_ACL }));
+    const calls = wireEagle(tt, { [PUT]: saved({ read: PUBLIC_ACL, isFeatured: true }), [UNPUBLISH]: {}, [UNFEATURE]: {} });
 
     await run();
 
-    assert.deepStrictEqual(keys(calls), [PUT, UNPUBLISH]);
+    assert.deepStrictEqual(keys(calls), [PUT, UNPUBLISH, UNFEATURE], 'never deleted; DEMI\'s featured limit counts no deleted row');
   });
 
   // A create whose POST landed but whose worker died before the send was recorded: minted id, no sentVersion.
   const unrecordedCreate = { eagle: { mintedId: EAGLE_ID, status: 'creating', claim: 'lapsed', claimedAt: '2000-01-01T00:00:00Z' } };
 
   await t.test('a deleted row whose create landed unrecorded is unpublished in Eagle, not skipped', async (tt) => {
-    const row = sentRow({ isDeleted: true, syncOut: unrecordedCreate, echo: { read: PUBLIC_ACL } });
+    const row = sentRow({ isDeleted: true, syncOut: unrecordedCreate });
     wireRow(tt, row);
-    const calls = wireEagle(tt, { [PUT]: {}, [UNPUBLISH]: {} });
+    const calls = wireEagle(tt, { [PUT]: saved({ read: PUBLIC_ACL }), [UNPUBLISH]: {} });
 
     assert.strictEqual(consumer.wants(row), true);
     await run();
@@ -227,30 +220,21 @@ test('document feature state and delete flag in Eagle', async (t) => {
 
   await t.test('a deleted row whose minted create never reached Eagle is held unsent, not failed', async (tt) => {
     const rowOf = wireRow(tt, sentRow({ isDeleted: true, syncOut: unrecordedCreate }));
-    const calls = wireEagle(tt, { [GET]: { body: [] }, [PUT]: { status: 404 } });
+    const calls = wireEagle(tt, { [PUT]: { status: 404 } });
 
     const result = await run();
 
     assert.strictEqual(result.status, 'held');
-    assert.deepStrictEqual(keys(calls), [GET, PUT]);
+    assert.deepStrictEqual(keys(calls), [PUT]);
     assert.strictEqual(rowOf().syncOut.eagle.sentVersion, undefined);
   });
 
   await t.test('a deleted row whose read still holds public is not published', async (tt) => {
-    wireRow(tt, sentRow({ isDeleted: true, read: PUBLIC_ACL, echo: { read: STAFF_ACL } }));
-    const calls = wireEagle(tt, { [PUT]: {}, [PUBLISH]: {} });
+    wireRow(tt, sentRow({ isDeleted: true, read: PUBLIC_ACL }));
+    const calls = wireEagle(tt, { [PUT]: saved({ read: STAFF_ACL }), [PUBLISH]: {} });
 
     await run();
 
     assert.deepStrictEqual(keys(calls), [PUT]);
-  });
-
-  await t.test('a deleted row featured in Eagle is unfeatured, as DEMI\'s limit counts no deleted row', async (tt) => {
-    wireRow(tt, sentRow({ isDeleted: true, isFeatured: true, read: STAFF_ACL, echo: { read: STAFF_ACL, isFeatured: true } }));
-    const calls = wireEagle(tt, { [PUT]: {}, [UNFEATURE]: {} });
-
-    await run();
-
-    assert.deepStrictEqual(keys(calls), [PUT, UNFEATURE]);
   });
 });

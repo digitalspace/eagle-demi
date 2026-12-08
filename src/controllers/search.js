@@ -520,7 +520,8 @@ exports.search = async (req, res) => {
         // The chunk window is the paging unit; `pageSize` is a fetch knob here. See
         // /demi/search/deep-search/ "Chunk paging is a window".
         const chunkWindow = groupChunks.windowFor(pageSize, aiSearch.SERVICE_MAX_TOP);
-        const { items, count, meta } = await aiSearch.searchChunks({
+        // Chunks carry ids, not labels; the parent document is also the gate.
+        const { visible, docById, projById, count, meta } = await chunkQuery.searchVisibleChunks(access, {
           filter: scopedFilter,
           // No `orderby`: naming a non-sortable field is a 400. With no tiebreak, a deep chunk
           // page is unstable.
@@ -528,18 +529,8 @@ exports.search = async (req, res) => {
           keywords,
           fuzzy,
           top: chunkWindow
-        });
+        }, checks);
         noteDegraded(meta);
-
-        if (items.length === 0) {
-          // `count` rather than a bare empty answer: a page past the end of a large result set
-          // returns no rows too, and 0 there would tell the caller the index holds nothing.
-          return res.json([{ searchResults: [], count }]);
-        }
-
-        // Chunks carry ids, not labels; the parent document is also the gate.
-        const { visible, docById, projById, count: netCount } =
-          chunkQuery.checkParents(await chunkQuery.gateChunksByParent(access, items, count), checks);
 
         const mappedChunks = visible.map(chunk => {
           const parent = docById.get(String(chunk.documentId));
@@ -552,8 +543,8 @@ exports.search = async (req, res) => {
             // The DEMI project id; `project._id` below is the EAGLE ObjectId. One field per
             // id-space, never one derived from the other.
             projectId: String(chunk.projectId || ''),
-            // Same miss case as labelWithProjectNames: a chunk whose parent PROJECT is unreadable
-            // still returns, because the gate is the parent DOCUMENT above.
+            // Same miss case as labelWithProjectNames: a team or credential grant can open a
+            // document whose PROJECT the caller cannot read.
             project: eagleQuery.ref(
               (project && project.eagleId) || String(chunk.projectId || ''),
               projectName
@@ -587,7 +578,7 @@ exports.search = async (req, res) => {
           searchResults: grouped,
           // Still the PASSAGE total — `meta.countsPassages` says so, and the rows are documents.
           // Floored at `visible.length`, not `grouped.length`: one row can carry a dozen matches.
-          count: netCount
+          count
         }]);
       } catch (err) {
         // A fault is NOT "nothing matched", and the status code is the only place to say so.

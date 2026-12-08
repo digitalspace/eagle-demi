@@ -13,12 +13,15 @@ const { eagleBaseAcl } = require('../seed/transform');
 
 // The DEMI parent of an Eagle id, `{id, read, kind, name, doc}` or null. Both rows read unfiltered: a private
 // or sealed parent must still cap its Update, and systemAccess cannot see a sealed row.
-async function readParent(eagleId) {
+async function readParent(eagleId, { sentNotifications = false } = {}) {
   if (!eagleId) return null;
-  const [project, notification] = await Promise.all([
+  const [project, notificationRow] = await Promise.all([
     projects.readByEagleId(eagleId),
     notifications.readForWrite(String(eagleId))
   ]);
+  // For a read gate only: a push would store a cap that nothing widens again, and announce would email subscribers.
+  const bySentId = sentNotifications && !notificationRow;
+  const notification = bySentId ? await notifications.readForWriteByEagleId(eagleId) : notificationRow;
   const parent = pickParent(project, notification);
   if (!parent) return null;
   const doc = parent.kind === 'notification' ? notification : project;

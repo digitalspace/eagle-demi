@@ -296,8 +296,8 @@ async function park(row, reason, restored, overwritten, fields) {
  * `good` (new object, fully checked), `source` (pre-lease bytes) or `bad`. `shape` marks an
  * increment that is not the titler's; a verified undo turns it into a skip, not a review.
  */
-async function inspect(row) {
-  const { lease, inFlight } = recordOf(row);
+async function inspect(row, lease = recordOf(row).lease) {
+  const { inFlight } = recordOf(row);
   const stat = await storage.statObject(row.s3Key);
   if (stat && stat.size === inFlight.newLength && (stat.contentMd5 || bareEtag(stat.etag)) === md5Hex(inFlight.newMd5)) {
     if ((stat.contentType || null) !== (lease.contentType || null)) return { kind: 'bad', reason: 'content-type-changed' };
@@ -323,8 +323,8 @@ async function inspect(row) {
 }
 
 /** Record a verified write, end the lease and delete the backup. */
-async function finish(row, fields) {
-  const { lease, inFlight } = recordOf(row);
+async function finish(row, fields, lease = recordOf(row).lease) {
+  const { inFlight } = recordOf(row);
   const isRestore = lease.mode === 'restore';
   const done = await release(row, {
     status: isRestore ? 'restored' : 'titled',
@@ -850,4 +850,4 @@ async function report(req, res) {
   }
 }
 
-module.exports = { listPending, sweep, lease, commit, report, MAX_BYTES, MAX_GROWTH, PENDING_MAX_FETCHES };
+module.exports = { listPending, sweep, lease, commit, report, inspect, finish, originalFor, MAX_BYTES, MAX_GROWTH, PENDING_MAX_FETCHES, PUT_SKEW_MS };

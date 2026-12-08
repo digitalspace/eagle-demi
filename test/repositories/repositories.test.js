@@ -478,7 +478,7 @@ test('fetchAll and the reconcile/extraction reads it backs', async (t) => {
     // The pending pair rides along with the parent fields: the same walk clears the flag, and the
     // token it is guarded on has to come from the row this comparison was made from.
     assert.strictEqual(calls[0].spec.query.split(' FROM ')[0].replace('SELECT ', ''),
-      ['c.id', 'c._etag',
+      ['c.id', 'c._etag', 'c.read',
         ...chunks.CHUNK_PARENT_FIELDS.map(f => `c.${f}`),
         ...documents.PARENT_PENDING_FIELDS.map(f => `c.${f}`)].join(', '));
   });

@@ -124,7 +124,7 @@ function storedDocument(overrides = {}) {
   return {
     id: DOCUMENT_EAGLE_ID,
     projectId: '207',
-    read: PUBLIC_ACL,
+    read: ['staff', 'idir', 'public'],
     isPublished: true,
     typeId: TYPE_ID,
     milestoneId: MILESTONE_ID,
