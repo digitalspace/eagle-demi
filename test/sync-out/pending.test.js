@@ -249,6 +249,46 @@ test('the CLI run names a thrown ENGAGE pass and failed pending rows in one mess
     { message: 'ENGAGE checks failed: engage down; 1 row(s) not re-queued: r-1' });
 });
 
+/** Runs the CLI with `argv` over three pending projects; `sent` holds the ids of the queued messages. */
+function projectCli(t, argv, { projectEnabled = 'true' } = {}) {
+  useEnv(t, { SYNC_OUT_EAGLE_ENABLED: 'true', SYNC_OUT_EAGLE_PROJECT_ENABLED: projectEnabled });
+  t.mock.method(logger, 'info', () => {});
+  t.mock.method(logger, 'warn', () => {});
+  t.mock.method(projects, 'listSyncPending', async () => ['14', '33', '207'].map(id => ({
+    id, sourceSystem: 'track', sources: {}, eagleId: `e-${id}`, syncVersion: 3,
+    syncOut: { eagle: { status: 'sent', sentVersion: 2, mintedId: `e-${id}` } }
+  })));
+  const sent = [];
+  t.mock.method(queues, 'queueClientFor', () => ({ sendMessage: async (body) => { sent.push(JSON.parse(body).id); } }));
+  return { sent, done: run(parseArgs(['--kind', PROJECT, ...argv])) };
+}
+
+test('--repair --id queues only the named rows', async (t) => {
+  const { sent, done } = projectCli(t, ['--repair', '--id', '14', '--id', '207']);
+  await done;
+  assert.deepStrictEqual(sent, ['14', '207']);
+});
+
+test('an --id not on the pending list fails the run, is named, and no row is queued', async (t) => {
+  const { sent, done } = projectCli(t, ['--repair', '--id', '14', '--id', '999']);
+  await assert.rejects(done, /not on the pending list, so nothing was queued: 999$/);
+  assert.deepStrictEqual(sent, []);
+});
+
+test('--repair --id with the kind switched off names only the chosen rows as not re-queued', async (t) => {
+  const { done } = projectCli(t, ['--repair', '--id', '33'], { projectEnabled: 'false' });
+  await assert.rejects(done, { message: '1 row(s) not re-queued: 33' });
+});
+
+test('the CLI refuses --id without a value, which would otherwise repair every row', () => {
+  assert.throws(() => parseArgs(['--kind', PROJECT, '--repair', '--id']), /--id needs a row id/);
+  assert.throws(() => parseArgs(['--kind', PROJECT, '--repair', '--id', '']), /--id needs a row id/);
+});
+
+test('the CLI refuses --id for comment periods', () => {
+  assert.throws(() => parseArgs(['--kind', KIND, '--repair', '--id', 'cp-native-1']), /--id does not work with --kind commentPeriod/);
+});
+
 test('the CLI refuses a kind sync-out does not register', () => {
   assert.throws(() => parseArgs(['--kind', 'nope']), /usage/);
 });
