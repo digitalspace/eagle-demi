@@ -2,7 +2,7 @@
 
 /**
  * Sets parked pdf-title rows whose live file is the verified titled file to `titled`, as the worker would.
- * Dry run unless `--live`. Usage: /demi/documents/pdf-titles/ "Restore one document". Runs on the devbox via `demi-run`.
+ * Dry run unless `--live`. Usage: /demi/documents/pdf-titles-operations/ "Clear a parked document". Runs on the devbox via `demi-run`.
  */
 
 const util = require('node:util');

@@ -2,7 +2,7 @@
 
 const { logger } = require('../utils/logger');
 const { writeGuarded } = require('../helpers/etag-write');
-const { heldSealed } = require('../helpers/access-sql');
+const { heldSealed, systemAccess } = require('../helpers/access-sql');
 const { constrainToProject, DELETED_CEILING } = require('../repositories/documents');
 
 /**
@@ -41,23 +41,63 @@ function keepSeal(item, current) {
   return { ...item, read: current.read, isPublished: current.isPublished, sealedAt: current.sealedAt };
 }
 
+/** The row one try stores over `current`, or null when a newer push has already landed there. */
+async function pushedRow(build, current, { pushedAt = null, pushedAtField = PUSHED_AT_FIELD } = {}) {
+  if (isStalePush(pushedAt, current, pushedAtField)) return null;
+  return keepSeal(stampPush(await build(current), pushedAt, current, pushedAtField), current);
+}
+
 /**
  * Write the row; `build(current)` and the `pushedAt` check run per try against the row that try read.
  * `pushedAtField` names the stamp, so ENGAGE and Eagle each order their own pushes. `conflict` once every try lost.
  */
-async function upsertWithRetry(repo, build, readExisting,
-  { pushedAt = null, pushedAtField = PUSHED_AT_FIELD } = {}) {
+async function upsertWithRetry(repo, build, readExisting, options) {
   const existing = await readExisting();
 
   return writeGuarded({
     existing,
     reread: readExisting,
     attempt: async (current) => {
-      if (isStalePush(pushedAt, current, pushedAtField)) return { ignored: 'stale', existing: current };
-      const item = keepSeal(stampPush(await build(current), pushedAt, current, pushedAtField), current);
+      const item = await pushedRow(build, current, options);
+      if (!item) return { ignored: 'stale', existing: current };
       return { saved: await repo.upsert(item, current), existing: current };
     }
   });
+}
+
+const isPublic = (row) => Boolean(row) && row.read.includes('public');
+
+/**
+ * Close a row just stored as public in a partition it was not in before, if its parent has closed: that parent's
+ * cascade may have run too early to see it. `build` must read the parent. `options` as for `upsertWithRetry`.
+ * @returns {Promise<object>} the row as stored now
+ * @throws when every try to close it lost its race, so the sender sends it again
+ */
+async function closeUnderClosedParent(repo, build, saved, options) {
+  if (!isPublic(saved)) return saved;
+  const parentId = saved[repo.PARTITION_FIELD];
+  const checked = await writeGuarded({
+    existing: saved,
+    reread: () => repo.getById(systemAccess(), saved.id, parentId),
+    attempt: async (current) => {
+      // Gone or already closed: whoever did that settled it.
+      if (!isPublic(current)) return { row: current || saved };
+      const item = await pushedRow(build, current, options);
+      if (!item || isPublic(item)) return { row: current };
+      // A row another writer took over since keeps its fields and only loses `public`.
+      const next = current.sourceSystem === saved.sourceSystem
+        ? item
+        : { ...current, read: constrainToProject(current.read, item.read), isPublished: false };
+      const row = await repo.upsert(next, current);
+      logger.warn('[Domain] new public row closed, its parent closed while it was written',
+        { container: repo.CONTAINER, id: row.id, parentId });
+      return { row };
+    }
+  });
+  if (checked.status === 'conflict') {
+    throw new Error(`${repo.CONTAINER} ${saved.id} is public under a closed parent, and every write to close it lost its race`);
+  }
+  return checked.row;
 }
 
 const demiOwned = (row) => Boolean(row) && row.sourceSystem === 'demi';
@@ -96,6 +136,7 @@ module.exports = {
   stampPush,
   keepSeal,
   upsertWithRetry,
+  closeUnderClosedParent,
   upsertKeepingDemiRows,
   underDeleteCeiling
 };

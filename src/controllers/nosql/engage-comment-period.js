@@ -16,8 +16,8 @@ const syncOut = require('../../sync-out');
 const { COMMENT_PERIOD, nextSyncVersion } = require('../../sync-out/kinds');
 const { logger } = require('../../utils/logger');
 const { auditEvent } = require('../../utils/audit');
-const { upsertWithRetry } = require('../../domain/eagle-push');
-const { cascadeToComments } = require('./comment-period');
+const { upsertWithRetry, closeUnderClosedParent } = require('../../domain/eagle-push');
+const { cascadeToComments, parentNow } = require('./comment-period');
 const { levelOfRead, systemAccess } = require('../../helpers/access-sql');
 
 const LABEL = '[ENGAGE Comment Period Controller]';
@@ -171,6 +171,40 @@ function engageItem({ engagementId, engagement, trackingId, start, end }, parent
   };
 }
 
+/**
+ * Remove the copy a project move leaves in its old partition, this push's or one an earlier push failed to remove.
+ * A failure is logged, not thrown: `movedFromProjectId` stays on the row, so the next push tries again.
+ */
+async function removeOldCopies(engagementId, existing, saved) {
+  const partitions = new Set([saved.movedFromProjectId, existing.movedFromProjectId].filter(Boolean));
+  // A move back writes the row where the older marker points.
+  partitions.delete(saved.projectId);
+  for (const from of partitions) {
+    const fields = { id: saved.id, engagementId, from, to: saved.projectId };
+    try {
+      const removed = await commentPeriods.deleteById(saved.id, from);
+      if (removed) logger.info(`${LABEL} old partition copy removed after a project move`, fields);
+    } catch (err) {
+      logger.error(`${LABEL} old partition copy not removed after a project move`, { ...fields, error: err.message, stack: err.stack });
+    }
+  }
+}
+
+/**
+ * Check a row that is new in its project, then queue it, so sync-out normally reads the row as the check left it.
+ * A check that throws queues the row too: the write has landed, and nothing says ENGAGE pushes again.
+ */
+async function checkAndQueue(build, first, { isNew, ...options }) {
+  let saved = first;
+  let queued;
+  try {
+    if (isNew) saved = await closeUnderClosedParent(commentPeriods, build, first, options);
+  } finally {
+    queued = await syncOut.enqueueQuietly(saved, { kind: COMMENT_PERIOD });
+  }
+  return { saved, queued };
+}
+
 function refuseStale(req, res, { engagementId, pushedAt, current }) {
   const { engagePushedAt } = current;
   logger.info(`${LABEL} engage push refused, a newer push already landed`,
@@ -212,14 +246,12 @@ async function upsertFromEngage(req, res) {
       });
     }
 
+    const build = async (current) =>
+      engageItem(push, await parentNow(engagement.projectId, push.trackingId, parent), current);
+    const options = { pushedAt, pushedAtField: PUSHED_AT_FIELD };
     let written;
     try {
-      written = await upsertWithRetry(
-        commentPeriods,
-        (current) => engageItem(push, parent, current),
-        () => readTarget(push, parent.id),
-        { pushedAt, pushedAtField: PUSHED_AT_FIELD }
-      );
+      written = await upsertWithRetry(commentPeriods, build, () => readTarget(push, parent.id), options);
     } catch (err) {
       if (err.refusal !== TRACKING_ID_CLAIMED) throw err;
       logger.warn(`${LABEL} tracking id already tied to another engagement`,
@@ -237,21 +269,14 @@ async function upsertFromEngage(req, res) {
     }
     if (written.ignored) return refuseStale(req, res, { engagementId, pushedAt, current: written.existing });
 
-    const { saved, existing } = written;
-    logUrlJoin(push, existing, saved);
-    const queued = await syncOut.enqueueQuietly(saved, { kind: COMMENT_PERIOD });
-    // Same partition move as the Eagle mirror: Cosmos leaves the old row behind. The new row is marked,
-    // so a copy this fails to remove reads as a half-finished move, not a duplicate.
-    if (existing && String(existing.projectId) !== saved.projectId) {
-      try {
-        await commentPeriods.deleteById(existing.id, existing.projectId);
-      } catch (err) {
-        logger.error(`${LABEL} old partition copy not removed after a project move`,
-          { id: saved.id, engagementId, from: existing.projectId, to: saved.projectId, error: err.message, stack: err.stack });
-      }
-    }
+    const { saved: first, existing } = written;
+    logUrlJoin(push, existing, first);
+    // Before the check, which can throw: the old copy would stay public under the old project.
+    if (existing && first.movedFromProjectId) await removeOldCopies(engagementId, existing, first);
+    const isNew = !existing || String(existing.projectId) !== first.projectId;
+    const { saved, queued } = await checkAndQueue(build, first, { isNew, ...options });
     // Comments carry their own `read[]`, so a period that changed level re-derives them, as the mirror does.
-    const moved = existing && levelOfRead(existing.read) !== levelOfRead(saved.read);
+    const moved = existing && [first, saved].some(row => levelOfRead(existing.read) !== levelOfRead(row.read));
     const cascadeError = moved ? await cascadeToComments(saved) : null;
 
     auditEvent(req, {
