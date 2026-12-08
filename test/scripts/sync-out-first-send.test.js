@@ -520,7 +520,7 @@ test('a notification document with no source fails with --eagle-notification-doc
   const { report } = await setUp(t, { rows: [row('document', 'd-1', NOTICE_FILE)] }).check(args.kind, args);
 
   assert.deepStrictEqual(report[WOULD_FAIL].map(entry => [entry.id, entry.reason]),
-    [['d-1', 'documentSource is required under a notification']]);
+    [['d-1', 'documentSource is required under a project notification']]);
 });
 
 test('documents come from all three lists once each, read in full, and sealed ones are only counted', async (t) => {

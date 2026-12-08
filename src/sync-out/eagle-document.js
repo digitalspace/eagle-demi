@@ -172,7 +172,7 @@ const storedBodyFor = (row, parent) => ({
   documentFileName: row.documentFileName || row.displayName || path.posix.basename(row.s3Key),
   internalExt: internalExtOf(row),
   passedAVCheck: row.scanStatus === 'clean',
-  ...(typeof row.documentSource === 'string' && row.documentSource ? { documentSource: row.documentSource } : {}),
+  ...(row.documentSource ? { documentSource: row.documentSource } : {}),
   ...authorFor(row, parent)
 });
 

@@ -191,14 +191,16 @@ test('the dry run result', async (t) => {
     assert.deepStrictEqual([result.status, result.created, result.after.documentSource], ['sent', true, '']);
   });
 
-  const NO_SOURCE = 'documentSource is required under a notification';
+  const NO_SOURCE = 'documentSource is required under a project notification';
   for (const [name, stored, reason] of [
     ['a notification document with a null source', { ...underNotification, documentSource: null }, NO_SOURCE],
     ['a notification document with no source field', underNotification, NO_SOURCE],
     ['a project source under a notification', { ...underNotification, documentSource: 'PROJECT' },
-      'documentSource PROJECT does not fit a notification parent'],
+      'documentSource PROJECT does not fit a ProjectNotification parent'],
     ['a notification source under a project', ROWS[DOCUMENT]({ documentSource: 'PROJECT-NOTIFICATION', isFeatured: false }),
-      'documentSource PROJECT-NOTIFICATION does not fit a project parent']
+      'documentSource PROJECT-NOTIFICATION does not fit a Project parent'],
+    ['a source eagle-api does not know', ROWS[DOCUMENT]({ documentSource: 'OTHER', isFeatured: false }),
+      'documentSource must be one of PROJECT, PROJECT-NOTIFICATION, COMMENT, UPDATE']
   ]) {
     await t.test(`fails with the option for ${name}`, async (tt) => {
       wireWorld(tt);
