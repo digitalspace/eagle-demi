@@ -38,6 +38,21 @@ test('a tie on level keeps the group listed first', () => {
   assert.strictEqual(levels.epic_track.displayName, 'Named');
 });
 
+test('an app\'s own group does not take the level or tile from a subgroup at the same level', () => {
+  const levels = model.appLevels([
+    group('/COMPLIANCE', { level: '0' }),
+    group('/COMPLIANCE/VIEWER', { level: '0', display_name: 'Viewer' })
+  ]);
+  assert.strictEqual(levels.epic_compliance.groupPath, 'COMPLIANCE/VIEWER');
+  assert.ok(model.tileApps(levels).some(app => app.name === 'epic_compliance'));
+});
+
+test('a level on an app\'s own group alone gives no level and no tile', () => {
+  const levels = model.appLevels([group('/COMPLIANCE', { level: '3', display_name: 'Compliance' })]);
+  assert.strictEqual(levels.epic_compliance, undefined);
+  assert.ok(!model.tileApps(levels).some(app => app.name === 'epic_compliance'));
+});
+
 test('tiles are the apps with a named level plus the public apps', () => {
   const names = model.tileApps({ epic_track: { level: 1, displayName: 'User' }, epic_submit: { level: 2, displayName: null } })
     .map(app => app.name);

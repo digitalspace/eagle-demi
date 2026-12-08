@@ -67,8 +67,8 @@ const post = async (app, user = CALLER) => {
 };
 
 test('the catalog leaves out unrequestable apps and marks each app accessed, pending or not requested', async (t) => {
-  // A numeric level with no display name still counts as access.
-  setup(t, { groups: [group('TRACK/EAO_VIEWER', { level: '1' }), group('SUBMIT', {})] });
+  // A subgroup's numeric level with no display name still counts as access; a level on the app's own group does not.
+  setup(t, { groups: [group('TRACK/EAO_VIEWER', { level: '1' }), group('SUBMIT', { level: '1', display_name: 'Submit' })] });
   assert.strictEqual((await post('epic_public')).statusCode, 201);
 
   const res = mockRes();
@@ -80,8 +80,7 @@ test('the catalog leaves out unrequestable apps and marks each app accessed, pen
     epic_track: 'accessed',
     epic_public: 'pending',
     epic_submit: 'not_requested',
-    epic_engage: 'not_requested',
-    epic_centre: 'not_requested'
+    epic_engage: 'not_requested'
   });
   assert.deepStrictEqual(Object.keys(res.body[0]), ['name', 'title', 'description', 'status']);
 });
@@ -95,10 +94,10 @@ test('a Keycloak failure on the catalog answers 502', async (t) => {
   assert.ok(res.body.error);
 });
 
-test('epic_compliance, document_search and intranet take no request', async (t) => {
+test('an app outside the request catalog takes no request', async (t) => {
   const { store } = setup(t);
   const sent = recordMail(t);
-  for (const app of ['epic_compliance', 'document_search', 'intranet', 'eagle_centre']) {
+  for (const app of ['epic_compliance', 'epic_centre', 'document_search', 'intranet', 'eagle_centre']) {
     const res = await post(app);
     assert.strictEqual(res.statusCode, 400, app);
     assert.ok(res.body.error, app);
