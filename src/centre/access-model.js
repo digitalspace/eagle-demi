@@ -28,8 +28,8 @@ function levelOf(group) {
 }
 
 /**
- * Per app, the user's group with the highest numeric level (C1). Hidden groups count here; a tie keeps
- * the group listed first. Returns `{ [appName]: { level, displayName, groupName, groupPath } }`.
+ * Per app, the user's subgroup with the highest numeric level; a level on the app's own group never
+ * counts, as in EPIC.centre. Hidden subgroups count, and a tie keeps the one listed first.
  */
 function appLevels(groups) {
   const best = {};
@@ -37,8 +37,9 @@ function appLevels(groups) {
     const level = levelOf(group);
     if (level === null) continue;
     const path = pathOf(group);
-    const app = BY_GROUP.get(path.split('/')[0]);
-    if (!app || (best[app.name] && level <= best[app.name].level)) continue;
+    const [appGroup, subgroup] = path.split('/');
+    const app = BY_GROUP.get(appGroup);
+    if (!app || !subgroup || (best[app.name] && level <= best[app.name].level)) continue;
     best[app.name] = { level, displayName: attr(group, 'display_name') || null, groupName: group.name || null, groupPath: path };
   }
   return best;

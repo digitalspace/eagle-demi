@@ -24,7 +24,7 @@ const APPS = Object.freeze([
   app('document_search', 'Document Search', 'Search EAO project documents.',
     { test: 'https://test.projects.eao.gov.bc.ca/search' }, { isPublic: true }),
   app('epic_track', 'EPIC.track', 'Project work plans, phases and time limits.',
-    { test: 'https://epictrack-web-c8b80a-test.apps.gold.devops.gov.bc.ca' },
+    { test: 'https://eao-test.apps.gold.devops.gov.bc.ca/track' },
     restricted('TRACK', 'TRACK/INSTANCE_ADMIN', 'epictrack-web')),
   app('epic_public', 'EPIC.public', 'Public project information.',
     { test: 'https://test.projects.eao.gov.bc.ca/admin/' },
@@ -37,10 +37,11 @@ const APPS = Object.freeze([
     restricted('ENGAGE', 'ENGAGE/EAO_IT_ADMIN', 'epic-engage')),
   app('intranet', 'Intranet', 'The EAO intranet.',
     { test: 'https://test.intranet.gov.bc.ca/eao' }, { isPublic: true }),
-  // Its admin group is the DST admin: admin of every app for most actions.
+  // Its admin group is the DST admin: admin of every app for most actions. EPIC.centre takes no
+  // requests for itself.
   app('epic_centre', 'EPIC.centre', 'The EPIC.centre staff launchpad.',
     { test: 'https://eao-test.apps.gold.devops.gov.bc.ca' },
-    restricted('CENTRE', 'CENTRE/SUPER_USER', 'epic-centre')),
+    restricted('CENTRE', 'CENTRE/SUPER_USER', 'epic-centre', false)),
   // Inactive: this is the app that shows the list, so it has no tile; it still records logins.
   app('eagle_centre', 'eagle-centre', 'EAO staff app.',
     { test: 'https://eagle-centre-test-cubshzbydzescra2.a02.azurefd.net' }, { active: false })

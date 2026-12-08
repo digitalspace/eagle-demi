@@ -785,8 +785,9 @@ paths:
       description: >-
         The caller's launchpad tiles, with their own last login, saved order and bookmarks. Any IDIR
         login from an allowed client; no realm role needed. With the Keycloak read client set, the
-        tiles are the active apps where the caller holds a group with a numeric level and a display
-        name, plus the public apps. Without it, every active app is listed with access "unknown".
+        tiles are the active apps where the caller's highest-level subgroup of the app has a display
+        name, plus the public apps. A level on the app's own group does not count. Without the read
+        client, every active app is listed with access "unknown".
       security:
         - BearerAuth: []
       responses:
@@ -814,7 +815,7 @@ paths:
                     accessLevel:
                       type: string
                       nullable: true
-                      description: Display name of the caller's highest-level group in the app; null when none.
+                      description: Display name of the caller's highest-level subgroup of the app; null when none.
                     access:
                       type: string
                       enum: [granted, public, unknown]
@@ -1019,8 +1020,8 @@ paths:
       summary: Apps the caller can ask to join, with the state of each
       description: >-
         Every app that takes access requests, with the caller's status: accessed when they hold a
-        group with a level in it, pending when a request is open, else not_requested. Needs the
-        Keycloak read client.
+        subgroup of the app with a level, pending when a request is open, else not_requested. Needs
+        the Keycloak read client.
       security:
         - BearerAuth: []
       responses:
