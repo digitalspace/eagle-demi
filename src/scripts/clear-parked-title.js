@@ -44,7 +44,6 @@ function refusalOf(row) {
   const record = row.pdfTitle || {};
   if (record.lease) return 'lease-held';
   if (record.status !== 'needs-review' || !record.inFlight) return 'not-parked';
-  if (record.inFlight.refusal) return 'refusal-recorded';
   // Negated so a missing or unreadable expiry counts as open.
   if (!(Date.now() >= Date.parse(record.inFlight.putExpiresAt) + PUT_SKEW_MS)) return 'put-window-open';
   if (!originalFor(row)) return 'no-original';

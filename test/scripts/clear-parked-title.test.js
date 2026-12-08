@@ -10,7 +10,7 @@ const documents = require('../../src/repositories/documents');
 const storage = require('../../src/storage');
 const { logger } = require('../../src/utils/logger');
 const { run, main } = require('../../src/scripts/clear-parked-title');
-const { KEY, BACKUP, ORIGINAL, TITLED, ID, clone, world, titleOnce } = require('../helpers/pdf-title-world');
+const { KEY, BACKUP, ORIGINAL, TITLED, ID, ID2, clone, world, titleOnce } = require('../helpers/pdf-title-world');
 
 const ARGS = ['--project', 'p1', '--ids', ID];
 
@@ -88,6 +88,26 @@ test('a row changed between read and save is refused as row-changed and its back
   assert.deepEqual(await run({ project: 'p1', ids: [ID], live: true }), { [ID]: 'refused: row-changed' });
   assert.equal(w.row().pdfTitle.status, 'needs-review');
   assert.deepEqual(w.calls.removes, []);
+});
+
+test('a refusal recorded inside the PUT window does not stop a verified titled file, as in settle', async (t) => {
+  const w = await parkedWorld(t);
+  w.row().pdfTitle.inFlight.refusal = {
+    reason: 'check-failed', shape: true, retry: true, restored: false, overwritten: null, at: new Date().toISOString()
+  };
+
+  assert.deepEqual(await run({ project: 'p1', ids: [ID], live: true }), { [ID]: 'cleared' });
+  assert.equal(w.row().pdfTitle.status, 'titled');
+});
+
+test('a batch with one clearable and one refused id reports both and exits 1', async (t) => {
+  await parkedWorld(t);
+  t.mock.method(cosmos, 'initCosmosClient', () => {});
+  const lines = () => [...logger.info.mock.calls, ...logger.warn.mock.calls].map(call => call.arguments[0]);
+
+  assert.equal(await main(['--project', 'p1', '--ids', `${ID},${ID2}`], { STORAGE_BACKEND: 'minio' }), 1);
+  assert.ok(lines().some(line => line.endsWith(`${ID} would clear`)));
+  assert.ok(lines().some(line => line.endsWith(`${ID2} refused: not-found`)));
 });
 
 test('a backup delete that fails reports backup-left and exits 1', async (t) => {
