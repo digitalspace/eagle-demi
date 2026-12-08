@@ -19,6 +19,11 @@ const { moveToQuarantine } = require('./blobs');
 const { indexDocumentsNow } = require('../search/document-query');
 const { capRead, levelOfRead, readForLevel, systemAccess } = require('../helpers/access-sql');
 const { parentOf } = require('../helpers/parent-admit');
+const { writeGuarded } = require('../helpers/etag-write');
+
+// `publishRefused` for a notification parent too.
+const NOT_PUBLIC = 'project-not-public';
+const isPublic = parent => Boolean(parent) && levelOfRead(parent.read) === 4;
 
 /**
  * Read fields to settle, capped at the parent (project or notification) as it is now, and below
@@ -35,15 +40,16 @@ async function releaseAccess(row) {
   }
   const fields = {};
   if (Array.isArray(row.requestedRead)) {
+    const own = levelOfRead(row.requestedRead) === 4 ? readForLevel(3) : row.requestedRead;
     // The system read skips a sealed parent too; a request already sealed stays sealed.
-    const sealed = levelOfRead(row.requestedRead) === 0 ? row.requestedRead : [];
-    const capped = parent ? capRead(row.requestedRead, parent.read) : sealed;
-    Object.assign(fields, { read: levelOfRead(capped) === 4 ? readForLevel(3) : capped, isPublished: false });
+    const sealed = levelOfRead(own) === 0 ? own : [];
+    const read = parent ? capRead(own, parent.read) : sealed;
+    Object.assign(fields, { read, isPublished: false });
+    // The project cascade reopens a row from `ownRead`; one that met the pending row stored its empty `read` there.
+    if (parent && (row.ownRead || levelOfRead(read) < levelOfRead(own))) fields.ownRead = own;
   }
-  const publicParent = Boolean(parent) && levelOfRead(parent.read) === 4;
-  // 'project-not-public' is the API value for a notification parent too.
-  if (wantsPublish && !publicParent) fields.publishRefused = 'project-not-public';
-  return { fields, publish: wantsPublish && publicParent };
+  if (wantsPublish && !isPublic(parent)) fields.publishRefused = NOT_PUBLIC;
+  return { fields, publish: wantsPublish && isPublic(parent) };
 }
 
 /** The row's own key, else `<projectId>/<32 hex>.<ext>`, the shape the upload controller writes. */
@@ -104,23 +110,51 @@ async function copyToStore(client, id, { nrs, key, stat, etag }) {
   return { fileSize: bytes, uploadSha256: hash.digest('hex') };
 }
 
+/** Whether `row` was deleted, closed or rejected since the release read it as `before`. */
+const withheldSince = (before, row) => !row || row.isDeleted === true || row.levelHeldAt !== before.levelHeldAt ||
+  (row.eaoStatus === 'Rejected' && before.eaoStatus !== 'Rejected');
+
+/** One try of the publish, judged on the stored row `current` and guarded on its etag. */
+async function tryPublish(before, current) {
+  if (withheldSince(before, current)) return { status: 'withheld' };
+  // Read after the row: a project cascade this read misses has yet to patch the row, so one of the two sees the other.
+  if (!isPublic(await parentOf(systemAccess(), current.projectId))) return { status: NOT_PUBLIC };
+  await documents.setPublished(current.id, current.projectId, 4,
+    { levelHeldAt: documents.levelHoldAfter(current, 4, null), etag: current._etag });
+  return { status: 'published', from: levelOfRead(current.read) };
+}
+
+async function recordRefusal(row, reason, store) {
+  await quietly('publish refusal record', row, async () => {
+    if (!(await store.markPublishRefused(row, reason))) {
+      logger.warn('[intake] publish refusal not recorded; the row is no longer released', { documentId: row.id });
+    }
+  });
+}
+
 /**
- * Publish a released row its uploader asked to publish, as `setLevel` does, with a system audit row.
- * A failed publish leaves the row at its capped level with `publishRefused` saying so.
+ * Publish a released row its uploader asked to publish, with a system audit row. A publish that fails or loses
+ * every try leaves the row at its capped level with `publishRefused` saying so.
  */
-async function publish(row, settledRead, store) {
+async function publish(row, store) {
+  const reread = () => store.findById(row.id);
+  let result;
   try {
-    await documents.setPublished(row.id, row.projectId, 4,
-      { levelHeldAt: documents.levelHoldAfter({ ...row, read: settledRead }, 4, null) });
+    result = await writeGuarded({
+      existing: await reread(), reread, attempt: current => tryPublish(row, current),
+      onLost: (_current, attempt) => logger.warn('[intake] row changed during publish on release', { documentId: row.id, attempt })
+    });
+    if (result.status === 'conflict') throw new Error('the row changed on every try');
   } catch (err) {
     logger.error('[intake] publish on release failed; the row stays at its capped level', {
       documentId: row.id, error: err.message, stack: err.stack
     });
-    await quietly('publish refusal record', row, async () => {
-      if (!(await store.markPublishRefused(row, 'publish-failed'))) {
-        logger.warn('[intake] publish refusal not recorded; the row is no longer released', { documentId: row.id });
-      }
-    });
+    await recordRefusal(row, 'publish-failed', store);
+    return;
+  }
+  if (result.status !== 'published') {
+    logger.warn('[intake] publish on release dropped', { documentId: row.id, reason: result.status });
+    if (result.status === NOT_PUBLIC) await recordRefusal(row, NOT_PUBLIC, store);
     return;
   }
   audit.auditEvent(null, {
@@ -129,7 +163,7 @@ async function publish(row, settledRead, store) {
     targetId: row.id,
     projectId: row.projectId,
     detail: {
-      from: levelOfRead(settledRead), to: 4, confirmed: false,
+      from: result.from, to: 4, confirmed: false,
       reason: 'publish on upload', requestedBy: row.publishRequestedBy ?? null
     }
   });
@@ -158,6 +192,29 @@ async function afterRelease(saved) {
   await indexDocumentsNow([saved]);
   await quietly('sync-out enqueue', saved, () => syncOut.enqueueQuietly(saved, { kind: DOCUMENT }));
   await quietly('extraction enqueue', saved, () => extraction.enqueueExtraction(saved, 'intake'));
+}
+
+/** One try of the release write, capped at the parent read after `current` (as in `tryPublish`) and guarded on its etag. */
+async function trySettle(current, fields, store) {
+  if (!current) return { status: 'raced' };
+  const access = await releaseAccess(current);
+  const settled = await store.settle(current, { ...fields, ...access.fields }, { etag: current._etag });
+  return { status: settled ? 'released' : 'raced', row: current, publish: access.publish };
+}
+
+/** Throws when every try lost: the row stays pending with its upload in place, and the next sweep releases it. */
+async function settleRelease(row, fields, store) {
+  const result = await writeGuarded({
+    existing: row,
+    reread: async () => {
+      const stored = await store.findById(row.id);
+      return stored && stored.scanStatus === 'pending' ? stored : null;
+    },
+    attempt: current => trySettle(current, fields, store),
+    onLost: (_current, attempt) => logger.warn('[intake] row changed during release', { documentId: row.id, attempt })
+  });
+  if (result.status === 'conflict') throw new Error('the row changed on every try to release it; it stays pending');
+  return result;
 }
 
 /** `listed` is the pending listing's few columns; what the uploader asked for is on the full row. */
@@ -195,16 +252,15 @@ async function release(listed, scan, deps) {
     });
     return { outcome: 'stale', sizeBytes: stat.size };
   }
-  const access = await releaseAccess(row);
-  const settled = await store.settle(listed, {
+  const released = await settleRelease(row, {
     scanStatus: 'clean', scanResult: scan.result, scannedAt: scan.scannedAt, scanSizeBytes: stat.size,
-    s3Key: key, ...copied, ...(stat.contentType ? { mimeType: stat.contentType } : {}), ...access.fields
-  });
-  if (!settled) {
+    s3Key: key, ...copied, ...(stat.contentType ? { mimeType: stat.contentType } : {})
+  }, store);
+  if (released.status === 'raced') {
     logger.warn('[intake] row settled by another writer while releasing', { documentId: listed.id, key });
     return { outcome: 'raced', sizeBytes: stat.size };
   }
-  if (access.publish) await publish(row, access.fields.read || row.read || [], store);
+  if (released.publish) await publish(released.row, store);
   await client.removeObject(listed.id);
   await afterRelease(await store.findById(listed.id));
   return { outcome: 'clean', sizeBytes: stat.size };
