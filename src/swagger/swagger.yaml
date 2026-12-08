@@ -2547,9 +2547,10 @@ paths:
       summary: Get a project's stored AI summary
       description: >-
         The per-project summary generated offline and stored, not computed on request — nothing
-        here calls a model. Privileged only, like `/api/search/summary`, and gated on the PROJECT:
-        a caller who gets 404 from `GET /api/projects/{id}` gets 404 here. Returns
-        `{"summary": null, "reason": "disabled"}` while `SUMMARY_ENABLED` is off.
+        here calls a model. Privileged only, like `/api/search/summary`, and gated on the project
+        and on every DEMI document the record names: a caller who gets 404 from
+        `GET /api/projects/{id}`, or who cannot read one of those documents in this project, gets
+        404 here. Returns `{"summary": null, "reason": "disabled"}` while `SUMMARY_ENABLED` is off.
       security:
         - ApiKeyAuth: []
         - BearerAuth: []
@@ -2569,16 +2570,20 @@ paths:
           description: Unauthorized.
         '404':
           description: >-
-            Project not found, or `{"error": "no_summary"}` when the project has no stored record —
-            which includes a record whose `sourceAccess` is not `public`, since one written before
-            the generator filtered its sources may cite documents this caller cannot read.
+            Project not found, or `{"error": "no_summary"}` when the project has no stored record or
+            the record is withheld. A record is withheld when its `sourceAccess` is not `public`, or
+            when it names a DEMI document this caller cannot read in this project, for example one
+            closed, deleted or moved since the record was generated. In the second case the record is
+            returned again once the caller can read every document it names. To replace a withheld
+            record, regenerate the whole summary, not one `--section`: a generator that gets this
+            404 would store a record holding only that section.
     put:
       summary: Store a project's AI summary
       description: >-
         The generator's write (`npm run ai:project-summary -- --project <id> --live`). The stored
         `id` and `projectId` come from the resolved project, not from the body. `sourceAccess` must
-        be `public`: the record is read back under the project's ACL alone, so it may only cite
-        documents an anonymous caller could read.
+        be `public`: the record may only cite documents an anonymous caller could read when it was
+        generated. The GET checks the project and each named DEMI document again.
       security:
         - ApiKeyAuth: []
         - BearerAuth: []
@@ -5661,8 +5666,8 @@ paths:
         Move a document on the row plane (docs/rbac-architecture.md §1, "Widening is an act").
         A widen past the project's own level is stored as the document's own level (`ownRead`)
         and takes effect on the document and its search entry when the project opens. The extracted
-        text keeps the project's level, so full-text search, passages and summaries miss it until the
-        same level is sent here again after the project opens (level 4 for a public document). A
+        text follows on its own: full-text search, passages and summaries find it once the re-stamp
+        queue and one search indexer run have finished, with no second request. A
         project notification parent does not cap; while
         the caller cannot read the notification, every read hides the document, except
         `GET /api/documents/{id}/download` of a public one. At level 2 or below,
@@ -5730,7 +5735,9 @@ paths:
           description: Document not found, or deleted (before or during the move).
         '409':
           description: >-
-            A widen of a document whose parent (project or project notification) does not exist.
+            A widen of a document whose parent (project or project notification) does not exist, or
+            the document kept changing while the move was applied. In the second case nothing was
+            written: read the document again and retry.
 
   /api/documents/{id}/chunks:
     post:
@@ -5957,7 +5964,9 @@ paths:
         '404':
           description: Document not found.
         '409':
-          description: Publish of a document whose parent does not exist.
+          description: >-
+            Publish of a document whose parent does not exist, or the document kept changing while
+            the request was applied. In the second case nothing was written: read it again and retry.
 
   /api/bulk-downloads:
     post:

@@ -115,8 +115,16 @@ A comment period or document under a `ProjectNotification` keeps its own read un
 
 Document readers (list, detail, chunks, search, count, suggest, passages, summaries and bulk
 downloads) hide a document under a notification while the caller cannot read its notification,
-because the notification's `read` decides. A credential naming the document, or a project-scope
-credential naming the notification, still opens it.
+because the notification's `read` decides. A hidden notification hides records filed under its DEMI
+id and under its Eagle id. A credential naming the document, or a project-scope credential naming
+the notification, still opens it.
+
+Chunk reads and text search also hide the chunks of a project the caller cannot read, whatever the
+chunk's own `read` holds. A credential that names the project or the document still opens them. A team
+member keeps the team-level chunks of a project row it cannot read.
+
+A stored project summary answers 404 `no_summary` when it names a document of the project that the
+caller cannot read, because its facts and text cite those documents.
 
 The file link `GET /api/documents/{id}/download` is the one exception: it opens a document whose own
 `read` holds `public`, so a link staff copied works while the notification is unpublished. Any other

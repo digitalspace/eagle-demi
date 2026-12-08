@@ -243,8 +243,10 @@ DEMI parent row to hang it off. Those ids are reported under `unresolvedParent` 
 2026-09-07: 29 periods under 20 unpublished projects, every one of them previously counted as push
 drift.
 
-The gate is the seed's own `documentAdmission`, so a period whose parent is a published
-`ProjectNotification` resolves and is expected in DEMI, exactly as a document under one is. Both
+The gate is the seed's own `documentAdmission`, so a period whose parent is a `ProjectNotification`
+resolves and is expected in DEMI, exactly as a document under one is. The parent is a notification
+Eagle lists, or one created in DEMI and sent to Eagle. A period naming the Eagle id of a DEMI-created
+notification resolves to that notification's DEMI id, unless a project holds the Eagle id. Both
 sweeps read the notification partitions as well as the project ones.
 
 `--comments` walks those unresolved period ids too, so Eagle's comments under them are reported

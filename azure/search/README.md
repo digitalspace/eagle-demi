@@ -517,6 +517,29 @@ reset: the backfill's Cosmos PATCH moves `_ts` on every row it touches, which is
 schedule already watches. The data-source PUT still has to come first, or that re-pull happens
 under a `SELECT` with no such column and the high-water mark advances past it.
 
+A chunk's `read` and `isPublished` follow its document through the same re-stamp. The walk copies the
+row's effective `read`, which a project caps, never `ownRead`. `read` is not in `CHUNK_PARENT_FIELDS`
+and does not bump `CHUNK_PARENT_FIELDS_VERSION`, so facets stay available while it is re-stamped.
+
+A project that opens or closes flags each of its documents whose `read` moved, in the same patch as
+the new `read`. It queues one message for the project, and the worker queues the per-document
+message for each flagged document. A staff level move writes the chunks itself, then runs the same
+check.
+
+After every walk, `src/jobs/settle-chunks.js` re-reads the row and compares its chunks, `read`
+included. When they agree it clears the flag. When they differ it raises the flag again, and the worker
+fails that message, so the retry and poison rules above apply.
+
+A process with no `CHUNK_RESTAMP_QUEUE` queues nothing. A devbox run sets none, so a project cascade
+or a re-raised flag from it leaves its documents flagged until
+`node src/scripts/backfill-chunk-parent-fields.js --live --pending`. The backfill also compares each
+chunk's `read` with the row's and reports `aclTooNarrow`, `aclTooWide` and `aclUnknown`. It never
+patches an `aclUnknown` row, and any such row or re-raised flag makes the run exit 1.
+
+Text search hides chunks of a project or notification the caller cannot read without waiting for
+the re-stamp. The chunk filter excludes them by `projectId` and by notification id. A team member
+keeps the team-level chunks of a project it cannot read.
+
 `projectId` is one of these fields too, and not only for filtering: it is what every chunk read
 scopes access on, so a document moved from one project to another leaves its chunks answering the
 old project's roles until they are re-stamped (chunks are partitioned by `documentId` and do not

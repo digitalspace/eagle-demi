@@ -18,6 +18,11 @@ Level 2 is staff-only; use level 1 if EAO staff must not see it either. The rout
 patches the document's chunks. On a project it cascades to every document in it, and to its
 comment periods and their comments.
 
+The chunks of a project's documents follow through the re-stamp queue. Text search hides them from
+callers who cannot read the project before then: at once on the instance that took the request, and
+within 60 seconds on the others. A run with no queue, such as a devbox script, leaves the documents
+flagged until `node src/scripts/backfill-chunk-parent-fields.js --live --pending`.
+
 The narrow also stamps `levelHeldAt` on the row. While the stamp is set, an eagle-api push or a
 re-seed cannot raise the row's level, so neither undoes the takedown. A later move through the same
 route clears the stamp when it reaches level 4, or for a project when it reaches the level Eagle
