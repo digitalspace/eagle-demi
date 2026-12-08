@@ -16,7 +16,7 @@ oc apply -n 6cdc9e-test -f openshift/secret-sync/rbac-test.yaml
 
 Apply with a personal login, because the `eagle-automation` service account cannot manage `roles` or `rolebindings`. The apply fails under that context.
 
-Prod does not run the sync, so `rbac-prod.yaml` is not applied. Applying it creates the ServiceAccount, Role, RoleBinding and a long-lived token that can patch prod secrets. Apply it only as part of a prod sync rollout that adds prod rows to the sync job's mapping.
+Prod does not run the sync, so `rbac-prod.yaml` is not applied. Applying it creates the ServiceAccount, Role, RoleBinding and a long-lived token that can patch prod secrets. The mapping has no prod rows, so apply it only in a prod sync rollout that adds them, after matching the Role's names to those rows.
 
 Every Secret named in the Role must already exist in the namespace before the sync runs. The Role has no `create` verb, so a new mapping entry needs its Secret created by hand first:
 
@@ -24,7 +24,7 @@ Every Secret named in the Role must already exist in the namespace before the sy
 oc create secret generic <name> --from-literal=<key>=placeholder -n <ns>
 ```
 
-Then add the entry to the sync job's mapping and to the matching `rbac-<env>.yaml`. The sync overwrites the placeholder with the real value.
+Then add the name to the matching `rbac-<env>.yaml`, apply it as above, and only then merge the mapping entry. If the mapping lands first, the sync gets 403 on that Secret and stops the run, so later Secrets are not synced either. The sync overwrites the placeholder with the real value.
 
 ## Read the token (once)
 
