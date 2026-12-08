@@ -157,13 +157,11 @@ async function propagateProjectRead(projectId) {
 }
 
 /**
- * After an ingest, raise the pending flag and re-stamp when the parent fields moved mid-ingest: a
- * re-stamp that ran halfway reached only the chunks written so far, then cleared its flag.
- *
- * @param {object} snapshot the document row the ingest stamped its FIRST batch from
- * @param {{moved?: boolean}} [opts] the stream's latch: a value moved mid-ingest, even if it moved back
+ * A re-stamp that ran halfway through an ingest reached only the chunks written so far, then cleared
+ * its flag. A failed ingest needs this too: some of its chunks may have landed.
  */
-async function reStampParentFieldDrift(snapshot, { moved = false } = {}) {
+async function reStampParentFieldDrift(snapshot, { written, moved }) {
+  if (!written) return null;
   try {
     const current = await documents.getById(systemAccess(), snapshot.id, snapshot.projectId);
     if (!current || (!moved && !chunks.parentFieldsChanged(snapshot, current))) return null;

@@ -1326,9 +1326,6 @@ async function ingestChunksStreaming(req, res, doc, ingest, force) {
   // The values stamped onto the chunks, from the freshest read of the row this stream has done,
   // carrying the token that says how new they are.
   let parentFields = chunks.parentStampFieldsOf(doc, parentStampedAt(doc, startedAt));
-  // Whether those values ever changed mid-stream. A move and a move back leaves the batches
-  // between them wrong while both ends agree, so the end-of-ingest comparison cannot see it.
-  let parentFieldsMoved = false;
   let flushed = 0;
 
   // Flushes INSIDE the loop: one block can be megabytes and emit thousands of chunks. Returns an
@@ -1398,6 +1395,7 @@ async function ingestChunksStreaming(req, res, doc, ingest, force) {
     if (batch.length === 0) return null;
     const sending = batch;
     batch = [];
+    ingest.written = true;
     const result = await chunks.upsertBatch(systemAccess(), doc.id, sending,
       { indexed: aiSearch.indexedChunkIds, healBudget });
     if (result && result.failed) {
@@ -1415,9 +1413,9 @@ async function ingestChunksStreaming(req, res, doc, ingest, force) {
     try {
       const current = await documents.getById(systemAccess(), doc.id, doc.projectId);
       if (!current) return;
-      // Against what this stream has been STAMPING, not against the snapshot: that is what makes
-      // a move and a move back two latched changes rather than none.
-      if (chunks.parentFieldsChanged(parentFields, current)) parentFieldsMoved = true;
+      // Against what this stream has been STAMPING, not the snapshot: after a move and a move back
+      // both ends agree, but the batches between them are wrong.
+      if (chunks.parentFieldsChanged(parentFields, current)) ingest.moved = true;
       parentFields = chunks.parentStampFieldsOf(current, parentStampedAt(current, startedAt));
     } catch (err) {
       logger.warn('[Document Controller] parent fields could not be refreshed mid-ingest', {
@@ -1521,10 +1519,6 @@ async function ingestChunksStreaming(req, res, doc, ingest, force) {
     ...(provenance ? { extraction: provenance } : {})
   }, { contentPageCount: keepIds.length });
 
-  // Minutes of batches were stamped from `doc` and from the mid-stream refreshes; this is where
-  // anything that moved meanwhile is put back on the reconcile line.
-  await reStampParentFieldDrift(doc, { moved: parentFieldsMoved });
-
   // One row per document, never per chunk. Repeated in the JSON path, since the caller cannot tell
   // a completed stream from a 500 by the `res` it gets back.
   auditEvent(req, {
@@ -1545,7 +1539,7 @@ async function ingestChunksStreaming(req, res, doc, ingest, force) {
 exports.ingestChunks = async (req, res) => {
   let doc;
   let streaming = false;
-  const ingest = { recorded: false };
+  const ingest = { recorded: false, written: false, moved: false };
   try {
     const access = resolveAccess(req);
     doc = await documents.getById(access, req.params.id, req.query.project);
@@ -1619,6 +1613,7 @@ exports.ingestChunks = async (req, res) => {
       return rejectOverCap(req, res, doc, { chunks: items.length, streamed: false });
     }
 
+    ingest.written = true;
     // systemAccess() so no hidden chunk is orphaned. `unindex` drops chunks from the index first;
     // `indexed` rewrites an unchanged chunk the index lost.
     const result = await chunks.replaceForDocument(systemAccess(), doc.id, items,
@@ -1644,9 +1639,6 @@ exports.ingestChunks = async (req, res) => {
       ...(provenance ? { extraction: provenance } : {})
     }, { contentPageCount: items.length });
 
-    // The chunks were stamped from `doc`, read before a write long enough for a re-type or a level change.
-    await reStampParentFieldDrift(doc);
-
     auditEvent(req, {
       action: 'document.ingest',
       targetType: 'document',
@@ -1664,6 +1656,8 @@ exports.ingestChunks = async (req, res) => {
     auditIngestFailure(req, doc, 'internal', 500, err);
     return serverError(res, err, 'document controller failed');
   } finally {
+    // A failed ingest too: its chunks carry `doc`'s `read` and fields, which can move during the write.
+    await reStampParentFieldDrift(doc, ingest);
     if (streaming) await drainRequest(req.stream);
   }
 };

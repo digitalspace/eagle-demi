@@ -10,6 +10,7 @@ const assert = require('node:assert');
 const { Readable } = require('node:stream');
 
 const { useConfig } = require('../../helpers/use-config');
+const { documentChunksStore } = require('../../helpers/document-chunks-store');
 const documents = require('../../../src/repositories/documents');
 const chunks = require('../../../src/repositories/chunks');
 const aiSearch = require('../../../src/search/ai-search');
@@ -64,7 +65,8 @@ function watchWrite(t) {
 
 /** Reads answer what `watchWrite` recorded: the chunks as walked, the row as written, plus `moved` once it was walked. */
 function storeLanded(t, upserted, patched, moved = {}) {
-  t.mock.method(documents, 'getById', async () =>
+  // Node restores a method mocked twice to its first mock, which would leak into later tests.
+  documents.getById.mock.mockImplementation(async () =>
     (patched.length ? { ...upserted.at(-1), ...moved } : storedDocument({ _etag: ETAG })));
   t.mock.method(chunks, 'parentFieldRowsForDocument', async () => patched.map(p => chunks.walkFieldsOf(p.document)));
 }
@@ -160,7 +162,7 @@ test('a message that poisons leaves the flag standing', async (t) => {
   await retype(documentController);
   assertRaised(upserted[0], 'nothing else in this sequence ever writes the flag');
 
-  t.mock.method(chunks, 'setParentFieldsForDocument', async () => {
+  chunks.setParentFieldsForDocument.mock.mockImplementation(async () => {
     throw new Error('cosmos unavailable');
   });
   await assert.rejects(
@@ -216,7 +218,7 @@ test('an inline walk that fails leaves the flag raised', async (t) => {
   t.afterEach(() => t.mock.restoreAll());
   withInline(t, true);
   const { upserted, flagged } = watchWrite(t);
-  t.mock.method(chunks, 'setParentFieldsForDocument', async () => {
+  chunks.setParentFieldsForDocument.mock.mockImplementation(async () => {
     throw new Error('cosmos unavailable');
   });
   t.mock.method(logger, 'error', () => {});
@@ -232,7 +234,7 @@ test('an inline walk that lost a chunk leaves the flag raised too', async (t) =>
   t.afterEach(() => t.mock.restoreAll());
   withInline(t, true);
   const { flagged } = watchWrite(t);
-  t.mock.method(chunks, 'setParentFieldsForDocument', async () =>
+  chunks.setParentFieldsForDocument.mock.mockImplementation(async () =>
     ({ succeeded: 12, failed: 7, statusCounts: {}, requestCharge: 1 }));
   t.mock.method(logger, 'error', () => {});
 
@@ -471,6 +473,91 @@ test('the JSON ingest path checks for the same drift', async (t) => {
   assert.deepStrictEqual(flagged,
     [{ id: DOC_ID, projectId: '207', pending: true, guard: undefined }]);
   assert.deepStrictEqual(messages, [{ documentId: DOC_ID, projectId: '207' }]);
+});
+
+test('an ingest that fails after its document closed leaves the chunks it wrote flagged', async (t) => {
+  const PUBLIC = readForLevel(4);
+  const CLOSED = readForLevel(2);
+  const MESSAGE = { documentId: DOC_ID, projectId: '207' };
+  const SHORT = { succeeded: 1, failed: 1, statusCounts: { 429: 1 } };
+
+  /** A public document in the store, with a queue that records what it is sent. */
+  function publicDocument(tt) {
+    for (const level of ['info', 'warn', 'error']) tt.mock.method(logger, level, () => {});
+    tt.mock.method(restampChunks, 'enabled', () => true);
+    const queued = tt.mock.method(restampChunks, 'enqueue', async () => {});
+    const store = documentChunksStore(tt, storedDocument({ read: PUBLIC }), []);
+    return { store, queued };
+  }
+
+  /** The project's cascade and its whole re-stamp, which clears its own mark on the chunks there so far. */
+  async function closeAndReStamp(store) {
+    store.write({ read: CLOSED, isPublished: false });
+    await documents.setParentFieldsPending(DOC_ID, '207', true);
+    await restampChunks.run(MESSAGE, { attempt: 1, maxAttempts: 3 });
+    assert.strictEqual(store.document.parentFieldsPending, false, 'precondition: the re-stamp settled');
+  }
+
+  async function assertFlaggedThenRepaired({ store, queued }) {
+    assert.ok(store.chunks.some(chunk => chunk.read.includes('public')), 'precondition: a chunk landed after the re-stamp');
+    assert.strictEqual(store.document.parentFieldsPending, true);
+    assert.deepStrictEqual(queued.mock.calls.map(call => call.arguments[0]), [MESSAGE]);
+
+    await restampChunks.run(MESSAGE, { attempt: 1, maxAttempts: 3 });
+    assert.deepStrictEqual(store.chunks.filter(chunk => chunk.read.includes('public')), []);
+  }
+
+  /** Streams two batches: the first lands, the document closes, one chunk of the second lands and `second` ends it. */
+  async function streamClosedMidway(tt, second) {
+    const world = publicDocument(tt);
+    const { store } = world;
+    const upsert = tt.mock.method(chunks, 'upsertBatch', async (_access, _id, items) => {
+      if (upsert.mock.callCount() === 0) {
+        store.chunks.push(...items);
+        return { succeeded: items.length, failed: 0, statusCounts: {} };
+      }
+      await closeAndReStamp(store);
+      store.chunks.push(items[0]);
+      return second();
+    });
+    const res = mockRes();
+    await documentController.ingestChunks(streamOf(blocksFor(2)), res);
+    return { ...world, res };
+  }
+
+  await t.test('a stream whose second batch falls short', async (tt) => {
+    const { res, ...world } = await streamClosedMidway(tt, () => SHORT);
+
+    assert.strictEqual(res.statusCode, 500);
+    assert.match(res.body.error, /^chunk write incomplete: 1 of \d+ failed/);
+    assert.strictEqual(world.store.document.contentExtractionError, res.body.error);
+    await assertFlaggedThenRepaired(world);
+  });
+
+  await t.test('a stream whose second batch throws', async (tt) => {
+    const { res, ...world } = await streamClosedMidway(tt, () => { throw new Error('socket hang up'); });
+
+    assert.strictEqual(res.statusCode, 500);
+    assert.strictEqual(world.store.document.contentExtractionError, 'chunk ingest failed: internal error');
+    await assertFlaggedThenRepaired(world);
+  });
+
+  await t.test('a JSON ingest whose write falls short', async (tt) => {
+    const world = publicDocument(tt);
+    tt.mock.method(chunks, 'replaceForDocument', async (_access, _id, items) => {
+      await closeAndReStamp(world.store);
+      world.store.chunks.push(items[0]);
+      return SHORT;
+    });
+    const res = mockRes();
+    await documentController.ingestChunks({
+      params: { id: DOC_ID }, query: {}, user: STAFF, body: { markdown: 'x'.repeat(9000) }
+    }, res);
+
+    assert.strictEqual(res.statusCode, 500);
+    assert.match(res.body.error, /^chunk write incomplete: 1 of \d+ failed/);
+    await assertFlaggedThenRepaired(world);
+  });
 });
 
 test('a long stream picks up a parent field that moved, without a read per batch', async (t) => {
