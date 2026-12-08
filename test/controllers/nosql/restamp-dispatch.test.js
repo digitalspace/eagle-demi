@@ -14,11 +14,16 @@ const documents = require('../../../src/repositories/documents');
 const chunks = require('../../../src/repositories/chunks');
 const aiSearch = require('../../../src/search/ai-search');
 const restampChunks = require('../../../src/jobs/restamp-chunks');
+const cosmos = require('../../../src/db/cosmos-nosql');
+const projects = require('../../../src/repositories/projects');
+const { chunkProjectFilter, forgetParents } = require('../../../src/repositories/parent-gate');
+const { cascadeProjectVisibility } = require('../../../src/domain/project-cascade');
 const documentController = require('../../../src/controllers/nosql/document');
+const { readForLevel } = require('../../../src/helpers/access-sql');
 const { logger } = require('../../../src/utils/logger');
 const {
-  mockRes, STAFF, storedDocument, DOCUMENT_EAGLE_ID
-} = require('../../helpers/eagle-mirror-fixtures');
+  mockRes, STAFF, anonymous, storedDocument, DOCUMENT_EAGLE_ID
+} =require('../../helpers/eagle-mirror-fixtures');
 
 const DOC_ID = DOCUMENT_EAGLE_ID;
 const NEW_TYPE_ID = 'cccccccccccccccccccccccc';
@@ -55,6 +60,13 @@ function watchWrite(t) {
     return pending ? { status: 'raised', pendingAt: RAISED_AT } : { status: 'cleared', pendingAt: null };
   });
   return { upserted, patched, warnings, flagged };
+}
+
+/** Reads answer what `watchWrite` recorded: the chunks as walked, the row as written, plus `moved` once it was walked. */
+function storeLanded(t, upserted, patched, moved = {}) {
+  t.mock.method(documents, 'getById', async () =>
+    (patched.length ? { ...upserted.at(-1), ...moved } : storedDocument({ _etag: ETAG })));
+  t.mock.method(chunks, 'parentFieldRowsForDocument', async () => patched.map(p => chunks.walkFieldsOf(p.document)));
 }
 
 /** Just the flag recorder, for the paths that write no document row of their own. */
@@ -164,6 +176,7 @@ test('CHUNK_RESTAMP_INLINE walks the chunks on the request and clears the flag i
     t.afterEach(() => t.mock.restoreAll());
     withInline(t, true);
     const { upserted, patched, flagged } = watchWrite(t);
+    storeLanded(t, upserted, patched);
     const messages = [];
     t.mock.method(restampChunks, 'enqueue', async (message) => { messages.push(message); });
 
@@ -184,6 +197,20 @@ test('CHUNK_RESTAMP_INLINE walks the chunks on the request and clears the flag i
       guard: { pendingAt: upserted[0].parentFieldsPendingAt }
     }]);
   });
+
+test('an inline walk whose document closed under it leaves the flag raised', async (t) => {
+  t.afterEach(() => t.mock.restoreAll());
+  withInline(t, true);
+  const { upserted, patched, flagged } = watchWrite(t);
+  storeLanded(t, upserted, patched, { read: ['staff'] });
+
+  const res = mockRes();
+  await retype(documentController, res);
+
+  assert.strictEqual(res.statusCode, 200);
+  assert.strictEqual(patched.length, 1, 'no walk ran, so there was nothing to settle');
+  assert.deepStrictEqual(flagged, [{ id: DOC_ID, projectId: '207', pending: true, guard: undefined }]);
+});
 
 test('an inline walk that fails leaves the flag raised', async (t) => {
   t.afterEach(() => t.mock.restoreAll());
@@ -246,6 +273,88 @@ test('with neither set the re-stamp is skipped, warned about once, and the write
     upserted.forEach(row => assertRaised(row));
     assert.deepStrictEqual(flagged, []);
   });
+
+test('a project cascade queues one message for the documents it flagged', async (t) => {
+  const PUBLIC = readForLevel(4);
+  const CLOSED = { read: readForLevel(2), isPublished: false };
+  const PARTLY = 'Project visibility changed, but its documents were not fully updated.';
+  const landed = { succeeded: 2, failed: 0, failedIds: [], rows: [], flagged: 2 };
+
+  /** The stored project at `acl`, every other child container empty, and `documentCascade` as the documents' result. */
+  function cascade(tt, { acl = CLOSED, documentCascade = async () => landed, enqueue = async () => {} } = {}) {
+    tt.mock.method(documents, 'setAclForProject', documentCascade);
+    tt.mock.method(projects, 'readForWrite', async () => acl);
+    tt.mock.method(aiSearch, 'writeAcls', async () => 0);
+    tt.mock.method(restampChunks, 'enabled', () => true);
+    const queued = tt.mock.method(restampChunks, 'enqueueProject', enqueue);
+    for (const level of ['info', 'warn', 'error']) tt.mock.method(logger, level, () => {});
+    return {
+      messages: () => queued.mock.calls.map(call => call.arguments[0]),
+      run: () => cascadeProjectVisibility('207', acl, undefined, { updates: false })
+    };
+  }
+
+  /** The real document cascade over two rows whose own level is public, one of them deleted and so staff-only either way. */
+  async function flagsOneOfTwo(tt, from, acl) {
+    const { run, messages } = cascade(tt, { acl, documentCascade: documents.setAclForProject });
+    const rows = [{ id: 'live', read: from }, { id: 'deleted', read: CLOSED.read, isDeleted: true }]
+      .map(row => ({ ...row, projectId: '207', ownRead: PUBLIC }));
+    tt.mock.method(cosmos, 'query', async container => ({ items: container === 'documents' ? rows : [] }));
+    const bulk = tt.mock.method(cosmos, 'bulkVerified', async (_container, operations) =>
+      ({ succeeded: operations.length, failed: 0, failedIds: [], skippedIds: [], statusCounts: {}, requestCharge: 0 }));
+
+    assert.strictEqual(await run(), null);
+
+    const flagged = bulk.mock.calls[0].arguments[1]
+      .filter(({ resourceBody }) => resourceBody.operations.some(op => op.path === '/parentFieldsPending' && op.value === true));
+    assert.deepStrictEqual(flagged.map(op => op.id), ['live']);
+    assert.deepStrictEqual(messages(), [{ projectId: '207' }]);
+  }
+
+  await t.test('closing', tt => flagsOneOfTwo(tt, PUBLIC, CLOSED));
+  await t.test('opening', tt => flagsOneOfTwo(tt, CLOSED.read, { read: PUBLIC, isPublished: true }));
+
+  await t.test('none when no document moved', async (tt) => {
+    const { run, messages } = cascade(tt, { documentCascade: async () => ({ ...landed, flagged: 0 }) });
+    await run();
+    assert.deepStrictEqual(messages(), []);
+  });
+
+  await t.test('also when some documents failed, with the same answer as before', async (tt) => {
+    const { run, messages } = cascade(tt, { documentCascade: async () => ({ ...landed, failed: 1, failedIds: ['d3'] }) });
+    assert.strictEqual(await run(), PARTLY);
+    assert.deepStrictEqual(messages(), [{ projectId: '207' }]);
+  });
+
+  await t.test('also when the cascade threw, since a batch may have landed', async (tt) => {
+    const { run, messages } = cascade(tt, { documentCascade: async () => { throw new Error('429'); } });
+    assert.match(await run(), /its documents were not updated/);
+    assert.deepStrictEqual(messages(), [{ projectId: '207' }]);
+  });
+
+  await t.test('a message that cannot be queued is logged and does not change the answer', async (tt) => {
+    const { run } = cascade(tt, { enqueue: async () => { throw new Error('queue unreachable'); } });
+    assert.strictEqual(await run(), null);
+    assert.match(logger.error.mock.calls[0].arguments[0], /re-stamp for project 207 could not be queued: queue unreachable/);
+  });
+});
+
+test('a closed project leaves anonymous text search on this instance at once', async (t) => {
+  const open = { id: '207', read: readForLevel(4) };
+  const closed = { id: '207', read: readForLevel(2), isPublished: false };
+  let stored = open;
+  t.mock.method(cosmos, 'query', async container => ({ items: container === 'projects' ? [stored] : [] }));
+  t.mock.method(projects, 'readForWrite', async () => closed);
+  t.mock.method(aiSearch, 'writeAcls', async () => 0);
+  forgetParents();
+  t.after(forgetParents);
+  assert.strictEqual(await chunkProjectFilter(anonymous()), null);
+
+  stored = closed;
+  await cascadeProjectVisibility('207', closed, undefined, { updates: false });
+
+  assert.match(await chunkProjectFilter(anonymous()), /207/);
+});
 
 test('a write that moves no parent field carries no flag', async (t) => {
   // The flag has to mean something. Stamping every write would put the whole corpus on the

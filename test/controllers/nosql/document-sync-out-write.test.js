@@ -365,7 +365,7 @@ test('a staff level move of a document', async (t) => {
     await cascadeProjectVisibility('1234', { read: PUBLIC_ACL, isPublished: true }, undefined, { updates: false });
     assert.deepStrictEqual(store.doc().read, readForLevel(4));
     assert.strictEqual(lastIndexEntry().isPublished, true);
-    assert.deepStrictEqual(chunkReads(), [['staff']], 'chunks wait for a repair publish');
+    assert.deepStrictEqual(chunkReads(), [['staff']], 'the cascade leaves the chunks to the re-stamp queue');
   });
 
   await t.test('a publish under a project the caller cannot read is capped, not refused', async (tt) => {

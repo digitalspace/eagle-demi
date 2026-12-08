@@ -200,6 +200,7 @@ test('a document write re-stamps its chunks only when a parent field moved', asy
       return { succeeded: 1, failed: 0, statusCounts: {}, requestCharge: 1, chunks: 1 };
     });
     t.mock.method(documents, 'setParentFieldsPending', async () => ({}));
+    t.mock.method(chunks, 'parentFieldRowsForDocument', async () => []);
     return calls;
   }
 

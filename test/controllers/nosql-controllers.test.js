@@ -1027,8 +1027,8 @@ test('chunk ingest route', async (t) => {
     }
   });
 
-  await t.test('a document with no ACL of its own gives its chunks level 2', async () => {
-    stubDoc(t, { id: 'd1', projectId: '207' });
+  await t.test('a document with an empty ACL gives its chunks level 2', async () => {
+    stubDoc(t, { id: 'd1', projectId: '207', read: [] });
     let written = null;
     t.mock.method(chunksRepo, 'replaceForDocument', async (access, id, items) => {
       written = items;
@@ -1760,8 +1760,8 @@ test('chunk ingest — NDJSON streaming path', async (t) => {
     for (const c of written) assert.deepStrictEqual(c.read, ['staff', 'sysadmin']);
   });
 
-  await t.test('a streamed document with no ACL of its own gives its chunks level 2', async () => {
-    stubDoc(t, { id: 'd1', projectId: '207' });
+  await t.test('a streamed document with an empty ACL gives its chunks level 2', async () => {
+    stubDoc(t, { id: 'd1', projectId: '207', read: [] });
     const written = [];
     t.mock.method(chunksRepo, 'upsertBatch', async (a, id, items) => {
       written.push(...items); return { succeeded: items.length, failed: 0, statusCounts: {} };

@@ -24,9 +24,11 @@ const {
 const { serverError } = require('../../helpers/response');
 const aiSearch = require('../../search/ai-search');
 const { documentIndexRow, indexDocumentsNow } = require('../../search/document-query');
+const { chunkReadOf } = require('../../helpers/chunk-acl');
 const { purgeDocument } = require('../../helpers/purge');
 const { admitParent, parentOf, refusalCode } = require('../../helpers/parent-admit');
 const { mirrorError } = require('../../helpers/duplicate-id');
+const { writeGuarded } = require('../../helpers/etag-write');
 const { eaglePush, ignoreStalePush, pushConflict } = require('./eagle-mirror');
 const { isStalePush } = require('../../domain/eagle-push');
 const { logger } = require('../../utils/logger');
@@ -43,25 +45,23 @@ const { enqueueExtraction } = require('../../extraction/enqueue');
 const { DOCUMENT, nextSyncVersion } = require('../../sync-out/kinds');
 const { featuresDocument, capRefusal } = require('../../domain/document-feature');
 const {
-  upsertGuarded, propagateParentFields, reStampParentFieldDrift, badParentFieldTypes
+  upsertGuarded, propagateParentFields, settleAclWrite, reStampParentFieldDrift, badParentFieldTypes
 } = require('../../domain/documents');
 const {
   sanitizeExtraction, CAP_REJECTED, REPEATED_REJECTED, capExceededMessage, recentIngestFailures,
   tryRecordIngestFailure, recordIngested, removeOverCapChunks, parentStampedAt, ingestStreamed,
   auditIngestFailure, recordOverCap, recordWriteIncomplete, recordIndexDeleteIncomplete, recordBadRequest,
-  chunkReadOf, recordReportedError, recordEmptyResult
+  recordReportedError, recordEmptyResult
 } = require('../../domain/document-ingest');
 
-// Presigned links carry no auth of their own — anyone holding the URL can fetch the object
-// until it expires, so keep the window short.
+// Anyone holding a presigned link can fetch the object until it expires, so keep the window short.
 const DOWNLOAD_URL_TTL_SECONDS = 5 * 60;
 
 // How long one store stat attempt waits, for HEAD and the stream stat. The SDKs wait far longer than
 // a link checker will; past this HEAD answers from the record, as for any other outage.
 const STAT_TIMEOUT_MS = 3000;
 
-// Edge and browser lifetime of a streamed public file: the window an unpublish takes to reach a
-// cached copy, as the presigned URL's TTL was before.
+// Edge and browser lifetime of a streamed public file: how long an unpublish takes to reach a cached copy.
 const STREAM_MAX_AGE_SECONDS = 5 * 60;
 
 // How long a stream answer waits for the store's first bytes before sending the 302 instead.
@@ -237,8 +237,7 @@ function recentUploadRow(rows, project, access) {
         eagleId: visibleDoc.eagleId || null,
         displayName: visibleDoc.displayName || null,
         documentFileName: visibleDoc.documentFileName || null,
-        // Returned exactly as stored: eagle-public renders the document type itself, so relabelling
-        // it here would split that mapping across two repositories.
+        // As stored: eagle-public maps the document type to its label, so it is not mapped here too.
         type: visibleDoc.type || null,
         dateUploaded: visibleDoc.dateUploaded
       }))
@@ -793,13 +792,10 @@ exports.updateDocument = async (req, res) => {
       updatedAt: new Date().toISOString()
     });
 
-    // A staff edit can re-type a document too — the four List refs are catalogued at level 4, so
-    // they are writable here — and its chunks carry the old values until the re-stamp lands.
+    // A staff edit can move the four List refs; the chunks carry the old values until the re-stamp lands.
     const written = await upsertGuarded(existing, () => documents.getById(access, req.params.id, req.query.project), buildRow);
     if (written.status === 'missing') return res.status(404).json({ error: 'Document not found' });
-    if (written.status === 'conflict') {
-      return res.status(409).json({ error: 'The document changed while this edit was being applied. Re-read it and retry.' });
-    }
+    if (written.status === 'conflict') return res.status(409).json({ error: 'The document changed while this edit was being applied. Re-read it and retry.' });
     // The revision the write landed against: after a retry, not the row read at the top.
     const { saved, owed, existing: from } = written;
     logTakeOver(from);
@@ -833,10 +829,9 @@ const logTakeOver = row => !ownedOutsideEagle(row) && logger.info(`[Document Con
  * not all patched. Surfaced, never swallowed: the operator would believe the document restricted.
  */
 async function applyAcl(id, acl, indexFields) {
-  // Lists read the index, so without this the row stays listed under its old ACL until the next
-  // indexer pass. Best-effort: the Cosmos write has already landed.
+  // Best-effort: lists read the index, which else keeps the old ACL until the next indexer pass.
   await aiSearch.writeAcls(aiSearch.indexes().documents, [{ id, read: acl, ...indexFields }]);
-  // Chunks hold an ACL snapshot nothing else refreshes; patching also advances `_ts` for the indexer.
+  // Chunks carry their own copy of the ACL; patching it also advances `_ts` for the indexer.
   try {
     const chunkAcl = await chunks.setAclForDocument(systemAccess(), id, acl);
     if (!(chunkAcl.failed > 0)) return null;
@@ -881,6 +876,24 @@ function levelWrite(existing, level, reason, parent) {
   };
 }
 
+/** One try of a level move, every check judged on `existing`. The parent is read after that row: a project
+ * cascade this read misses has yet to patch the row, so the etag or the cascade itself catches it. */
+async function tryLevel(req, access, existing) {
+  const { level, reason } = req.body;
+  if (!existing || existing.isDeleted === true) return { status: 'missing' };
+  const from = levelOfRead(existing.read);
+  // A parent the caller cannot read still caps; only a missing one refuses, and only a widen.
+  const parent = await parentOf(access, existing.projectId) || await parentOf(systemAccess(), existing.projectId);
+  if (!parent && level > from && level > 1) return { status: 'orphan' };
+  // Pulling a record back from public is incident response, not a routine correction.
+  const takedown = from === 4 && level < 4;
+  const refusal = takedown ? takedownRefusal(req, access, reason) : null;
+  if (refusal) return { status: 'refused', refusal };
+  const { kept, ...write } = levelWrite(existing, level, reason, parent);
+  const updated = await documents.setPublished(existing.id, existing.projectId, level, { ...write, etag: existing._etag });
+  return updated ? { status: 'saved', existing, from, takedown, kept, write, updated } : { status: 'missing' };
+}
+
 /**
  * Move a document to a ladder level (docs/rbac-architecture.md §1). The ONLY route that raises a
  * level, and the only way to hide a document from the public: deletion is not for hiding.
@@ -892,22 +905,16 @@ exports.setLevel = async (req, res) => {
     const bad = badLevelRequest(req.body || {});
     if (bad) return res.status(400).json({ error: bad });
 
-    const existing = await documents.getById(access, req.params.id, req.query.project);
-    if (!existing || existing.isDeleted === true) return res.status(404).json({ error: 'Document not found' });
-
-    const from = levelOfRead(existing.read);
-    // A parent the caller cannot read still caps; only a missing one refuses, and only a widen.
-    const parent = await parentOf(access, existing.projectId) || await parentOf(systemAccess(), existing.projectId);
-    if (!parent && level > from && level > 1) return res.status(409).json({ error: 'Cannot raise the level of a document whose parent (project or project notification) does not exist.' });
-
-    // Pulling a record back from public is incident response, not a routine correction.
-    const takedown = from === 4 && level < 4;
-    const refusal = takedown ? takedownRefusal(req, access, reason) : null;
-    if (refusal) return res.status(refusal[0]).json({ error: refusal[1] });
-
-    const { kept, ...write } = levelWrite(existing, level, reason, parent);
-    const updated = await documents.setPublished(existing.id, existing.projectId, level, write);
-    if (!updated) return res.status(404).json({ error: 'Document not found' });
+    const reread = () => documents.getById(access, req.params.id, req.query.project);
+    const written = await writeGuarded({
+      existing: await reread(), reread, attempt: current => tryLevel(req, access, current),
+      onLost: (_current, attempt) => logger.warn('[Document Controller] document level change lost its etag race, judging it again', { documentId: req.params.id, attempt })
+    });
+    if (written.status === 'missing') return res.status(404).json({ error: 'Document not found' });
+    if (written.status === 'orphan') return res.status(409).json({ error: 'Cannot raise the level of a document whose parent (project or project notification) does not exist.' });
+    if (written.status === 'conflict') return res.status(409).json({ error: 'The document changed while its level was being set. Re-read it and retry.' });
+    if (written.status === 'refused') return res.status(written.refusal[0]).json({ error: written.refusal[1] });
+    const { existing, from, takedown, kept, write, updated } = written;
     logTakeOver(existing);
 
     // Before the chunk patch: the change is already applied by here, and the patch can return 500.
@@ -922,6 +929,7 @@ exports.setLevel = async (req, res) => {
 
     const acl = Array.isArray(updated.read) ? updated.read : write.read;
     const aclFailure = await applyAcl(existing.id, acl, { isPublished: acl.includes('public') });
+    await settleAclWrite(updated);
     if (aclFailure) return res.status(500).json({ success: false, error: aclFailure });
 
     return res.json(redactForAccess('documents', updated, access));
@@ -1035,8 +1043,7 @@ exports.upsertFromEagle = async (req, res) => {
       return row;
     };
 
-    // `transformDocument` re-resolves all four List refs from the push, so this is the path that
-    // moves them in practice: a re-typed document in eagle-api arrives here and nowhere else.
+    // A document re-typed, published or unpublished in eagle-api owes its chunks a re-stamp only here.
     const written = await upsertGuarded(existing, readExisting, buildRow, { pushedAt });
     if (written.status === 'missing') return ignoreSealedPush(req, res, sealed, pushedAt);
     if (written.status === 'stale') {
@@ -1081,8 +1088,7 @@ exports.upsertFromEagle = async (req, res) => {
         eagleId,
         isPublishedFrom: from ? from.isPublished : null,
         isPublishedTo: saved.isPublished,
-        // The action stays `document.push` — `document.delete` is the purge below, a different
-        // thing — so the flag is what separates a delete push from an ordinary one.
+        // The action is `document.push` either way, so this flag is what marks a delete push.
         isDeleted: saved.isDeleted
       }
     });
@@ -1189,8 +1195,7 @@ exports.deleteDocument = async (req, res) => {
       });
     }
 
-    // After the cleanup, so the row records what actually happened. The stored file is never
-    // deleted by a request, and the row says so.
+    // After the cleanup, so the row records what happened. No request deletes the stored file.
     auditEvent(req, {
       action: 'document.delete', targetType: 'document', targetId: existing.id, projectId: existing.projectId,
       detail: { displayName: existing.displayName, removedChunks, removedFromSearch, removedChunksFromSearch, storedFileRetained }
@@ -1200,7 +1205,6 @@ exports.deleteDocument = async (req, res) => {
       message: 'Document deleted successfully',
       deleted: redactForAccess('documents', existing, access),
       removedChunks, removedChunksFromSearch, removedFromSearch,
-      // Stated in the response so it is obvious the file survives the record.
       storedFileRetained
     });
   } catch (err) {
@@ -1223,7 +1227,7 @@ async function flagDeleted(req, res, existing, access) {
   });
   if (written.status === 'missing') return res.status(404).json({ error: 'Document not found' });
   if (written.status === 'conflict') return res.status(409).json({ error: 'The document changed while it was being deleted. Retry the delete.' });
-  const { saved } = written;
+  const { saved, owed } = written;
   logTakeOver(written.existing);
   auditEvent(req, {
     action: 'document.delete', targetType: 'document', targetId: saved.id, projectId: saved.projectId,
@@ -1231,6 +1235,7 @@ async function flagDeleted(req, res, existing, access) {
   });
   const aclFailure = await applyAcl(saved.id, saved.read, { isPublished: saved.isPublished, isDeleted: true });
   await syncOut.enqueueQuietly(saved, { kind: DOCUMENT });
+  await (owed ? propagateParentFields(saved) : settleAclWrite(saved));
   if (aclFailure) return res.status(500).json({ success: false, error: aclFailure });
   return res.json({ message: 'Document deleted', deleted: redactForAccess('documents', saved, access) });
 }
@@ -1596,8 +1601,7 @@ exports.ingestChunks = async (req, res) => {
     const items = chunkMarkdown(markdown).map(({ pageNumber, chunkIndex, content }) => ({
       id: chunks.chunkId(doc.id, pageNumber, chunkIndex),
       documentId: String(doc.id),
-      // The parent's filter columns, `projectId` among them, repeated on the chunk — see
-      // chunks.CHUNK_PARENT_FIELDS — with the stamp that says how new they are.
+      // chunks.CHUNK_PARENT_FIELDS, `projectId` among them, with the stamp that says how new they are.
       ...parentFields,
       pageNumber,
       // ABSENT, never false — see the streaming path.
@@ -1620,8 +1624,7 @@ exports.ingestChunks = async (req, res) => {
     const result = await chunks.replaceForDocument(systemAccess(), doc.id, items,
       { unindex: aiSearch.deleteChunksByIds, indexed: aiSearch.indexedChunkIds });
 
-    // bulkVerified REPORTS partial failure, it does not throw. Ignored, a document missing text would
-    // leave the work list; the 500 makes the host retry it whole.
+    // bulkVerified reports a partial failure, it does not throw. The 500 makes the host retry the document.
     if (result && chunks.onlyIndexKept(result)) {
       return failIndexDelete(req, res, doc, result.statusCounts);
     }
@@ -1631,20 +1634,17 @@ exports.ingestChunks = async (req, res) => {
       return failIngest(req, res, doc, detail);
     }
 
-    // RU is the variable cost on a serverless account. `ru` includes retries, since a retried
-    // write is billed twice.
+    // `ru` includes retries, since a retried write is billed twice.
     logger.info(`[chunk-ingest] doc=${doc.id} chunks=${items.length} ` +
       `ru=${Math.round(result.requestCharge || 0)}`);
 
     await recordIngested(ingest, doc, {
       extractionMethod: 'docling',
-      // See the streaming path: `contentPageCount` counts chunks, `pageCount` counts pages.
       ...(pageNumbered ? { pageNumbered: true, pageCount: pageCountOf(markdown) } : {}),
       ...(provenance ? { extraction: provenance } : {})
     }, { contentPageCount: items.length });
 
-    // The chunks above were stamped from `doc`, read at the top of the request. A 63 MB markdown
-    // takes long enough to chunk and write that a re-type can land in between.
+    // The chunks were stamped from `doc`, read before a write long enough for a re-type or a level change.
     await reStampParentFieldDrift(doc);
 
     auditEvent(req, {
