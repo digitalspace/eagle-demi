@@ -2,7 +2,7 @@
 
 /**
  * Native lists over AI Search: the index picks the matching ids, then Cosmos re-reads the rows so
- * each record's field dials still apply. See wiki Native-List-Reads.
+ * each record's field dials still apply. See /demi/search/list-reads/.
  */
 
 const aiSearch = require('./ai-search');

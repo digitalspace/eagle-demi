@@ -19,8 +19,7 @@ This file covers what you need at the keyboard. Architecture, measured facts, Az
 detail and the traps live on the [EAO docs site](https://docs-prod-fghdb3gjf6cehmdk.a01.azurefd.net)
 (IDIR sign-in required). Start at `/demi/operations/known-issues/`.
 
-A path in backticks such as `/demi/architecture/` is a page on that site. Some code comments use
-[old wiki page names](#old-wiki-page-names).
+A path such as `/demi/architecture/`, here or in a code comment, is a page on that site.
 
 ---
 
@@ -2263,43 +2262,6 @@ every API call from `parity/fixtures/`, so nothing on disk changes and no API is
   simplification so adjacent areas share edges with no slivers or overlaps. These files are also read
   at seed time by `src/seed/sources.js`, and `scripts/package-api.py` hard-fails without them.
 - **Deep text search** over extracted document chunks, via Azure AI Search.
-
----
-
-## Old wiki page names
-
-Some code comments and docs name a wiki page, such as `wiki CI-Workflows`. This table gives the docs
-site page for each name. A short form such as `ADR-006` means the row that starts with it, and a
-`#section` after a name can have a different heading on the site.
-
-| Old name | Docs site page |
-|---|---|
-| `Access-Checks-and-Credentials` | `/demi/access/access-checks-and-credentials/` |
-| `ADR-004-Read-ACL-Authorization-Model` | `/demi/decisions/adr-004-read-acl-authorization-model/` |
-| `ADR-006-AI-Summarization-over-BM25` | `/demi/decisions/adr-006-ai-summarization-over-bm25/` |
-| `ADR-011-Public-Read-Surface` | `/demi/decisions/adr-011-public-read-surface/` |
-| `ADR-013-Stored-Project-Summaries` | `/demi/decisions/adr-013-stored-project-summaries/` |
-| `ADR-014-Sync-Out` | `/demi/decisions/adr-014-sync-out/` |
-| `Architecture` | `/demi/architecture/` |
-| `Attribute-Level-Access` | `/demi/access/attribute-level-access/` |
-| `Bulk-Download` | `/demi/documents/bulk-download/` |
-| `Bulk-Download-Operations` | `/demi/documents/bulk-download-operations/` |
-| `Chunk-Parent-Field-Backfill` | `/demi/runbooks/chunk-parent-field-backfill/` |
-| `CI-Deploy-Workflows` | `/demi/operations/ci-deploy-workflows/` |
-| `CI-Workflows` | `/demi/operations/ci-workflows/` |
-| `Document-Backup` | `/demi/documents/backup/` |
-| `Document-Backup-Restore` | `/demi/runbooks/document-backup-restore/` |
-| `Eagle-DEMI-Re-Push-And-Backfill` (eagle-dev-guides wiki) | `/eagle-api/runbooks/demi-re-push-and-backfill/` |
-| `Eagle-Mirror-Reference` | `/demi/data/eagle-mirror/` |
-| `Edge-Ban-Detector` | `/edge/download-bans/` |
-| `Native-List-Reads` | `/demi/search/list-reads/` |
-| `Release-Process` | `/demi/operations/release-process/` |
-| `Search-and-Retrieval` | `/demi/search/` |
-| `Search-Index-Reference` | `/demi/search/indexes/` |
-| `Search-Measurements` | `/demi/search/measurements/` |
-| `Search-Query-Construction` | `/demi/search/query-construction/`; sections on chunks, Deep Search and the summary endpoint are in `/demi/search/deep-search/` |
-| `Sources-and-Status` | `/demi/data/sources-and-status/` |
-| `Sync-Architecture` | `/demi/data/sync/` |
 
 ---
 

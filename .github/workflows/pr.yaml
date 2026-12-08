@@ -1,5 +1,5 @@
 # Lint, test and build both apps, and compile the Bicep templates, on every pull request.
-# Why the Bicep gate lives here rather than in a deploy workflow: wiki CI-Workflows.
+# The Bicep job has no Azure login, so it cannot deploy: /demi/operations/ci-workflows/ "PR Validation".
 
 name: PR Validation
 

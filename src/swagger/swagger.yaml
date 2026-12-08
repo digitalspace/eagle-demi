@@ -7,8 +7,8 @@ info:
 
     NOT THE CONTRACT. This file is hand-maintained, covers 136 of the 147 paths in src/http/routes.js
     (178 of its 193 operations), and has drifted from what the API actually serves. Undocumented here:
-    /search/summary, /boundaries, /admin/api-keys and more. GET /s/{code} is a
-    browser redirect rather than an API call and is documented in the wiki. The routes in
+    /search/summary, /boundaries, /admin/api-keys and more. GET /s/{code} is a browser redirect
+    rather than an API call and is on docs site page /demi/documents/short-links/. The routes in
     src/http/routes.js are authoritative; read them, or the endpoint itself, before relying on
     anything here.
   version: 1.0.0

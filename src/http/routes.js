@@ -97,7 +97,7 @@ const routes = [
   // The counts are ACL-scoped, so credentials must load before the filters are built.
   { method: 'get', path: '/search/counts', guards: [passiveAuthMiddleware, credentialsMiddleware], load: () => searchController().counts },
   // Privileged only while cost, abuse and the disclosure risk of a generated paraphrase are
-  // measured. See wiki ADR-006.
+  // measured. See /demi/decisions/adr-006-ai-summarization-over-bm25/.
   { method: 'get', path: '/search/summary', guards: [authMiddleware, credentialsMiddleware], load: () => searchController().summarize },
 
   { method: 'post', path: '/admin/sync/wildfires', guards: [authMiddleware, requireAdmin], load: () => wildfireController().syncWildfiresAdmin },

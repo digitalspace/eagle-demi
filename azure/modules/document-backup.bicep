@@ -198,8 +198,8 @@ resource writerIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-0
   tags: tags
 }
 
-// `restore` is in the list because the restore drill copies into it. Off is not a redeploy: the lock
-// blocks deleting the assignments, so delete it and the `writerGrantIds` first (wiki Document-Backup).
+// `restore` is for the restore drill. Off is not a redeploy: the lock blocks deleting the assignments, so
+// delete it and the `writerGrantIds` first (/demi/runbooks/document-backup-run/ "Run a backup").
 resource writerScopes 'Microsoft.Storage/storageAccounts/blobServices/containers@2023-05-01' existing = [
   for name in writerContainers: {
     parent: blobService

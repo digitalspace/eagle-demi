@@ -1,5 +1,5 @@
 # Every push to `main` mints a git tag and refreshes the single draft release for that candidate.
-# Why the tag is cut at test time, and what it costs: wiki Release-Process.
+# Why the tag is cut at test time, and what it costs: /demi/operations/release-process/ "The tag is cut at test time, on every push to main".
 
 name: Tag and draft release
 

@@ -35,7 +35,7 @@ async function labelWithProjectNames(access, docs) {
     const parent = byId.get(String(doc.project));
     doc.projectName = (parent && parent.name) || 'Associated Project';
     // The DEMI project id, kept separately: `project._id` below is the EAGLE ObjectId and neither
-    // is derived from the other. See wiki Search-Query-Construction#project-id-spaces.
+    // is derived from the other. See /demi/search/query-construction/ "Project id spaces".
     doc.projectId = String(doc.project);
     doc.project = eagleQuery.ref((parent && parent.eagleId) || doc.project, doc.projectName);
   }

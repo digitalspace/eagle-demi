@@ -1,5 +1,5 @@
 # Deploy DEMI to production from a released tag, dispatch only. There is no `push:` trigger here and
-# there must never be one. Prerequisites, approval gate and the publish step: wiki Release-Process.
+# there must never be one. Prerequisites and the publish step: /demi/operations/release-process/ "Deploying to production".
 
 name: Deploy DEMI to Azure production
 

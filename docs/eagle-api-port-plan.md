@@ -39,7 +39,7 @@ Who runs it: the developer working on organizations, on branch `feat-port-organi
   - `routes.js`: a "Ported objects" section before `];` at line 355, with one comment anchor per slice in section 3 order and blank lines between anchors.
   - `README.md`: the same anchors under "Parity with eagle-api" (line 369).
   - Tracker: the Layering section, and the inventory text at line 48, now one file per object.
-  - eagle-demi.wiki `Architecture.md`: a new layering section. The page has none today; its only "layer" heading is "Map boundary layers" at line 219.
+  - Docs site `/demi/architecture/`: a new layering section. The page has none today; its only "layer" heading is "Map boundary layers" at line 219.
 - **Swagger rule:** slice 0 adds no swagger anchors for objects that already have path blocks. A slice adds its methods inside the existing block, because a second path key is a duplicate YAML key and no test parses the spec. The existing blocks are:
   - `/api/users` 4028 and `/api/users/{id}` 4098
   - `/api/groups` 4127 and `/api/groups/{id}` 4197
@@ -249,10 +249,10 @@ Guards are `authMiddleware` plus `requireRole(<eagle-api scopes>)`. Line numbers
   - `parity-map.js`: 5, then T.
   - `vis/catalog/projects.js`: 8, then 9, then 11 if needed.
 - **Mirror lines** (`routes.js:243-254`) are adjacent. A Flip ignores Eagle fields inside its kind's `upsertFromEagle` and never edits those lines.
-- **Wiki** (one owner per page per PR):
-  - `Architecture.md`: slice 0.
-  - `ADR-014-Sync-Out.md` amendment: FS.
-  - `Eagle-Mirror-Reference.md`: each Flip adds its kind's line under "Mirrored kinds" (line 6) and rebases before push.
+- **Docs site** (one owner per page per PR):
+  - `/demi/architecture/`: slice 0.
+  - `/demi/decisions/adr-014-sync-out/` amendment: FS.
+  - `/demi/data/eagle-mirror/`: each Flip adds its kind's line under "Mirrored kinds" (line 6) and rebases before push.
 
 ## 5. Flip slices
 
@@ -272,7 +272,7 @@ Guards are `authMiddleware` plus `requireRole(<eagle-api scopes>)`. Line numbers
 3. Adds a consumer `src/sync-out/<kind>.js` if an Eagle reader remains.
 4. Adds a reconcile check for the kind.
 5. Adds a test that an Eagle push leaves the DEMI-owned fields unchanged.
-6. Adds its line to `Eagle-Mirror-Reference.md`.
+6. Adds its line to `/demi/data/eagle-mirror/`.
 7. Logs refusals through `logger`.
 8. Release order: DEMI tag to test, then eagle-admin to test, then compare the drift report.
 

@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Azure frontend deployment for DEMI. Usage: ./scripts/deploy-azure.sh [frontend] [resource_group]
-# The API is NOT deployed from here — Flex Consumption has no Kudu wwwroot. Details: wiki CI-Workflows.
+# The API is NOT deployed from here — Flex Consumption has no Kudu wwwroot. Details: /demi/operations/deploy/.
 
 TARGET="${1:-frontend}"
 RESOURCE_GROUP="${2:-c4b0a8-test-rg}"

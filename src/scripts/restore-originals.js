@@ -1,8 +1,8 @@
 'use strict';
 
 /**
- * Break-glass restore from the Azure archive backup; dry run unless `--live`. Usage: wiki
- * Document-Backup-Restore. The PUT sends no If-Match: NRS answers 412 on old objects even when it matches.
+ * Break-glass; dry run unless `--live`. Usage: /demi/runbooks/document-backup-restore/ "Revert documents to the
+ * backup". The PUT sends no If-Match: NRS answers 412 on old objects even when it matches.
  */
 
 const crypto = require('crypto');

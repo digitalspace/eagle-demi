@@ -429,7 +429,7 @@ async function dropParts(parts) {
 
 /**
  * Give up on a cancelled job: delete the parts built so far, leaving on the row whatever would not
- * delete — that is all the cleanup sweep has to find it by. Wiki [[Bulk-Download]] §Cancelling.
+ * delete — that is all the cleanup sweep has to find it by. /demi/documents/bulk-download/ "Cancelling".
  */
 async function abandon(id, parts) {
   await bulkDownloads.patch(id, { parts });

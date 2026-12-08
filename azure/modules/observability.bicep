@@ -212,7 +212,7 @@ resource bulkDownloadPoisonAlert 'Microsoft.Insights/scheduledQueryRules@2022-06
   kind: 'LogAlert'
   properties: {
     displayName: 'DEMI bulk download job failed'
-    description: 'A bulk download job failed after its retries. The requester sees status `failed`; the job row holds the error. See the Bulk-Download wiki page for the poison-queue runbook.'
+    description: 'A bulk download job failed after its retries. The requester sees status `failed`; the job row holds the error. Runbook: docs site page /demi/documents/bulk-download-operations/, "Poison-queue runbook".'
     severity: 2
     enabled: true
     scopes: [ workspace.id ]

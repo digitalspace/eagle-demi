@@ -172,8 +172,8 @@ const config = {
 
   logLevel:              process.env.LOG_LEVEL || 'info',
 
-  // Search summary (wiki ADR-006), keyless via managed identity. Off by default: every caller gets
-  // `{ summary: null }`.
+  // Search summary (/demi/decisions/adr-006-ai-summarization-over-bm25/), keyless via managed
+  // identity. Off by default: every caller gets `{ summary: null }`.
   summaryEnabled:    process.env.SUMMARY_ENABLED === 'true',
   foundryEndpoint:   process.env.FOUNDRY_ENDPOINT || '',
   foundryDeployment: process.env.FOUNDRY_DEPLOYMENT || '',

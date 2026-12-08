@@ -2,7 +2,7 @@
 
 /**
  * Bans datacenter and VPN addresses that pull many documents through Front Door with no browser
- * sign, and keeps the `banauto` rule in step. Modes, CLI and soak plan: wiki Edge-Ban-Detector.
+ * sign, and keeps the `banauto` rule in step. Modes and CLI: /edge/download-bans/ "Detector timer".
  */
 
 const net = require('node:net');
