@@ -574,7 +574,7 @@ test('nosql project controller', async (t) => {
 
   /**
    * Redaction-safe update: the response is narrowed by level, so a body key the caller was never
-   * shown would overwrite a value they cannot see (docs/rbac-architecture.md §2 item 1).
+   * shown would overwrite a hidden value (/demi/access/attribute-level-access/ "Registered entities").
    */
   await t.test('PUT rejects a body key the caller cannot see', async () => {
     // `staff` is level 2 — a caller `requireWrite` actually admits. The per-record dial is what
@@ -625,7 +625,7 @@ test('nosql project controller', async (t) => {
 
   await t.test('PUT /api/projects/:id cannot set the CAC fields', async () => {
     // Only the CAC routes move them; a PUT setting the flag would publish cacEmail alone
-    // (docs/rbac-architecture.md §2 item 7).
+    // (/demi/access/attribute-level-access/ "Catalog").
     const stored = {
       id: '207', trackProjectId: 207, name: 'P', projectCAC: true, projectCACPublished: false,
       cacEmail: 'cac@example.gov.bc.ca',

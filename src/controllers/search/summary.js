@@ -13,8 +13,8 @@ const config = require('../../config');
 const { byStoredId } = require('./cosmos-rows');
 
 /**
- * `GET /api/search/summary`, PRIVILEGED ONLY (behind `authMiddleware`). See wiki ADR-006 and
- * Search-Query-Construction#the-summary-endpoints-gates.
+ * PRIVILEGED ONLY (behind `authMiddleware`). See /demi/decisions/adr-006-ai-summarization-over-bm25/
+ * and /demi/search/deep-search/ "The summary endpoint's gates".
  */
 exports.summarize = async (req, res) => {
   const keywords = req.query.keywords || req.query.q || '';
@@ -47,7 +47,7 @@ exports.summarize = async (req, res) => {
     }
 
     // Gates two and three: `getById` re-applies the ACL, and the parent-document read catches a stale
-    // chunk `read[]`. See wiki Search-Query-Construction#the-summary-endpoints-gates.
+    // chunk `read[]`. See /demi/search/deep-search/ "The summary endpoint's gates".
     const [fetched, parentDocs] = await Promise.all([
       Promise.all(items.map(c => chunksRepo.getById(access, String(c.chunkId), String(c.documentId)))),
       documentsRepo.listByIds(access, items.map(c => c.documentId), items.map(c => c.projectId))

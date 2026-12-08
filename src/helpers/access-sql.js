@@ -10,7 +10,7 @@ const { levelFromRoles } = require('../vis/level');
 const PUBLIC_ROLES = Object.freeze(['public']);
 
 /**
- * The ladder's `read[]` vocabulary, one token per level (docs/rbac-architecture.md §1, "Ladder").
+ * The ladder's `read[]` vocabulary, one token per level (/demi/access/attribute-level-access/ "Level").
  * Role TYPES, never ids: which projects a `team` row belongs to is the partition key's job.
  */
 const LEVEL_TOKENS = Object.freeze({ 1: 'team', 2: 'staff', 3: 'idir', 4: 'public' });

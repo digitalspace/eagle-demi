@@ -2,7 +2,7 @@
 
 /**
  * Bulk download: submit a job, poll it; a queue worker builds the zip. The job id is the
- * capability, and an authenticated job is bound to its requester. Wiki [[Bulk-Download]].
+ * capability, and an authenticated job is bound to its requester. /demi/documents/bulk-download/ "Polling".
  */
 
 const crypto = require('crypto');
@@ -332,7 +332,7 @@ exports.getBulkDownload = async (req, res) => {
 
 /**
  * Cancel a job; idempotent. Both writes are conditional since the worker may be running it, and
- * `failed` stays cancellable because the queue redelivers it. Wiki [[Bulk-Download]] §Cancelling.
+ * `failed` stays cancellable because the queue redelivers it. /demi/documents/bulk-download/ "Cancelling".
  */
 exports.cancelBulkDownload = async (req, res) => {
   try {

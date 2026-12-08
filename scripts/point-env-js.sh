@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Rewrite the environment-dependent lines of env.js before a deploy build.
-# Details: wiki CI-Workflows.
+# Details: /demi/operations/ci-workflows/ "Guards".
 
 usage() {
   cat <<'EOF'

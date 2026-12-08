@@ -122,9 +122,8 @@ param deployReconcileDriftAlert = false
 // bulkCleanupSchedule is set here only to move the hour.
 param bulkDownloadsQueue = 'bulk-downloads'
 param deployBulkDownloadPoisonAlert = true
-// Left at the default. The 2026-09-08 A/B on test (docs/bulk-download-performance.md) showed no
-// gain from concurrent fetches — the archive stream backpressures on the single-connection upload,
-// so extra read buffers only fill and wait. Stays at 1 until the upload path is parallel.
+// Stays at 1 until the upload path is parallel: the archive waits on one upload connection, so extra
+// read buffers only fill and wait (/demi/documents/bulk-download/ "Instance settings").
 param bulkFetchConcurrency = 1
 
 // ── Chunk parent-field re-stamping ────────────────────────────────────────────────────────────

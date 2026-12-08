@@ -150,7 +150,7 @@ prod   be5924ac-1083-4a1b-be92-7b444882cfd9    demi-search-prod    demi-devbox-p
 
 Resource groups, the tenant and the indexer identity are read with `az` at runtime.
 A devbox this run started is deallocated at the end; DEVBOX_KEEP_RUNNING=1 keeps it up.
-Background: azure/search/README.md, docs/runbook-search-outage.md.
+Background: azure/search/README.md, docs site page /demi/runbooks/search-outage/.
 EOF
 }
 

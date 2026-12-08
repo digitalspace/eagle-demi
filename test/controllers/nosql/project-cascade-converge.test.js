@@ -94,7 +94,7 @@ test('a staff level change that finds level 4 on its retry is refused, not writt
 
   assert.strictEqual(res.statusCode, 403);
   assert.deepStrictEqual(res.body,
-    { error: 'Only sysadmin may pull a record back from level 4. See docs/takedown-runbook.md.' });
+    { error: 'Only sysadmin may pull a record back from level 4. See /demi/runbooks/takedown/ on the docs site.' });
   assert.strictEqual(upserted.length, 1, 'only the attempt that lost its race was sent');
   assert.deepStrictEqual(cascaded, []);
 });

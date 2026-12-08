@@ -147,8 +147,8 @@ const PUT_IGNORED_FIELDS = [
   'read', 'isPublished',
   // Only DELETE /projects/:id and the Eagle push move it, together with `read`.
   'isDeleted',
-  // Moved only by the CAC routes: the cacPublished predicate reads `projectCACPublished` (doc §2
-  // item 7), and a CAC delete ends its members in eagle-notify first.
+  // Moved only by the CAC routes: `projectCACPublished` publishes cacEmail (/demi/access/attribute-level-access/
+  // "Catalog"), and a CAC delete ends its members in eagle-notify first.
   ...CAC_FIELDS,
   // Applied by `pinChanges` (src/domain/project-pins.js), which checks them; `pinsPublished` is
   // stored as `pinsRead`, so neither is spread from the body.

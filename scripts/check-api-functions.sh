@@ -90,7 +90,7 @@ case "$ENVIRONMENT" in
     ;;
   prod)
     echo "Re-run the API code deploy: workflow azure-deploy-prod.yaml with version set to the live tag." >&2
-    echo "That is a prod deploy and needs the usual release approval (wiki Release-Process)." >&2
+    echo "That is a prod deploy and needs the usual release approval (docs site page /demi/operations/release-process/)." >&2
     ;;
 esac
 echo "If the live code is older than the function, a re-run cannot add it: deploy a newer tag." >&2

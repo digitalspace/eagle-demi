@@ -17,7 +17,7 @@ const SCOPED = {
 test('access-odata filter', async (t) => {
   await t.test('privileged callers carry only the sealed exclusion', () => {
     // Not null any more: an unrestricted filter is what would let AI Search return a level-0 row
-    // to a privileged caller (docs/rbac-architecture.md §1, "Level 0").
+    // to a privileged caller (/demi/access/attribute-level-access/ "Level 0: sealed compartment").
     const { filter, empty } = filterFor(ADMIN);
     assert.strictEqual(filter, "not read/any(r: r eq 'compliance')");
     assert.strictEqual(empty, false);

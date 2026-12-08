@@ -1,8 +1,8 @@
 'use strict';
 
 /**
- * Level 0, the sealed compartment (docs/rbac-architecture.md §1): a document with `read:
- * ['compliance']` that only these audited routes, with their own guard chain, can open.
+ * /demi/access/attribute-level-access/ "Level 0: sealed compartment": a document with
+ * `read: ['compliance']` that only these audited routes, with their own guard chain, can open.
  */
 
 const crypto = require('crypto');

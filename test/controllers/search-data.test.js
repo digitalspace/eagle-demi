@@ -1,7 +1,7 @@
 'use strict';
 
 // A count over the committed maximum must reach the status CI gates on, and a missing index must
-// not pass as zero. See docs/runbook-search-outage.md, "Fields null on every row".
+// not pass as zero. See /demi/runbooks/search-outage/ "Fields null on every row".
 
 process.env.NODE_ENV = 'test';
 // Set before the controller reads it. Unconfigured is its own answer (asserted last), so without an
