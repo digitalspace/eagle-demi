@@ -73,12 +73,14 @@ test('versioning is on', () => {
 test('the only lifecycle rule deletes previous versions of zips and nothing else', () => {
   assert.strictEqual((MODULE.match(/managementPolicies@/g) || []).length, 1, 'one management policy');
   const policy = resourceBlock(MODULE, 'storageLifecycle');
+  const lines = (re) => [...policy.matchAll(re)].map((m) => m[1]);
   assert.match(policy, /^\s+parent: documentStorage$/m);
-  assert.deepStrictEqual(
-    [...MODULE.matchAll(/prefixMatch: (.*)$/gm)].map((m) => m[1]),
-    ["['${documentsContainer.name}/zips/']"],
-  );
-  assert.match(policy, /version: \{\s+delete: \{\s+daysAfterCreationGreaterThan: \d+\s+\}/);
+  // Every rule needs a name, so the names list shows a second rule even one with no prefixMatch.
+  assert.deepStrictEqual(lines(/^\s+name: (.*)$/gm), ["'default'", "'zip-versions-expiry'"]);
+  assert.deepStrictEqual(lines(/^\s+enabled: (.*)$/gm), ['true']);
+  assert.deepStrictEqual(lines(/^\s+prefixMatch: (.*)$/gm), ["['${documentsContainer.name}/zips/']"]);
+  assert.match(policy, /version: \{\s+delete: \{\s+daysAfterCreationGreaterThan: 1\s+\}/);
+  assert.deepStrictEqual(lines(/^\s+(daysAfter\w+: .*)$/gm), ['daysAfterCreationGreaterThan: 1']);
   assert.doesNotMatch(policy, /baseBlob|snapshot/);
 });
 
