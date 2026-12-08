@@ -5386,8 +5386,10 @@ paths:
         A short-lived presigned URL for the stored file. Unauthenticated callers get the public
         tier rather than a 401, exactly as `GET /api/documents/{id}` does — the row's `read[]` is
         the gate and it runs inside the controller, so an unpublished document is a 404 to a caller
-        who may not see it, and a document deleted in Eagle is a 404 to every caller. A download
-        of a document the public cannot see is audited as
+        who may not see it, and a document deleted in Eagle is a 404 to every caller. Under a project
+        notification the caller cannot read, a document whose `read[]` holds `public` still opens
+        here, though `GET /api/documents/{id}` answers 404; any other document there is a 404 unless
+        a credential grants it. A download of a document the public cannot see is audited as
         `document.download`; every download is an analytics event.
 
         THREE MODES, same visibility check. By default the URL is returned as JSON. With
@@ -5661,7 +5663,8 @@ paths:
         text keeps the project's level, so full-text search, passages and summaries miss it until the
         same level is sent here again after the project opens (level 4 for a public document). A
         project notification parent does not cap; while
-        the caller cannot read the notification, every read hides the document. At level 2 or below,
+        the caller cannot read the notification, every read hides the document, except
+        `GET /api/documents/{id}/download` of a public one. At level 2 or below,
         eagle-admin's unpublish or reject reason leaves a read with no ladder token as it is, and its
         audit row records the stored level. A document Eagle sent becomes DEMI's on the move, and
         level 4 sets `eaoStatus` `Published`, any other level `Rejected`. Every move is audited as
@@ -5965,8 +5968,9 @@ paths:
         zip parts from the presigned URLs it returns once the status is `ready`, or stop it with
         `DELETE /api/bulk-downloads/{id}`.
 
-        Ids the caller may not see are dropped by the read ACL, and so are documents with no
-        stored file, so `documentCount` is what will actually be zipped and may be lower than the
+        Ids the caller may not see are dropped by the read ACL, public documents under a project
+        notification the caller cannot read included (one such id alone is a 404). Documents with no
+        stored file are dropped too, so `documentCount` is what will actually be zipped and may be lower than the
         number asked for. Caps REFUSE rather than truncate: 100 documents anonymously, 2500
         authenticated, and 20 GiB in total. The zip is split into ~2 GiB numbered parts rather than
         refused. Three jobs may be in flight per requester and 20 may be started in 24 hours.

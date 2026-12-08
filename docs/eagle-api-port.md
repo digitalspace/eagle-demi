@@ -546,7 +546,7 @@ A widen above the parent's level answers by parent:
 |---|---|---|
 | Project at or above the level | 200; `read` and `ownRead` hold the level | not capped |
 | Project below the level | 200; `ownRead` holds the level, and `read`, the index entry and the chunks are capped at the project | a project publish through the cascade reopens the row and index entry; the chunks keep the cap until a level-4 request after the project opens |
-| Notification | 200; not capped, and every document reader hides the row from a caller who cannot read the notification | the notification's own `read` |
+| Notification | 200; not capped, and every document reader except the file link (`/documents/:id/download`) of a public document hides the row from a caller who cannot read the notification | the notification's own `read` |
 | Missing | 409; a narrow works | none |
 
 The consumer sends `ownRead` in every case, so Eagle's copy is public while eagle-api hides it under a closed parent. Every eagle-admin document screen sits under a project or notification route, so staff cannot reach a document with a missing parent.

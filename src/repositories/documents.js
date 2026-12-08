@@ -222,17 +222,17 @@ async function countFeatured(projectId, { exceptId } = {}) {
 }
 
 /**
- * Fetch by id, visibility applied in the query so a hidden row never reaches this process. Unreleased
- * uploads are skipped; `includeUnscanned` is for intake paths only, never a general read.
+ * Fetch by id, as this caller may read it. `includeUnscanned` is for intake paths only, never a general
+ * read. `publicSkipsGate` is for the file link: a row whose `read` is public opens under a hidden notification.
  */
-async function getById(access, id, projectId, { includeUnscanned = false } = {}) {
+async function getById(access, id, projectId, { includeUnscanned = false, publicSkipsGate = false } = {}) {
   // Same helper as the reads: `''` is a real partition and must get the point read.
   const partitionKey = partitionKeyFor(projectId);
   if (partitionKey !== undefined) {
     const doc = await cosmos.readItem(CONTAINER, String(id), partitionKey);
     if (!doc) return null;
     if (!includeUnscanned && !isScanCleared(doc)) return null;
-    return canRead(doc, access, PARTITION_FIELD) && await passesNotificationGate(doc, access) ? doc : null;
+    return canRead(doc, access, PARTITION_FIELD) && await passesNotificationGate(doc, access, publicSkipsGate) ? doc : null;
   }
 
   const criteria = [eq('id', String(id), '@id')];
@@ -241,12 +241,12 @@ async function getById(access, id, projectId, { includeUnscanned = false } = {})
   // Drain every page: a cross-partition page comes back empty when the partitions it reached first
   // lack the id, and reading only that page reports a live document as deleted.
   const doc = await cosmos.queryFirst(CONTAINER, spec, {});
-  return doc && await passesNotificationGate(doc, access) ? doc : null;
+  return doc && await passesNotificationGate(doc, access, publicSkipsGate) ? doc : null;
 }
 
-/** `notificationCriteria` on one row already read: the same hidden set, the same credential arm. */
-async function passesNotificationGate(doc, access) {
-  if (doc.projectId === undefined || doc.projectId === null) return true;
+/** `notificationCriteria` on one row already read. `read`, never `ownRead`: that is a level asked for, not given. */
+async function passesNotificationGate(doc, access, publicSkipsGate) {
+  if (doc.projectId == null || (publicSkipsGate && doc.read.includes('public'))) return true;
   const hidden = await hiddenNotificationIds(access);
   return !hidden.includes(String(doc.projectId)) || matchesCredential(doc, access, PARTITION_FIELD);
 }

@@ -343,9 +343,9 @@ exports.getDocument = async (req, res) => {
  *
  * @returns {Promise<{status: number, body: object}|{doc: object, record: object, fileName: string}>}
  */
-async function findStoredFile(req, id) {
+async function findStoredFile(req, id, { publicSkipsGate = false } = {}) {
   const access = resolveAccess(req);
-  const doc = await documents.getById(access, id, req.query.project);
+  const doc = await documents.getById(access, id, req.query.project, { publicSkipsGate });
   if (!doc || doc.isDeleted === true) return { status: 404, body: { error: 'Document not found' } };
   if (!doc.s3Key) return { status: 404, body: { error: 'Document has no stored file.' } };
   return {
@@ -362,14 +362,13 @@ function downloadFailed(err) {
 }
 
 /**
- * Short-lived presigned download URL, gated like the metadata. Returns the answer rather than
- * sending it, so POST /bulk-downloads serves a one-document request through the same checks.
- *
+ * Short-lived presigned download URL, gated like the metadata unless `publicSkipsGate`. Returns the answer
+ * rather than sending it, so POST /bulk-downloads serves one document through it, fully gated.
  * @returns {Promise<{status: number, body: object}>}
  */
-async function resolveDownload(req, id, { inline = false } = {}) {
+async function resolveDownload(req, id, { inline = false, publicSkipsGate = false } = {}) {
   try {
-    const found = await findStoredFile(req, id);
+    const found = await findStoredFile(req, id, { publicSkipsGate });
     if (found.status) return found;
     return await presignDownload(req, found,
       inline ? inlineType(found.doc.mimeType, found.fileName) : null);
@@ -512,10 +511,10 @@ function statBounded(key) {
  * HEAD is answered here, never redirected: the presigned URL is signed for GET, so a HEAD that
  * follows a 302 gets a 403. No bytes are sent, so no analytics or audit event.
  */
-async function headDownload(req, res) {
+async function headDownload(req, res, gate) {
   let found;
   try {
-    found = await findStoredFile(req, req.params.id);
+    found = await findStoredFile(req, req.params.id, gate);
   } catch (err) {
     found = downloadFailed(err);
   }
@@ -552,9 +551,9 @@ async function headDownload(req, res) {
 
 // `?inline=1` without `redirect=1`: the bytes from this origin, so the link never expires and the
 // edge can cache it. An anonymous edge-stamped caller gets a 404 or 503 where others get the 302.
-async function inlineDownload(req, res) {
+async function inlineDownload(req, res, gate) {
   try {
-    const found = await findStoredFile(req, req.params.id);
+    const found = await findStoredFile(req, req.params.id, gate);
     if (found.status) return res.status(found.status).json(found.body);
     const edge = fromEdge(req.headers);
     const anonymous = isAnonymous(resolveAccess(req));
@@ -717,15 +716,16 @@ async function sendBytes(req, res, { doc, fileName }, type, stat, how) {
 exports.downloadDocument = async (req, res) => {
   // Every answer states its cacheability: Front Door keeps one without a Cache-Control for days.
   res.setHeader('Cache-Control', 'no-store');
-  if (req.method === 'HEAD') return headDownload(req, res);
+  // Staff share this link: a public document's file opens while its notification is unpublished.
+  const gate = { publicSkipsGate: true };
+  if (req.method === 'HEAD') return headDownload(req, res, gate);
 
   const inline = queryFlag(req, 'inline');
-  if (inline && !queryFlag(req, 'redirect')) return inlineDownload(req, res);
+  if (inline && !queryFlag(req, 'redirect')) return inlineDownload(req, res, gate);
 
-  const { status, body } = await resolveDownload(req, req.params.id, { inline });
+  const { status, body } = await resolveDownload(req, req.params.id, { inline, ...gate });
 
-  // Only a 200 redirects. A 404 or 500 stays JSON in both modes: there is nowhere to send the
-  // caller, and a browser gets the same body it would have got before.
+  // Only a 200 redirects: a 404 or 500 has nowhere to send the caller, so it stays JSON.
   if (status === 200 && wantsRedirect(req)) {
     // The Location IS the credential: presigned and short-lived, so no cache or history entry may
     // replay it. The presign already carries the file name (src/storage/content-disposition.js).

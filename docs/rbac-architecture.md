@@ -113,10 +113,15 @@ at level 2 or 4 under a stored level-0 parent.
 A comment period or document under a `ProjectNotification` keeps its own read uncapped
 (`comment-period.js`, `document.js`). An Update under a notification is capped by it.
 
-Every document reader (list, detail, download, search, count, suggest and passages) hides a
-document under a notification while the caller cannot read its notification, because the
-notification's `read` decides. A credential naming the document, or a project-scope credential
-naming the notification, still opens it.
+Document readers (list, detail, chunks, search, count, suggest, passages, summaries and bulk
+downloads) hide a document under a notification while the caller cannot read its notification,
+because the notification's `read` decides. A credential naming the document, or a project-scope
+credential naming the notification, still opens it.
+
+The file link `GET /api/documents/{id}/download` is the one exception: it opens a document whose own
+`read` holds `public`, so a link staff copied works while the notification is unpublished. Any other
+document there answers 404 to a caller with neither the notification nor such a credential. The Update email uses the
+same rule for its image (`publicSkipsGate` in `repositories/documents.js`).
 
 A row DEMI sealed (`POST /sealed` stamps `sealedAt`) stays sealed until released. A row sealed by a
 push has no `sealedAt`, and its next push derives it again from Eagle's read and the parent.
@@ -161,7 +166,8 @@ period, and a project's change cascades to all three. A document's requested lev
 `ownRead`, while its effective `read`, index entry and chunks stay capped by its project.
 
 A document or period parented by a `ProjectNotification` has no such ceiling, so it keeps its own
-read. Document readers still hide the document while the caller cannot read its notification.
+read. Document readers still hide the document while the caller cannot read its notification, except
+the file link of a public document (above).
 
 The parent is decided in one place, `helpers/parent-admit.js`, and a notification wins over a
 project row carrying the same id. Some Track projects hold a `ProjectNotification` `_id` in
