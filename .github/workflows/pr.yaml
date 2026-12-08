@@ -209,7 +209,7 @@ jobs:
             echo ""
             echo "Then add \`Search-Schema: applied test\` to the PR description and rerun the failed job"
             echo "(\"Re-run failed jobs\"). The rerun reads the current description."
-            echo "Production is widened by hand at release time — see \`docs/ci-search-guards.md\`."
+            echo "Production is widened by hand at release time — see the docs site page \`/demi/operations/ci-deploy-workflows/\`."
           } >> "$GITHUB_STEP_SUMMARY"
 
   validate-bicep:
