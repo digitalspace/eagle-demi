@@ -17,7 +17,7 @@ const { resolveObjectKey } = require('../storage/objectKey');
 const minio = require('../storage/minio');
 const sync = require('../storage/store-sync');
 const storeSync = require('../jobs/store-sync');
-const { DOCUMENT } = require('./kinds');
+const { DOCUMENT, NOTIFICATION, PROJECT } = require('./kinds');
 const {
   requireSettings, call, failure, putRecord, claimHeld, refreshClaim, endClaim, createMinted, refuseStray, setPublished,
   isPublic, refsFor
@@ -156,21 +156,27 @@ const put = (s, eagleId, row, logFields) => putRecord(s, pathOf(eagleId), bodyFo
 
 const internalExtOf = row => String(row.fileExt || path.posix.extname(row.s3Key || '')).replace(/^\./, '').toLowerCase();
 
+/** Sent only under a notification. On a comment attachment the field holds the commenter's name. */
+const authorFor = (row, parent) => (parent.kind === NOTIFICATION && row.documentSource !== 'COMMENT' && row.documentAuthor
+  ? { documentAuthor: row.documentAuthor }
+  : {});
+
 /** The create body for `/document/stored`. eagle-api's download needs both the file name and the type. */
-const storedBodyFor = (row, project) => ({
+const storedBodyFor = (row, parent) => ({
   ...bodyFor(row),
-  project,
+  project: parent.eagleId,
   internalURL: resolveObjectKey(row.s3Key),
   documentFileName: row.documentFileName || row.displayName || path.posix.basename(row.s3Key),
   internalExt: internalExtOf(row),
-  passedAVCheck: row.scanStatus === 'clean'
+  passedAVCheck: row.scanStatus === 'clean',
+  ...authorFor(row, parent)
 });
 
 /**
- * The parent's Eagle id, once Eagle holds the parent. A missing parent, or a native one whose create has
+ * The parent's `{ kind, eagleId }`, once Eagle holds the parent. A missing parent, or a native one whose create has
  * not landed, is waited for; any other parent without an Eagle id never reaches Eagle through sync-out.
  */
-async function readyParentEagleId(row, logFields) {
+async function readyParent(row, logFields) {
   const fields = { ...logFields, parentId: row.projectId };
   // A notification parent wins over a project, as on intake (parentOf), and resolves as an Update's does.
   const notification = await notifications.readForWrite(String(row.projectId));
@@ -182,7 +188,7 @@ async function readyParentEagleId(row, logFields) {
       logger.warn(`[sync-out eagle] document ${row.id} waits: ${waits.join('; ')}`, { ...fields, waiting: waits });
       throw new Error(`parent notification ${row.projectId} of document ${row.id} not yet in Eagle`);
     }
-    return eagleId;
+    return { kind: NOTIFICATION, eagleId };
   }
   const parent = await projects.readForWrite(row.projectId);
   const out = parent?.syncOut?.eagle;
@@ -194,7 +200,7 @@ async function readyParentEagleId(row, logFields) {
     logger.warn(`[sync-out eagle] parent project ${row.projectId} not yet in Eagle; document ${row.id} waits`, fields);
     throw new Error(`parent project ${row.projectId} of document ${row.id} not yet in Eagle`);
   }
-  return String(parent.eagleId);
+  return { kind: PROJECT, eagleId: String(parent.eagleId) };
 }
 
 /**
@@ -226,7 +232,7 @@ async function create(s, row, update) {
     logger.error(`[sync-out eagle] document ${row.id} has ${reason}, not created in Eagle`, logFields);
     throw new Error(`document ${row.id} has ${reason}`);
   }
-  const body = storedBodyFor(row, await readyParentEagleId(row, logFields));
+  const body = storedBodyFor(row, await readyParent(row, logFields));
   await ensureInNrs(row.s3Key, logFields);
   return createMinted(s, row, body, update, logFields, {
     kind: DOCUMENT,

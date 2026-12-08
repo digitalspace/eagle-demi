@@ -1,6 +1,7 @@
 'use strict';
 
-// What a document create does by seal: a sealed row is never created in Eagle.
+// What a document create does by seal and by parent: a sealed row is never created in Eagle, and only a
+// notification's document carries its author and echoes back through the notification's Eagle id.
 
 process.env.NODE_ENV = 'test';
 
@@ -15,14 +16,16 @@ const { logger } = require('../../src/utils/logger');
 const syncOut = require('../../src/sync-out');
 const eagle = require('../../src/sync-out/eagle');
 const { DOCUMENT } = require('../../src/sync-out/kinds');
+const documentController = require('../../src/controllers/nosql/document');
 const sealedController = require('../../src/controllers/nosql/sealed');
 const { mirrorStore } = require('../helpers/mirror-store');
 const { evaluate } = require('../helpers/updates-store');
-const { mockRes, SEALED_AT } = require('../helpers/eagle-mirror-fixtures');
+const { mockRes, STAFF, SEALED_AT, NOTIFICATION_EAGLE_ID } = require('../helpers/eagle-mirror-fixtures');
 const { API, useEnv, wireQueue, wireEagle, wireNrs, keys } = require('../helpers/sync-out-eagle');
 
 const ROW_ID = '7d1e2f40-0000-4000-8000-0000000000e1';
 const PROJECT_ID = '1234';
+const NOTIFICATION_ID = '7d1e2f40-0000-4000-8000-0000000000e2';
 const EAGLE_ID = '5cf00c03a266b7e1877504dd';
 const KEY = 'p/abc.pdf';
 const STAFF_ACL = ['staff', 'sysadmin'];
@@ -38,10 +41,11 @@ const ENV = {
   EAGLE_KC_CLIENT_SECRET: 'not-a-real-value'
 };
 
-/** One DEMI document Eagle does not hold, beside a project Eagle does. */
+/** One DEMI document Eagle does not hold, beside a project and a DEMI-created notification Eagle does. */
 function wireRow(t, overrides = {}) {
   return mirrorStore(t, [
     { container: 'projects', id: PROJECT_ID, eagleId: '5cf00c03a266b7e1877504db', read: STAFF_ACL },
+    { container: 'notifications', id: NOTIFICATION_ID, eagleId: NOTIFICATION_EAGLE_ID, sourceSystem: 'demi', read: STAFF_ACL },
     {
       container: 'documents', id: ROW_ID, projectId: PROJECT_ID, sourceSystem: 'demi', displayName: 'Report', s3Key: KEY,
       read: STAFF_ACL, isPublished: false, ...overrides
@@ -129,5 +133,55 @@ test('a sealed document in sync-out', async (t) => {
 
     assert.strictEqual((await run()).status, 'sent');
     assert.deepStrictEqual(keys(calls), [`PUT /document/${EAGLE_ID}`, `PUT /document/${EAGLE_ID}/unpublish`]);
+  });
+});
+
+test('a document create by parent', async (t) => {
+  t.beforeEach(wireWorld);
+
+  /** The body POSTed for a row that has an author. */
+  async function postedBody(tt, overrides) {
+    wireRow(tt, { documentAuthor: 'A. Writer', ...overrides });
+    const calls = wireEagle(tt, { [POST]: accept });
+    await run(overrides.projectId);
+    return calls.find(c => c.key === POST).body;
+  }
+
+  await t.test('under a notification POSTs its author', async (tt) => {
+    const body = await postedBody(tt, { projectId: NOTIFICATION_ID, documentSource: 'PROJECT-NOTIFICATION' });
+
+    assert.strictEqual(body.project, NOTIFICATION_EAGLE_ID);
+    assert.strictEqual(body.documentAuthor, 'A. Writer');
+  });
+
+  for (const [name, overrides] of Object.entries({
+    'under a project': { projectId: PROJECT_ID, documentSource: 'PROJECT' },
+    'attached to a comment under a project': { projectId: PROJECT_ID, documentSource: 'COMMENT' },
+    'attached to a comment under a notification': { projectId: NOTIFICATION_ID, documentSource: 'COMMENT' }
+  })) {
+    await t.test(`${name} POSTs no author`, async (tt) => {
+      assert.ok(!Object.hasOwn(await postedBody(tt, overrides), 'documentAuthor'));
+    });
+  }
+
+  await t.test('under a DEMI-created notification takes its echo on the same row', async (tt) => {
+    const store = wireRow(tt, { projectId: NOTIFICATION_ID });
+    wireQueue(tt);
+    const echo = mockRes();
+    const calls = wireEagle(tt, {
+      // eagle-api awaits its push to DEMI before it answers the POST.
+      [POST]: async (body) => {
+        await documentController.upsertFromEagle({
+          params: { eagleId: body._id }, query: {}, user: STAFF,
+          body: { doc: { ...body, read: STAFF_ACL }, pushedAt: Date.now() }
+        }, echo);
+        return accept(body);
+      }
+    });
+
+    assert.strictEqual((await run(NOTIFICATION_ID)).status, 'sent');
+
+    assert.strictEqual(echo.statusCode, 200);
+    assert.deepStrictEqual(store.rows('documents').map(row => [row.id, row.sources?.eagle?._id]), [[ROW_ID, calls[0].body._id]]);
   });
 });
