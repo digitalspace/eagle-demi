@@ -108,14 +108,13 @@ async function deleteById(id, inspectionId) {
 
 /** The ACL inputs a cascade derives from. systemAccess skips a sealed row, as the comment cascade does. */
 function aclSpec(criteria) {
-  return selectWhere({ access: systemAccess(), partitionField: SCOPE_FIELD, criteria, select: ACL_SELECT });
+  return selectWhere({ access: systemAccess(), partitionField: SCOPE_FIELD, criteria, select: `c._etag, ${ACL_SELECT}` });
 }
 
-/** The ACL inputs of one kind in one inspection, optionally under one element. */
-async function aclRows(inspectionId, kind, elementId) {
-  const criteria = [eq(PARTITION_FIELD, String(inspectionId), '@inspection'), eq('kind', kind, '@kind')];
-  if (elementId) criteria.push(eq('element', String(elementId), '@element'));
-  const { items } = await cosmos.query(CONTAINER, aclSpec(criteria), { partitionKey: String(inspectionId) });
+/** The ACL inputs of one kind in one inspection, optionally under one element or while in one project. */
+async function aclRows(inspectionId, kind, { elementId, projectId } = {}) {
+  const spec = aclSpec(criteriaFor(kind, { inspectionId, elementId, projectId }));
+  const { items } = await cosmos.query(CONTAINER, spec, { partitionKey: String(inspectionId) });
   return items;
 }
 
@@ -125,14 +124,14 @@ function sum(a, b) {
 
 /** Re-derive the items of one element from the element's ACL. */
 async function setAclForElement(inspectionId, elementId, read) {
-  const rows = await aclRows(inspectionId, KINDS.ITEM, elementId);
-  const { succeeded, failed } = await cascadeAcl(CONTAINER, inspectionId, rows, read);
+  const { succeeded, failed } = await cascadeAcl(CONTAINER, inspectionId,
+    () => aclRows(inspectionId, KINDS.ITEM, { elementId }), read);
   return { succeeded, failed };
 }
 
 /** Re-derive every element from the inspection's ACL, then every item from its element's new one. */
 async function setAclForInspection(inspectionId, read) {
-  const elements = await cascadeAcl(CONTAINER, inspectionId, await aclRows(inspectionId, KINDS.ELEMENT), read);
+  const elements = await cascadeAcl(CONTAINER, inspectionId, () => aclRows(inspectionId, KINDS.ELEMENT), read);
   let total = { succeeded: elements.succeeded, failed: elements.failed };
   for (const element of elements.rows) {
     total = sum(total, await setAclForElement(inspectionId, element.id, element.read));
@@ -145,13 +144,13 @@ async function setAclForInspection(inspectionId, read) {
  * Cross-partition: one partition per inspection, and a project holds few.
  */
 async function setAclForProject(projectId, read) {
-  const spec = aclSpec([eq('kind', KINDS.INSPECTION, '@kind'), eq(SCOPE_FIELD, String(projectId), '@projectId')]);
-  const { items } = await cosmos.query(CONTAINER, spec);
+  const { items } = await cosmos.query(CONTAINER, aclSpec(criteriaFor(KINDS.INSPECTION, { projectId })));
   let total = { succeeded: 0, failed: 0 };
-  for (const row of items) {
-    const own = await cascadeAcl(CONTAINER, row.id, [row], read);
+  for (const { id } of items) {
+    const own = await cascadeAcl(CONTAINER, id, () => aclRows(id, KINDS.INSPECTION, { projectId }), read);
     total = sum(total, own);
-    total = sum(total, await setAclForInspection(row.id, own.rows[0].read));
+    // No row when the inspection has gone or left the project since the list was read.
+    for (const inspection of own.rows) total = sum(total, await setAclForInspection(id, inspection.read));
   }
   return total;
 }

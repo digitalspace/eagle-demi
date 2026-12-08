@@ -53,10 +53,12 @@ async function setAclForProject(projectId, read) {
     access: systemAccess(),
     partitionField: PARTITION_FIELD,
     criteria: [eq(PARTITION_FIELD, String(projectId), '@projectId')],
-    select: `c.id, c.read, c.isDeleted, ${OWN_READ}`
+    select: `c.id, c._etag, c.read, c.isDeleted, ${OWN_READ}`
   });
-  const { items } = await cosmos.query(CONTAINER, spec, { partitionKey: String(projectId) });
-  return cascadeAcl(CONTAINER, projectId, items.map(withOwnRead), read);
+  return cascadeAcl(CONTAINER, projectId, async () => {
+    const { items } = await cosmos.query(CONTAINER, spec, { partitionKey: String(projectId) });
+    return items.map(withOwnRead);
+  }, read);
 }
 
 /** Every row's ACL inputs, whole container — for the reconcile only. Same own ACL as the cascade. */

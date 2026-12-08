@@ -7,10 +7,11 @@ const cosmos = require('../../src/db/cosmos-nosql');
 
 const PARTITION = {
   documents: 'projectId', projects: 'id', lists: 'kind', notifications: 'id', updates: 'id', commentPeriods: 'projectId',
-  comments: 'periodId', works: 'projectId'
+  comments: 'periodId', works: 'projectId', groups: 'projectId', inspections: 'inspection'
 };
 const FIELD_OF_PARAM = {
-  '@id': 'id', '@eagleId': 'eagleId', '@projectId': 'projectId', '@kind': 'kind', '@periodId': 'periodId', '@sourceSystem': 'sourceSystem'
+  '@id': 'id', '@eagleId': 'eagleId', '@projectId': 'projectId', '@kind': 'kind', '@periodId': 'periodId', '@sourceSystem': 'sourceSystem',
+  '@engagementId': 'engagementId', '@inspection': 'inspection', '@element': 'element'
 };
 
 const failure = (code, message) => Object.assign(new Error(message), { code });
@@ -149,22 +150,22 @@ function mirrorStore(t, rows) {
     if (condition) throw new Error('mirror-store: patch conditions are not evaluated');
     return patchOne(container, id, pk, operations, etag);
   });
-  // An Upsert losing its `ifMatch` lands in `skippedIds`, as the real bulkVerified files a 412.
+  const bulkOne = (container, op) => {
+    if (op.operationType === 'Upsert') return upsertOne(container, op.resourceBody, op.ifMatch);
+    if (op.operationType !== 'Patch') throw new Error(`mirror-store: unknown bulk op ${op.operationType}`);
+    writes.push({ op: 'patch', container, id: op.id, pk: op.partitionKey, operations: op.resourceBody.operations });
+    return patchOne(container, op.id, op.partitionKey, op.resourceBody.operations, op.ifMatch);
+  };
+  // An operation losing its `ifMatch` lands in `skippedIds`, as the real bulkVerified files a 412.
   t.mock.method(cosmos, 'bulkVerified', async (container, operations) => {
     const skippedIds = [];
     for (const op of operations) {
-      if (op.operationType === 'Upsert') {
-        try {
-          upsertOne(container, op.resourceBody, op.ifMatch);
-        } catch (err) {
-          if (err.code !== 412) throw err;
-          skippedIds.push(op.resourceBody.id);
-        }
-        continue;
+      try {
+        bulkOne(container, op);
+      } catch (err) {
+        if (err.code !== 412) throw err;
+        skippedIds.push(op.id ?? op.resourceBody.id);
       }
-      if (op.operationType !== 'Patch') throw new Error(`mirror-store: unknown bulk op ${op.operationType}`);
-      writes.push({ op: 'patch', container, id: op.id, pk: op.partitionKey, operations: op.resourceBody.operations });
-      patchOne(container, op.id, op.partitionKey, op.resourceBody.operations);
     }
     const statusCounts = skippedIds.length ? { 412: skippedIds.length } : {};
     return {
