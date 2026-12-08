@@ -1635,7 +1635,8 @@ stay in OpenShift and are set by hand; `demi-kv-prod` holds only what Azure itse
 Key Vault references from `demi-api-fc-prod`. `deploySecretSync` in `azure/main.prod.bicepparam` is
 false, so a prod infrastructure deploy creates no sync app.
 
-- Code: `src/secret-sync/`. Infrastructure: `azure/modules/secret-sync.bicep`.
+- Code: `src/secret-sync/`. Infrastructure: `azure/modules/secret-sync.bicep`. OpenShift RBAC:
+  `openshift/secret-sync/`.
 - The app routes ALL outbound traffic through the VNet (`outboundVnetRouting.allTraffic: true`), not
   just vault traffic. Its subnet also needs the landing-zone route table `openshift-public-endpoint`
   attached, or hub BGP routes swallow the OpenShift API's public range (`142.34.0.0/16`) and port
@@ -1665,12 +1666,18 @@ An OpenShift Secret with several keys is several entries merged into one Secret 
 Dev names carry a `dev-` prefix because `demi-kv-test` is the nonprod vault and serves both nonprod
 namespaces.
 
-**To add a secret**: set the value in the vault from the devbox
-(`az keyvault secret set --vault-name demi-kv-<env> --name <name> --value '<value>'`); create the
-OpenShift Secret once by hand if the namespace does not already have it
-(`oc create secret generic <name> --from-literal=<key>=placeholder`, any placeholder value — the
-first run overwrites it); then add one line per key to `mapping.json`, and merge. The staging
-workflow deploys it on push to main. The next event or the next daily run writes it.
+**To add a secret**:
+
+1. Set the value in the vault from the devbox
+   (`az keyvault secret set --vault-name demi-kv-test --name <name> --value '<value>'`).
+2. Create the OpenShift Secret once by hand if the namespace does not have it
+   (`oc create secret generic <name> --from-literal=<key>=placeholder -n <ns>`). The first run
+   overwrites the placeholder.
+3. Add the Secret name, and any workload it rolls, to the matching
+   `openshift/secret-sync/rbac-<env>.yaml`. Apply that file before the mapping merges, or the sync
+   gets 403. The apply steps are in `openshift/secret-sync/README.md`.
+4. Add one line per key to `mapping.json` and merge. The staging workflow deploys it on push to
+   main, and the next event or daily run writes it.
 
 **To force a run**: create a new version of any mapped secret, or run the timer by hand from the
 portal (`demi-secret-sync-test` → Functions → `secretSyncDaily` → Code + Test → Run). The run logs

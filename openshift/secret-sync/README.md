@@ -1,12 +1,12 @@
 # secret-sync
 
-`secret-sync` holds the ServiceAccount and Role for the Azure job that syncs application secrets from `demi-kv-<env>` into the dev and test namespaces. The job runs inside the Key Vault's VNet and writes `Secret` objects there. It then stamps the pod template of the workloads that consume them, so their pods pick up the new value.
+`secret-sync` holds the ServiceAccount and Role for the Azure job that syncs application secrets from `demi-kv-test` into the dev and test namespaces. The job runs inside the Key Vault's VNet and writes `Secret` objects there. It then stamps the pod template of the workloads that consume them, so their pods pick up the new value.
 
 For a Deployment, the stamp is a patch to `spec.template.metadata.annotations`, which rolls the pods. A CronJob has no rollout, so the patch goes to `spec.jobTemplate.spec.template.metadata.annotations`. The next scheduled run starts with the new secret, and running pods from an earlier run are left alone.
 
 ## Apply
 
-Each namespace has its own file, because the Role names the exact Secrets and workloads it may touch and those differ per environment. The names come from the sync job's mapping. Keep the Role and the mapping in step.
+Each namespace has its own file, because the Role names the exact Secrets and workloads it may touch and those differ per environment. The names come from the sync job's mapping, `src/secret-sync/mapping.json`. Keep the Role and the mapping in step.
 
 ```
 oc login ...   # personal login, not the eagle-automation context
@@ -34,7 +34,12 @@ The `secret-sync-token` Secret holds a long-lived token for the `secret-sync` Se
 oc get secret secret-sync-token -n <ns> -o jsonpath='{.data.token}' | base64 -d
 ```
 
-Store the value by hand, from the devbox, in the Azure Key Vault secret `openshift-token-<env>`. Never commit the token or print it outside this step.
+Store the value by hand, from the devbox, in Key Vault `demi-kv-test`, which serves both namespaces. Never commit the token or print it outside this step.
+
+| Namespace | Key Vault secret |
+|---|---|
+| `6cdc9e-dev` | `dev-openshift-token` |
+| `6cdc9e-test` | `openshift-token-test` |
 
 ## Revoke
 

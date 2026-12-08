@@ -1,3 +1,4 @@
+# Not applied: prod runs no sync. Read README.md section Apply before applying.
 # Secret and workload names are copied from the sync job mapping; add a name here
 # before adding it there, or the call gets 403.
 ---
