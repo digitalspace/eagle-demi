@@ -2,7 +2,7 @@
 
 /**
  * One-time backup of stored originals into the Azure archive container; dry run unless `--live`.
- * Modes, flags and exit codes: wiki Document-Backup.
+ * Modes, flags and exit codes: /demi/runbooks/document-backup-run/ "Run a backup".
  */
 
 const crypto = require('crypto');

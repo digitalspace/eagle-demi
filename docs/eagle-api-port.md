@@ -535,7 +535,7 @@ Status: in progress (feat-port-f10-takeover)
 Documents are DEMI rows made by intake, the seed, Eagle's push and staff upload. Staff write them through `PUT /documents/:id`, `PUT /documents/:id/level` (`PUT /documents/:id/published` is a deprecated alias) and `DELETE /documents/:id`, all `requireWrite`.
 
 - A staff write takes an Eagle row over, as described under Sync-out. The 409 for a row Eagle holds is gone.
-- `DELETE` flags the document and narrows it to staff. It never purges a row; `?purge=true` is sysadmin only (see `docs/takedown-runbook.md`). It needs no parent check, because a delete only narrows.
+- `DELETE` flags the document and narrows it to staff. It never purges a row; `?purge=true` is sysadmin only (see `/demi/runbooks/takedown/` "2. Purge the search index"). It needs no parent check, because a delete only narrows.
 - A level move stores the requested level in `ownRead` and writes `eaoStatus`. The route answers 409 only when a widen has a missing parent.
 - A narrow stamps `levelHeldAt` and stores the reason in `levelHeldReason`. An Eagle push can lower a held row but not raise it, and a widen to level 4 clears both. A reason from eagle-admin never replaces another reason on a held row.
 - A request for level 2 or below, on a read with no ladder token such as `['sysadmin']`, whose reason is `Unpublished in eagle-admin` or `Comment attachment rejected`, leaves `read` and `ownRead` as stored and sets `Rejected`. Any other reason widens the read as usual.
@@ -792,7 +792,7 @@ Decisions:
 - eagle-api's PUT clears every field the body leaves out. So the sync-out body takes a field the row lacks from the current block of its Eagle copy. The body carries the `[lng, lat]` centroid mirrored rows store, because eagle-api clears a centroid the PUT leaves out.
 - A `/level` year switch on an owned row keeps Eagle's real year on the row's Eagle copy. Sync-out sees the year move and skips the row with a warn line for as long as the years differ, because Eagle's PUT cannot carry a year. A deleted owned row is not sent.
 - Existing rows get their blocks on their next Eagle push, which sends every block (`demiPush.js`). No DEMI backfill script: DEMI has no other source for the blocks, as the seed feed hoists only the current one. Until a row is re-pushed, a switch to another year is a 409 (no content), never a wrong write.
-- To fill all at once, run eagle-api `scripts/demi-repush.js --kind project --concurrency 1 --ids-file <ids> --state <state> --live --rate 60` from the eagle-api pod with `LOG_LEVEL=info`. Dry run without `--state`, `--live` and `--rate`. The eagle-dev-guides wiki page `Eagle-DEMI-Re-Push-And-Backfill` lists the flags and the ids to remove from the id file first.
+- To fill all at once, run eagle-api `scripts/demi-repush.js --kind project --concurrency 1 --ids-file <ids> --state <state> --live --rate 60` from the eagle-api pod with `LOG_LEVEL=info`. Dry run without `--state`, `--live` and `--rate`. The docs site page `/eagle-api/runbooks/demi-re-push-and-backfill/` lists the flags and the ids to remove from the id file first.
 - Backfill state: every project is re-pushed on test (377 of 377, 0 failed) and prod (365 of 365, 0 failed). Prod leaves out 4 nameless Eagle projects DEMI never held and 1 hidden notification carrying a Track project id.
 - eagle-admin v2.5.35 or later needs DEMI prod on a tag containing 47412c65 and the prod re-push above. Prod meets both from v0.230.0. Without them, project edit pages show the load-failed toast.
 

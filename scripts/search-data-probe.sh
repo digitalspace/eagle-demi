@@ -18,8 +18,8 @@ must not be there. The endpoint answers 200 when every count is within its maxim
 and 503 when any is over.
 
 This is the half the schema probe cannot see: it proves a field exists, not that
-anything is in it. Background: docs/runbook-search-outage.md, "Fields null on
-every row".
+anything is in it. Background: docs site page /demi/runbooks/search-outage/,
+"Fields null on every row".
 
 Exit codes:
   0  every check within its maximum (200)
@@ -41,7 +41,7 @@ esac
 [ $# -eq 1 ] || { usage; exit 1; }
 
 BASE_URL="${1%/}"
-RUNBOOK='docs/runbook-search-outage.md'
+RUNBOOK='docs site page /demi/runbooks/search-outage/'
 
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
@@ -55,12 +55,8 @@ STATUS=$(curl -sS --max-time 60 -o "$RESPONSE" -w '%{http_code}' \
   exit 1
 }
 
-# One line per check, in the order the committed file lists them. Written to the stream the caller
-# is reading: stdout on a pass, stderr on a failure, so a red step's log carries the reason.
-#
-# Exits NON-ZERO when the body carried no checks. An empty committed list, an error payload and a
-# proxy page all land there, and none of them counted anything — so a 200 with an unreadable body
-# must not reach the success line below.
+# Exits NON-ZERO when the body carries no checks: an empty list, an error payload or a proxy page
+# counted nothing, so a 200 with such a body must not pass.
 print_checks() {
   node -e '
     const fs = require("fs");

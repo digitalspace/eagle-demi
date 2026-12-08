@@ -466,7 +466,7 @@ test('Search Controller Tests', async (t) => {
     assert.strictEqual(body[0].searchResults[0].trackProjectId, '207');
   });
 
-  // The hit is redacted before the mapper runs (docs/rbac-architecture.md §2 item 9); an
+  // Redacted before the mapper runs (/demi/access/attribute-level-access/ "Registered entities"); an
   // unpublished row proves `isPublished` is derived from read[], not defaulted.
   await t.test('anonymous Project hit carries no read[]', async () => {
     t.mock.method(aiSearch, 'searchProjects', async () => ({

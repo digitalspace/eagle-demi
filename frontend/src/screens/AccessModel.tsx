@@ -18,7 +18,7 @@ const ROLE_OPTIONS: { key: string; note: string; locked?: boolean }[] = [
   { key: 'compliance', note: 'Reads sealed level-0 rows, only through /api/sealed. Not a ladder rung.' },
 ];
 
-/** The ladder as docs/rbac-architecture.md §1 states it. The stored `read[]` comes from the engine. */
+/** The ladder as /demi/access/attribute-level-access/ "Level" states it. The stored `read[]` comes from the engine. */
 const LADDER = [
   {
     level: 1,

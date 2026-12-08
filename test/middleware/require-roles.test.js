@@ -133,8 +133,8 @@ test('staff and compliance API keys can still be minted', async (t) => {
     { body: { name: 'staff key', roles: ['staff'], allowWrite: true } }, staff);
   assert.strictEqual(staff.statusCode, 201);
 
-  // A compliance key is minted BY the compartment: the caller must hold the role it grants
-  // (docs/rbac-architecture.md §1, condition 3), which test/controllers/nosql/api-key.test.js owns.
+  // The caller must hold the compliance role it grants, which test/controllers/nosql/api-key.test.js
+  // owns (/demi/access/attribute-level-access/ "Level 0: sealed compartment").
   const compliance = mintRes();
   await apiKeyController.createApiKey({
     body: { name: 'compliance key', roles: ['compliance'] },

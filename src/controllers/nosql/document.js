@@ -755,7 +755,7 @@ exports.updateDocument = async (req, res) => {
       ...changes
     } = req.body;
 
-    // A field the caller cannot SEE they cannot set (docs/rbac-architecture.md §2 item 1).
+    // A field the caller cannot SEE they cannot set (/demi/access/attribute-level-access/ "Registered entities").
     // `vis` is refused at every level: the dial map is policy, not content.
     const refused = refusedWriteKeys('documents', changes, access, existing);
     if (refused.length) return res.status(400).json({ error: `Fields not writable by this caller: ${refused.join(', ')}` });
@@ -853,7 +853,7 @@ async function applyAcl(id, acl, indexFields) {
 function takedownRefusal(req, { roles }, reason) {
   if (roles.includes('sysadmin')) return null;
   if (!roles.includes('staff') || req[LEGACY_PUBLISH]) {
-    return [403, 'Only sysadmin may pull a record back from level 4. See docs/takedown-runbook.md.'];
+    return [403, 'Only sysadmin may pull a record back from level 4. See /demi/runbooks/takedown/ on the docs site.'];
   }
   return String(reason || '').trim() ? null
     : [400, 'Pulling a document back from level 4 requires a non-empty reason.'];
@@ -882,8 +882,8 @@ function levelWrite(existing, level, reason, parent) {
 }
 
 /**
- * Move a document to a ladder level (docs/rbac-architecture.md §1). The ONLY route that raises a
- * level, and the only way to hide a document from the public: deletion is not for hiding.
+ * The ONLY route that raises a document's level, and the only way to hide one from the public: deletion
+ * is not for hiding (/demi/access/access-checks-and-credentials/ "Change a record's level").
  */
 exports.setLevel = async (req, res) => {
   try {
@@ -1160,7 +1160,7 @@ function ignoreSealedPush(req, res, current, pushedAt) {
 
 /**
  * A user delete flags the row and narrows it to staff; the row, chunks and file stay, and sync-out
- * narrows Eagle's copy. `?purge=true` is the sysadmin incident door (docs/takedown-runbook.md).
+ * narrows Eagle's copy. `?purge=true` is for incidents: /demi/runbooks/takedown/ "2. Purge the search index".
  */
 exports.deleteDocument = async (req, res) => {
   try {

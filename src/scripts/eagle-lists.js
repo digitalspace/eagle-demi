@@ -1,7 +1,7 @@
 'use strict';
 
 // The `List` half of the `lists` container. eagle-api has no List write controller, so the backfill
-// writes these rows and removes the ones eagle-api does not serve. Guards: docs/public-read-backfill.md.
+// writes and removes them: /demi/runbooks/public-read-backfill/ "Repair Lists after an eagle-api migration".
 
 const fs = require('fs');
 

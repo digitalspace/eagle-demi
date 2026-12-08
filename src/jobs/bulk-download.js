@@ -79,7 +79,7 @@ function shielded(source, onTruncate) {
 
 /**
  * Object reads running ahead of the archive in document order; only the append is serial.
- * Numbers and how to remeasure them: docs/bulk-download-performance.md.
+ * How to time a job: /demi/documents/bulk-download/ "Instance settings".
  */
 function readAhead(docs, { ahead, concurrency, bufferBytes }) {
   const transfers = Math.max(1, concurrency);
@@ -429,7 +429,7 @@ async function dropParts(parts) {
 
 /**
  * Give up on a cancelled job: delete the parts built so far, leaving on the row whatever would not
- * delete — that is all the cleanup sweep has to find it by. Wiki [[Bulk-Download]] §Cancelling.
+ * delete — that is all the cleanup sweep has to find it by. /demi/documents/bulk-download/ "Cancelling".
  */
 async function abandon(id, parts) {
   await bulkDownloads.patch(id, { parts });

@@ -9,7 +9,8 @@ Not scheduled. Added 2026-08-26.
   - keys minted by `POST /admin/api-keys` (registry, `GRANTABLE_ROLES`, `projectScope`, 90-day expiry)
   - Keycloak realm roles, and `project:<id>` roles for scope
   - `SECURE_ROLES`/`WRITE_ROLES` hardcoded in `helpers/access-sql.js`; field-level roles and levels
-    designed in `docs/rbac-architecture.md`
+    described in `/demi/access/attribute-level-access/` and
+    `/demi/decisions/adr-010-attribute-level-access-control/`
   - eagle-api's separate `INTERNAL_API_KEY`, which skips scope checks
 - **One engine for data sources with visible syncs.** Each source is bespoke: Track nightly
   over its API (`sync-track-projects.js`) + `merge/project.js`, Eagle via seed (`seed-nosql.js`, on
@@ -17,7 +18,7 @@ Not scheduled. Added 2026-08-26.
   `sync-nrpti.js` (test-only timer and CLI).
   - No registry of sources, no last-run / row-count / error surface.
   - NRPTI is the second enrichment source and stays bespoke until a third source or a status screen needs a registry.
-  - Target: a `sources` registry (name, kind, schedule, last run, counts, errors) + one runner that the existing scripts plug into, exposed on `/admin`. The wiki `Sources-and-Status` contract stands until then.
+  - Target: a `sources` registry (name, kind, schedule, last run, counts, errors) + one runner that the existing scripts plug into, exposed on `/admin`. The `/demi/data/sources-and-status/` contract stands until then.
 - **Geo syncs as their own managed group.** Wildfire (DataBC WFS → `wildfires` + `sources.wildfire`),
   boundaries (checked-in GeoJSON → `boundaries`), the map's live DataBC layer. Same engine as
   above, geo-flavoured: bbox/centroid validation, `[lon, lat]` invariant, staleness shown on `/map`
@@ -44,7 +45,7 @@ Not scheduled. Added 2026-08-26.
   one. Caveats: ABAC/role assignment writes need a human; the SP must never get prod write
   without a separate decision; secret lifetime ≤ 2 years and belongs in the key manager above.
 - **Finish the project read shapes.** Both eagle-public lines now read every public record from
-  DEMI (wiki ADR-011), and the project page is built from `GET /projects/:id`, which also takes an
+  DEMI (`/demi/decisions/adr-011-public-read-surface/`), and the project page is built from `GET /projects/:id`, which also takes an
   Eagle `_id`. What is still open:
 
   1. The AI Search branch of `/search?dataset=Project` (any keyword or `and[_id]=` query) has no

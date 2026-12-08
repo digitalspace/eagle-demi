@@ -5,7 +5,7 @@ import zipfile
 
 def walk(top, blocked=()):
     """`os.walk` that follows a symlinked directory, never a symlink reached THROUGH one.
-    One link deep keeps content and entry count bounded: wiki CI-Workflows."""
+    One link deep keeps content and entry count bounded: /demi/operations/ci-workflows/ "Guards"."""
     max_links = 1
     spent = {top: 0}
     blocked = tuple(blocked)
