@@ -19,8 +19,7 @@ This file covers what you need at the keyboard. Architecture, measured facts, Az
 detail and the traps live on the [EAO docs site](https://docs-prod-fghdb3gjf6cehmdk.a01.azurefd.net)
 (IDIR sign-in required). Start at `/demi/operations/known-issues/`.
 
-A path in backticks such as `/demi/architecture/` is a page on that site. Some code comments use
-[old wiki page names](#old-wiki-page-names).
+A path such as `/demi/architecture/`, here or in a code comment, is a page on that site.
 
 ---
 
@@ -172,7 +171,7 @@ scripts/with-search-admin.sh -- \
 what it would write, asks, and then does the three writes in the order that keeps the site up —
 index, data source, indexer reset and run. It reads the resource group, the tenant and the indexer
 identity off the resources themselves, so a prod run cannot inherit the test defaults. Outage
-symptoms and the rest of the response: `docs/runbook-search-outage.md`.
+symptoms and the rest of the response: `/demi/runbooks/search-outage/`.
 
 Each phase is one run command, and every one is a 20-45 s round trip through ARM.
 That is why a drift check is a single call and an apply is three or four, whatever `--only` names:
@@ -391,8 +390,8 @@ the `demi-service-*` roles) are set aside, since those callers read every row an
 the sets must be equal, because `['team']`, `['sysadmin']` and `[]` are all level 1 but let in
 different callers. These count toward `drift=`. A row whose Eagle `read` is empty or missing is
 not compared, including a legacy Update with a missing `read` that takes its parent's read
-(`docs/public-read-backfill.md`). This script does not rewrite them, and nothing writes back to
-Eagle. Do not repair them with a full document re-push: it replaces whole rows and undoes
+(`/demi/data/eagle-mirror/` "Updates: publish gate and announce"). This script does not rewrite
+them, and nothing writes back to Eagle. Do not repair them with a full document re-push: it replaces whole rows and undoes
 DEMI-side changes.
 
 A document DEMI took over counts as the copy of its Eagle id, so Eagle's record is not `eagleOnly`.
@@ -407,7 +406,7 @@ One line is what a log alert matches:
 It covers the containers the Eagle push and the backfill write. Comments are behind `--comments`
 because the sweep costs one eagle-api request per comment period, which is too much for the nightly
 timer; a container the run did not sweep says `skipped` rather than reporting zero drift. The
-backfill itself is `docs/public-read-backfill.md`.
+backfill itself is `/demi/runbooks/public-read-backfill/`.
 
 Set `RECONCILE_SCHEDULE` to an NCRONTAB expression (six fields, seconds first) and the API app
 registers a Functions timer that runs the same check nightly and logs that line. **Prod only**
@@ -871,8 +870,8 @@ read, minus blanks and `compliance`, capped by the parent's read through `capRea
 ladder token under a cap keeps only its privileged names and the names the cap also carries; it no
 longer lands at `team`. The old rule also stored an Update with a status and a missing or empty
 `read` as `[]`, so `--reverse` gives each such Update, archived ones aside, its parent's read
-(docs/public-read-backfill.md "Drafts with no read"). An Update with no status and `read: []` stays
-`[]` under both rules.
+(`/demi/runbooks/public-read-backfill/` "What the backfill cannot recover"). An Update with no status
+and `read: []` stays `[]` under both rules.
 
 Two checks go with a `--live` run:
 
@@ -2263,43 +2262,6 @@ every API call from `parity/fixtures/`, so nothing on disk changes and no API is
   simplification so adjacent areas share edges with no slivers or overlaps. These files are also read
   at seed time by `src/seed/sources.js`, and `scripts/package-api.py` hard-fails without them.
 - **Deep text search** over extracted document chunks, via Azure AI Search.
-
----
-
-## Old wiki page names
-
-Some code comments and docs name a wiki page, such as `wiki CI-Workflows`. This table gives the docs
-site page for each name. A short form such as `ADR-006` means the row that starts with it, and a
-`#section` after a name can have a different heading on the site.
-
-| Old name | Docs site page |
-|---|---|
-| `Access-Checks-and-Credentials` | `/demi/access/access-checks-and-credentials/` |
-| `ADR-004-Read-ACL-Authorization-Model` | `/demi/decisions/adr-004-read-acl-authorization-model/` |
-| `ADR-006-AI-Summarization-over-BM25` | `/demi/decisions/adr-006-ai-summarization-over-bm25/` |
-| `ADR-011-Public-Read-Surface` | `/demi/decisions/adr-011-public-read-surface/` |
-| `ADR-013-Stored-Project-Summaries` | `/demi/decisions/adr-013-stored-project-summaries/` |
-| `ADR-014-Sync-Out` | `/demi/decisions/adr-014-sync-out/` |
-| `Architecture` | `/demi/architecture/` |
-| `Attribute-Level-Access` | `/demi/access/attribute-level-access/` |
-| `Bulk-Download` | `/demi/documents/bulk-download/` |
-| `Bulk-Download-Operations` | `/demi/documents/bulk-download-operations/` |
-| `Chunk-Parent-Field-Backfill` | `/demi/runbooks/chunk-parent-field-backfill/` |
-| `CI-Deploy-Workflows` | `/demi/operations/ci-deploy-workflows/` |
-| `CI-Workflows` | `/demi/operations/ci-workflows/` |
-| `Document-Backup` | `/demi/documents/backup/` |
-| `Document-Backup-Restore` | `/demi/runbooks/document-backup-restore/` |
-| `Eagle-DEMI-Re-Push-And-Backfill` (eagle-dev-guides wiki) | `/eagle-api/runbooks/demi-re-push-and-backfill/` |
-| `Eagle-Mirror-Reference` | `/demi/data/eagle-mirror/` |
-| `Edge-Ban-Detector` | `/edge/download-bans/` |
-| `Native-List-Reads` | `/demi/search/list-reads/` |
-| `Release-Process` | `/demi/operations/release-process/` |
-| `Search-and-Retrieval` | `/demi/search/` |
-| `Search-Index-Reference` | `/demi/search/indexes/` |
-| `Search-Measurements` | `/demi/search/measurements/` |
-| `Search-Query-Construction` | `/demi/search/query-construction/`; sections on chunks, Deep Search and the summary endpoint are in `/demi/search/deep-search/` |
-| `Sources-and-Status` | `/demi/data/sources-and-status/` |
-| `Sync-Architecture` | `/demi/data/sync/` |
 
 ---
 

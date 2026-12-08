@@ -15,7 +15,7 @@ const notificationsRepo = require('../../repositories/notifications');
 
 /**
  * Rewrite `&project=`/`&and[project]=` from Eagle ObjectIds into DEMI project ids. Unresolved ids pass
- * through, see wiki Search-Query-Construction#unresolved-project-ids-pass-through-as-literals.
+ * through, see /demi/search/query-construction/ "Project id spaces".
  * @returns {object} the query with every project id in DEMI's id space.
  */
 async function resolveProjectFilter(access, query) {
@@ -45,7 +45,7 @@ async function resolveProjectFilter(access, query) {
 
 /**
  * Resolve the chunk filters a chunk carries no copy of against the `documents` index. See
- * wiki Search-Query-Construction#chunk-filters-answer-on-the-chunks-own-copy.
+ * /demi/search/deep-search/ "Chunk filters answer on the chunk's own copy".
  * @returns {{scope: ?string, recovered: string[], capped: boolean}} `capped`: too many documents match.
  */
 async function recoverChunkFilters(query, dropped, access) {
@@ -60,8 +60,8 @@ async function recoverChunkFilters(query, dropped, access) {
   // The caller's project scope comes along, and it is what decides whether the rest fits under the
   // cap. `project` is never in `dropped` here, so nothing else would offer it.
   if (query.project !== undefined) narrowed.project = query.project;
-  // Read through `andParams`, the generator `buildFilter` also reads with, so both wire shapes are
-  // handled — see wiki Search-Query-Construction#query-parser-shapes.
+  // Read through `andParams`, as `buildFilter` does, so a flat `and[key]` and a nested `and: { key }`
+  // give the same filter (/demi/search/query-construction/).
   const wanted = new Set(dropped);
   for (const [key, value] of eagleQuery.andParams(query)) {
     if (wanted.has(key)) narrowed[`and[${key}]`] = value;

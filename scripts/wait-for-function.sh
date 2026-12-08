@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Wait for a function to be registered on a Function App after a Flex publish.
-# Details: wiki CI-Workflows.
+# Details: /demi/operations/ci-workflows/ "Guards".
 
 usage() {
   cat <<'EOF'

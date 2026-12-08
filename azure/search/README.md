@@ -116,8 +116,8 @@ change in behaviour. Old and new indexers share them.
 ## Data checks
 
 An index can carry every field the app selects and still hold nothing in them. The schema probe
-cannot see that: the fields are there, and empty. `docs/runbook-search-outage.md`, "Fields null on
-every row", has the incident this came from and the fix.
+cannot see that: the fields are there, and empty. `/demi/runbooks/search-outage/`, "Fields null on
+every row", has the cause and the fix.
 
 `data-checks.json` is the list of value checks. Each entry names an index, the field it is about, an
 OData `$filter` describing the rows that must not be there, and how many are tolerated:
@@ -156,7 +156,7 @@ projects eacDecisionId 0/0 ok
 
 It exits 0 on a 200 and 1 on anything else, and a failure prints the usual cause: eagle-api pushed a
 project before its List references were resolved, so re-push from the eagle-api pod and wait one
-`PT5M` indexer tick. `docs/runbook-search-outage.md` has the command.
+`PT5M` indexer tick. `/demi/runbooks/search-outage/`, "Fields null on every row", has the command.
 
 It runs in two places. `verify-search-schema` in `azure-deploy-prod.yaml` runs it after the schema
 probe, so a release is blocked while production data is wrong. `prod-health.yaml` runs both probes

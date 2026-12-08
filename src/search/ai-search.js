@@ -264,7 +264,7 @@ const MIN_PREFIX_LENGTH = 2;
 
 /**
  * Measured, not chosen: keeps an edit-distance match from outranking the verbatim term.
- * Numbers and limits are on the wiki's Search-Measurements page.
+ * Numbers: /demi/search/measurements/ "How the fuzzy arm is guarded and weighted".
  */
 const FUZZY_BOOST = 0.5;
 
@@ -276,7 +276,7 @@ const LUCENE_OPERATORS = new Set(['AND', 'OR', 'NOT']);
 
 /**
  * `(term OR term~1)` per term, ANDed. The plain arm keeps stemming, which the fuzzy arm skips.
- * An outer OR was measured and rejected (wiki Search-Measurements).
+ * An outer OR was measured and rejected (/demi/search/query-construction/ "The Lucene query").
  */
 function buildQuery(terms, fuzzy, prefix = false) {
   const last = terms.length - 1;

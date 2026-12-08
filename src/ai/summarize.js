@@ -1,7 +1,7 @@
 'use strict';
 
-// Search step 5 and the only step that touches a model (wiki ADR-006). The model sees only the
-// chunks it is handed; it never selects, re-ranks or rewrites the query.
+// The only search step that touches a model (/demi/decisions/adr-006-ai-summarization-over-bm25/).
+// The model sees only the chunks it is handed; it never selects, re-ranks or rewrites the query.
 
 const config = require('../config');
 const { logger } = require('../utils/logger');

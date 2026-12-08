@@ -2,7 +2,7 @@
 
 /**
  * Copy each document's filter fields and `read` onto its chunks. Dry run unless `--live`; runs on the devbox.
- * Step order, flags and summary: wiki [[Chunk-Parent-Field-Backfill]]. Out of order it strands values.
+ * Out of order it strands values: step order, flags and summary are in /demi/runbooks/chunk-parent-field-backfill/.
  */
 const fs = require('fs');
 

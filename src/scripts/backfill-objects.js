@@ -2,7 +2,7 @@
 
 /**
  * Copy objects missing from this env's bucket out of the prod bucket (same key, no prefix). Dry run
- * unless `--live`; `--probe` checks source access. Wiki: Bulk-Download-Operations.
+ * unless `--live`; `--probe` checks source access. /demi/documents/bulk-download-operations/ "Backfill missing objects on test".
  */
 const Minio = require('minio');
 const config = require('../config');

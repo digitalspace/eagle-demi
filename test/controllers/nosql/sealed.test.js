@@ -1,7 +1,7 @@
 'use strict';
 
-// Sealed compartment (docs/rbac-architecture.md §1). Unlike anywhere else in DEMI, every route
-// here writes an audit row, reads included.
+// Unlike anywhere else in DEMI, every route here writes an audit row, reads included
+// (/demi/access/attribute-level-access/ "Level 0: sealed compartment").
 
 process.env.NODE_ENV = 'test';
 // Before src/config is first required: the audit writer is inert without the DCR pair, so the

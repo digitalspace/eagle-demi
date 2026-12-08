@@ -304,8 +304,8 @@ test('access gate coverage', async (t) => {
   });
 
   /**
-   * Field gate, per CALL SITE (docs/rbac-architecture.md §2 item 1): a project emitted without
-   * `redactForAccess` ships `read[]`, `vis`, raw `sources` and Cosmos system fields.
+   * Per CALL SITE (/demi/decisions/adr-010-attribute-level-access-control/ "Consequences"): a project
+   * emitted without `redactForAccess` ships `read[]`, `vis`, raw `sources` and Cosmos system fields.
    */
   await t.test('every project response site redacts', () => {
     const controller = fs.readFileSync(path.join(CONTROLLER_DIR, 'nosql', 'project.js'), 'utf8');
@@ -329,8 +329,8 @@ test('access gate coverage', async (t) => {
     assert.deepStrictEqual(unredacted, [],
       'these emit a stored project row without redactForAccess — each ships read[], vis and sources');
 
-    // The fallback redacts inside the mapper (the catalog must never run over wire names, §2
-    // item 9), so its `res.json` argument says nothing; assert the mapper body.
+    // The fallback redacts inside the mapper (/demi/access/attribute-level-access/ "Registered entities"),
+    // so its `res.json` argument says nothing; assert the mapper body.
     const search = fs.readFileSync(path.join(CONTROLLER_DIR, 'search.js'), 'utf8');
     const mappers = balancedArgs(search, /\bprojects\.map\(/g);
     assert.strictEqual(mappers.length, 1, 'expected one Cosmos project mapper in search.js');
@@ -398,7 +398,7 @@ test('access gate coverage', async (t) => {
     const refusal = /function takedownRefusal\([^)]*\) \{([\s\S]*?)\n\}/.exec(code(controller));
     assert.ok(refusal, 'takedownRefusal is gone — re-check what a refused takedown answers with');
     assert.deepStrictEqual(refusal[1].match(/\[\d{3}, [^\]]*\]/g), [
-      "[403, 'Only sysadmin may pull a record back from level 4. See docs/takedown-runbook.md.']",
+      "[403, 'Only sysadmin may pull a record back from level 4. See /demi/runbooks/takedown/ on the docs site.']",
       "[400, 'Pulling a document back from level 4 requires a non-empty reason.']"
     ], 'takedownRefusal answers with something other than its two error strings');
   });

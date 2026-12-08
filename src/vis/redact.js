@@ -1,7 +1,7 @@
 'use strict';
 
 // The field redactor, run at the response boundary and never in a repository read: controllers spread
-// what they read back into an upsert (docs/rbac-architecture.md §2 item 1).
+// what they read back into an upsert (/demi/decisions/adr-010-attribute-level-access-control/ "Decision").
 
 const { catalogFor, CATALOGS } = require('./catalog');
 const { LEVELS, levelOf } = require('./level');
@@ -27,7 +27,7 @@ for (const [entity, catalog] of Object.entries(CATALOGS)) {
 }
 
 /**
- * The ONLY place the level order is assumed (docs/rbac-architecture.md §2 item 11).
+ * The ONLY place the level order is assumed (/demi/access/attribute-level-access/ "Catalog").
  */
 function visible(level, effVis) {
   return level <= effVis;
@@ -132,8 +132,8 @@ function redactAllForAccess(entity, docs, access) {
 }
 
 /**
- * Body keys a caller may not write: `vis` and `highlighted` (search markup read as HTML) at every level,
- * anything uncatalogued, anything the caller cannot see on the existing row (docs/rbac-architecture.md §2 item 1).
+ * Refuses `vis` and `highlighted` (search markup read as HTML) at every level, anything uncatalogued, anything
+ * the caller cannot see on the existing row (/demi/access/attribute-level-access/ "Registered entities").
  */
 function refusedWriteKeys(entity, changes, access, existing) {
   const catalog = catalogFor(entity);

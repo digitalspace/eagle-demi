@@ -1,8 +1,8 @@
 'use strict';
 
 /**
- * Selected Credentials (docs/rbac-architecture.md §1): a grant lets a named party see records, never
- * changes one, anyone else's access, or the field plane; read predicate: access-sql.js, access-odata.js.
+ * /demi/access/access-checks-and-credentials/ "Selected Credentials": a grant only adds sight, never changes
+ * a record, anyone else's access, or the field plane; read predicate: access-sql.js, access-odata.js.
  */
 
 /** A person logging in (BCeID Business), a realm group, or a registry API key. */

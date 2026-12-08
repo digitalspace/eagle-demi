@@ -1,7 +1,7 @@
 'use strict';
 
 // Backfill for rows written before the PUT /eagle/* mirrors existed, and the repair path for List
-// migrations, which fire no push. Order, resume and --only rules: docs/public-read-backfill.md.
+// migrations, which fire no push: /demi/runbooks/public-read-backfill/ "Run the backfill", "Resume and repeat a run".
 
 const fs = require('fs');
 

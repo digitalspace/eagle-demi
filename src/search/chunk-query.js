@@ -1,8 +1,8 @@
 'use strict';
 
 /**
- * Parent-field facet columns and the parent-document gate, shared by compat DocumentChunk search
- * and native passages. See wiki Search-Query-Construction#chunk-filters-answer-on-the-chunks-own-copy.
+ * Shared by compat DocumentChunk search and native passages. See
+ * /demi/search/deep-search/ "Chunk filters answer on the chunk's own copy".
  */
 
 const aiSearch = require('./ai-search');
@@ -87,7 +87,7 @@ const staleScopeCounts = new Map();
 
 /**
  * Stale-stamp chunks under the caller's own scope, never their keywords; `null` when unanswered.
- * Cached per scope because Deep Search fires per keystroke. See wiki Search-Query-Construction.
+ * Cached per scope, as it runs per keystroke: /demi/search/deep-search/ "Deep Search can be degraded four ways".
  *
  * @param {{filter: ?string}} acl  the caller's clause, as the chunk query itself received it
  * @param {string[]} projectIds    DEMI project ids from the request, empty for a corpus-wide read

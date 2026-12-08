@@ -27,7 +27,7 @@ function run(body) {
   return res;
 }
 
-/** The `read[]` each ladder level stores, as docs/rbac-architecture.md §1 states it. */
+/** The `read[]` each ladder level stores, as /demi/access/attribute-level-access/ "Level" states it. */
 const READ = { 1: ['team'], 2: ['staff'], 3: ['staff', 'idir'], 4: ['staff', 'idir', 'public'] };
 
 /** `via` is the whole row: a level is readable exactly when some arm reached it. */

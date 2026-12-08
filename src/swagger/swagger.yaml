@@ -7,8 +7,8 @@ info:
 
     NOT THE CONTRACT. This file is hand-maintained, covers 136 of the 147 paths in src/http/routes.js
     (178 of its 193 operations), and has drifted from what the API actually serves. Undocumented here:
-    /search/summary, /boundaries, /admin/api-keys and more. GET /s/{code} is a
-    browser redirect rather than an API call and is documented in the wiki. The routes in
+    /search/summary, /boundaries, /admin/api-keys and more. GET /s/{code} is a browser redirect
+    rather than an API call and is on docs site page /demi/documents/short-links/. The routes in
     src/http/routes.js are authoritative; read them, or the endpoint itself, before relying on
     anything here.
   version: 1.0.0
@@ -532,7 +532,7 @@ paths:
         body and no parameters.
 
         Returns counts, never rows, and nothing is cached. Background and the fix for a failure:
-        `docs/runbook-search-outage.md`, "Fields null on every row".
+        docs site page `/demi/runbooks/search-outage/`, "Fields null on every row".
       responses:
         '200':
           description: >-
@@ -3394,12 +3394,13 @@ paths:
     put:
       summary: Set a project's ladder level
       description: >-
-        Move a project on the row plane (docs/rbac-architecture.md §1, "Widening is an act").
+        Move a project on the row plane (docs site page /demi/access/access-checks-and-credentials/,
+        "Change a record's level").
         Nothing else raises a record's level — no job, no push, no merge. Every move is audited as
         `record.widen` or `record.narrow`, and the change cascades to the project's documents.
         Pulling a project back from level 4 needs the `sysadmin` role and is audited as
-        `record.takedown`; narrowing the row alone does not finish a takedown, see
-        `docs/takedown-runbook.md`. A narrow is held across Eagle pushes and re-seeds
+        `record.takedown`; narrowing the row alone does not finish a takedown, see docs site page
+        `/demi/runbooks/takedown/`. A narrow is held across Eagle pushes and re-seeds
         (`levelHeldAt`) until a widen here reaches level 4 or Eagle's level. A move does not take a
         project over from Eagle. On a project created in DEMI or taken over, sync-out queues the
         move for Eagle.
@@ -4987,7 +4988,8 @@ paths:
         purges. The row, its chunks and its stored file stay. A document Eagle sent becomes DEMI's,
         and sync-out narrows Eagle's copy. Reads answer 404 for it after. With `purge=true` a
         sysadmin removes the row, its chunks and its search entries on any document instead
-        (incident response, see `docs/takedown-runbook.md`); the stored file still stays.
+        (incident response, see docs site page `/demi/runbooks/takedown/`, "2. Purge the search
+        index"); the stored file still stays.
       security:
         - ApiKeyAuth: []
         - BearerAuth: []
@@ -5663,7 +5665,8 @@ paths:
     put:
       summary: Set a document's ladder level
       description: >-
-        Move a document on the row plane (docs/rbac-architecture.md §1, "Widening is an act").
+        Move a document on the row plane (docs site page
+        /demi/access/access-checks-and-credentials/, "Change a record's level").
         A widen past the project's own level is stored as the document's own level (`ownRead`)
         and takes effect on the document and its search entry when the project opens. The extracted
         text follows on its own: full-text search, passages and summaries find it once the re-stamp
@@ -5677,8 +5680,8 @@ paths:
         `record.widen` or `record.narrow`. Pulling a document
         back from level 4 is audited as `record.takedown`. `sysadmin` may always do it; `staff`
         may do it here with a non-empty `reason`, but not through `PUT /api/documents/{id}/published`.
-        Narrowing the row alone does not finish an incident takedown, see
-        `docs/takedown-runbook.md`. A narrow is
+        Narrowing the row alone does not finish an incident takedown, see docs site page
+        `/demi/runbooks/takedown/`. A narrow is
         held across Eagle pushes and re-seeds (`levelHeldAt`) until a widen here reaches level 4.
       security:
         - ApiKeyAuth: []
@@ -5925,7 +5928,7 @@ paths:
         Deprecated alias for `PUT /api/documents/{id}/level`: `{ "isPublished": true }` is level 4
         and `{ "isPublished": false }` is level 2. It runs the same guards, so unpublishing a
         public document needs the `sysadmin` role and is audited as `record.takedown` — see
-        `docs/takedown-runbook.md`. Use the level route.
+        docs site page `/demi/runbooks/takedown/`. Use the level route.
       security:
         - ApiKeyAuth: []
         - BearerAuth: []
@@ -6094,7 +6097,8 @@ paths:
       summary: Seal a record
       description: >-
         Write a document into the sealed compartment — level 0
-        (docs/rbac-architecture.md §1, "Level 0"). The row is an ordinary document in the ordinary
+        (docs site page /demi/access/attribute-level-access/, "Level 0: sealed
+        compartment"). The row is an ordinary document in the ordinary
         container carrying `read: ['compliance']`, and only these routes read it — every other
         route excludes level 0 from every caller, the privileged ones, `systemAccess()` and the
         `compliance` holder alike. Requires the `compliance` role; every other role, `sysadmin`
@@ -10710,8 +10714,9 @@ paths:
 
         The service identity needs Search Service Contributor at the service scope for the
         duration, which it does not hold permanently; a run outside a grant window fails on the
-        first PUT with a 403. `docs/runbook-search-outage.md` has the grant recipe and the devbox
-        fallback for when this app itself is down.
+        first PUT with a 403. The grant recipe is on docs site page `/demi/operations/data-plane/`,
+        "Reach the data plane". The devbox fallback for when this app itself is down is on
+        `/demi/runbooks/search-outage/`, "4. Fix it".
       security:
         - ApiKeyAuth: []
         - BearerAuth: []

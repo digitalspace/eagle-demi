@@ -360,8 +360,8 @@ exports.createProject = async (req, res) => {
       return res.status(400).json({ error: 'trackProjectId must be an integer' });
     }
 
-    // Admission is level 1 (docs/rbac-architecture.md §1, "Default on admission is level 1"):
-    // nothing reaches level 2 or above by being created.
+    // Nothing reaches level 2 or above by being created
+    // (/demi/access/access-checks-and-credentials/ "Change a record's level").
     const read = readForLevel(1);
     const now = new Date().toISOString();
     const id = minted ? randomUUID() : String(trackProjectId);
@@ -462,7 +462,7 @@ exports.updateProject = async (req, res) => {
       if (LEGISLATION_KEY.test(key)) delete changes[key];
     }
 
-    // A field the caller cannot see is one they cannot set (docs/rbac-architecture.md §2 item 1).
+    // A field the caller cannot see they cannot set (/demi/access/attribute-level-access/ "Registered entities").
     // `vis` is refused at every level: the dial map is policy, set by its own route.
     const pinKeys = Object.fromEntries(Object.entries(pinBody).filter(([, value]) => value !== undefined));
     const refused = refusedWriteKeys('projects', { ...changes, ...pinKeys }, access, existing);
@@ -600,8 +600,8 @@ exports.updateProject = async (req, res) => {
 };
 
 /**
- * Move a project to a ladder level (docs/rbac-architecture.md §1). The only route that widens a
- * record, so every widening has an actor and an audit row.
+ * The only route that widens a project, so every widening has an actor and an audit row
+ * (/demi/access/access-checks-and-credentials/ "Change a record's level").
  */
 exports.setLevel = async (req, res) => {
   try {
@@ -643,7 +643,7 @@ exports.setLevel = async (req, res) => {
         // Pulling a record back from public is incident response, not a routine correction.
         if (from === 4 && level < 4 && !access.roles.includes('sysadmin')) {
           return { status: 'refused', code: 403,
-            error: 'Only sysadmin may pull a record back from level 4. See docs/takedown-runbook.md.' };
+            error: 'Only sysadmin may pull a record back from level 4. See /demi/runbooks/takedown/ on the docs site.' };
         }
         if (current.isDeleted === true) return { status: 'refused', code: 409, error: 'Project is deleted' };
         // Per try: a reread after a lost race can find the project moved under a locked Act.
