@@ -222,7 +222,7 @@ async function ensureInNrs(key, logFields) {
 }
 
 /** POST a row Eagle does not hold yet under a minted id; eagle-api points the record at DEMI's stored object. */
-async function create(s, row, update) {
+async function create(s, row, update, copyToNrs) {
   const logFields = { rowId: row.id, eagleId: row.eagleId || null, kind: DOCUMENT };
   // Held, not skipped: a skip records the version as sent, so the row would never go once the switch is on.
   if (!settings.eagle.nativeEnabled) return { status: 'held' };
@@ -233,7 +233,7 @@ async function create(s, row, update) {
     throw new Error(`document ${row.id} has ${reason}`);
   }
   const body = storedBodyFor(row, await readyParent(row, logFields));
-  await ensureInNrs(row.s3Key, logFields);
+  await copyToNrs(row.s3Key, logFields);
   return createMinted(s, row, body, update, logFields, {
     kind: DOCUMENT,
     path: '/document/stored',
@@ -259,13 +259,16 @@ function holdSealed(row) {
   return { status: 'held' };
 }
 
-/** Write the row's fields and level to its Eagle document. `update` is the engine's etag-guarded write of this row. */
-async function send(row, { update }) {
+/**
+ * Write the row's fields and level to its Eagle document. `update` is the engine's etag-guarded write of this row;
+ * `copyToNrs(key, logFields)` puts a created row's file in NRS.
+ */
+async function send(row, { update, copyToNrs = ensureInNrs }) {
   if (heldSealed(row) && needsCreate(row)) return holdSealed(row);
   if (!owned(row)) return { status: 'skipped' };
   const s = requireSettings({ milestone: false });
   const narrowing = narrowOnly(row);
-  if (needsCreate(row) && !narrowing) return isDeleted(row) ? { status: 'skipped' } : create(s, row, update);
+  if (needsCreate(row) && !narrowing) return isDeleted(row) ? { status: 'skipped' } : create(s, row, update, copyToNrs);
   const eagleId = String(row.eagleId);
   const target = targetOf(row);
   const { published } = target;

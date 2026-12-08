@@ -15,7 +15,8 @@ const aiSearch = require('../../src/search/ai-search');
 const { logger } = require('../../src/utils/logger');
 const syncOut = require('../../src/sync-out');
 const eagle = require('../../src/sync-out/eagle');
-const { DOCUMENT } = require('../../src/sync-out/kinds');
+const consumer = require('../../src/sync-out/eagle-document');
+const { DOCUMENT, kindOf } = require('../../src/sync-out/kinds');
 const documentController = require('../../src/controllers/nosql/document');
 const sealedController = require('../../src/controllers/nosql/sealed');
 const { mirrorStore } = require('../helpers/mirror-store');
@@ -183,5 +184,20 @@ test('a document create by parent', async (t) => {
 
     assert.strictEqual(echo.statusCode, 200);
     assert.deepStrictEqual(store.rows('documents').map(row => [row.id, row.sources?.eagle?._id]), [[ROW_ID, calls[0].body._id]]);
+  });
+
+  await t.test('puts the file in NRS through the copyToNrs option when one is given', async (tt) => {
+    const store = wireRow(tt);
+    const calls = wireEagle(tt, { [POST]: accept });
+    const copied = [];
+
+    await consumer.send(store.rows('documents')[0], {
+      update: mutate => syncOut.updateRow(kindOf(DOCUMENT).repo, ROW_ID, PROJECT_ID, mutate),
+      copyToNrs: async (key) => { copied.push(key); }
+    });
+
+    assert.strictEqual(keys(calls)[0], POST);
+    assert.deepStrictEqual(copied, [KEY]);
+    assert.strictEqual(minio.statObject.mock.callCount(), 0);
   });
 });
