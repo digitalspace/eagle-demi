@@ -70,6 +70,20 @@ test('versioning is on', () => {
   assert.match(resourceBlock(MODULE, 'blobService'), /isVersioningEnabled: true\n/);
 });
 
+test('the only lifecycle rule deletes previous versions of zips and nothing else', () => {
+  assert.strictEqual((MODULE.match(/managementPolicies@/g) || []).length, 1, 'one management policy');
+  const policy = resourceBlock(MODULE, 'storageLifecycle');
+  const lines = (re) => [...policy.matchAll(re)].map((m) => m[1]);
+  assert.match(policy, /^\s+parent: documentStorage$/m);
+  // Every rule needs a name, so the names list shows a second rule even one with no prefixMatch.
+  assert.deepStrictEqual(lines(/^\s+name: (.*)$/gm), ["'default'", "'zip-versions-expiry'"]);
+  assert.deepStrictEqual(lines(/^\s+enabled: (.*)$/gm), ['true']);
+  assert.deepStrictEqual(lines(/^\s+prefixMatch: (.*)$/gm), ["['${documentsContainer.name}/zips/']"]);
+  assert.match(policy, /version: \{\s+delete: \{\s+daysAfterCreationGreaterThan: 1\s+\}/);
+  assert.deepStrictEqual(lines(/^\s+(daysAfter\w+: .*)$/gm), ['daysAfterCreationGreaterThan: 1']);
+  assert.doesNotMatch(policy, /baseBlob|snapshot/);
+});
+
 test('SAS links reach the public endpoint with no key and no anonymous read', () => {
   assert.match(ACCOUNT, /publicNetworkAccess: 'Enabled'\n/);
   assert.match(ACCOUNT, /defaultAction: 'Allow'\n/);

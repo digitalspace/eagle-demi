@@ -51,7 +51,7 @@ def package_api(repo_root, zip_path):
     # `scripts` here is deploy tooling while `src/scripts` IS runtime — the `rel_root` guard below.
     root_exclude_dirs = {".git", ".claude", ".yarn", "frontend", "extraction-host", "pdf-title",
                          "dist", "coverage", ".deploy_archives", "tmp", "__pycache__",
-                         "test", "azure", ".github", ".vscode", "scripts", "public"}
+                         "test", "azure", ".github", ".vscode", "scripts", "public", "openshift"}
 
     # Root-level files with no runtime role. Root-scoped for the same reason as the dirs: a nested
     # Dockerfile inside node_modules is not our business.
