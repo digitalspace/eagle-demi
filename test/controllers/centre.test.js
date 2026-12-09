@@ -109,7 +109,7 @@ const centreRoles = (...roles) => ({ resource_access: { 'epic-centre': { roles }
 
 test('GET /centre/me without the read client derives capabilities from realm roles only', async () => {
   assert.deepStrictEqual(await callMe([]),
-    { username: 'abc123@idir', name: 'A B', email: 'a@b.ca', capabilities: [], adminApps: [] });
+    { username: 'abc123@idir', name: 'A B', email: 'a@b.ca', capabilities: [], adminApps: [], userType: 'other-idir' });
   assert.deepStrictEqual((await callMe(['staff'])).capabilities, ['ops']);
   assert.deepStrictEqual((await callMe(['demi-admin'])).capabilities, ['ops']);
   assert.deepStrictEqual((await callMe(['sysadmin'])).capabilities, ['ops', 'eagle-admin']);

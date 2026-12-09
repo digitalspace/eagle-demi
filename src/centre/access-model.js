@@ -6,6 +6,7 @@
  */
 
 const { APPS } = require('./catalog');
+const { USER_TYPES, OTHER_IDIR } = require('./user-types');
 
 const BY_GROUP = new Map(APPS.filter(app => app.group).map(app => [app.group, app]));
 const BY_NAME = new Map(APPS.map(app => [app.name, app]));
@@ -105,7 +106,14 @@ function capabilities(groups, clientRoles) {
   return caps;
 }
 
+/** The id of the first user type whose group the caller holds, else OTHER_IDIR. */
+function userType(groups, types = USER_TYPES) {
+  const held = heldPaths(groups);
+  const match = types.find(type => type.groups.some(path => held.has(pathOf({ path }))));
+  return match ? match.id : OTHER_IDIR;
+}
+
 module.exports = {
   appLevels, tileApps, isDstAdmin, adminApps, canAdminApp, grantableLevels, centreClientRoles,
-  capabilities
+  capabilities, userType
 };

@@ -4,6 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 
 const model = require('../../src/centre/access-model');
+const { USER_TYPES, OTHER_IDIR } = require('../../src/centre/user-types');
 
 // The shape `users/{sub}/groups?briefRepresentation=false` returns.
 const group = (path, attributes = {}) => ({
@@ -115,4 +116,27 @@ test('a missing or malformed claim gives no client roles', () => {
 
 test('edit_app_url alone gives both SSL capabilities', () => {
   assert.deepStrictEqual(model.capabilities([], ['edit_app_url']), ['ssl-view', 'ssl-edit']);
+});
+
+const TYPES = [
+  { id: 'first', label: 'First', groups: ['/USER_TYPE/FIRST'] },
+  { id: 'second', label: 'Second', groups: ['USER_TYPE/SECOND'] }
+];
+
+test('the first listed user type whose group the caller holds wins', () => {
+  const groups = [group('/USER_TYPE/SECOND'), group('/USER_TYPE/FIRST')];
+  assert.strictEqual(model.userType(groups, TYPES), 'first');
+});
+
+test('a caller in no user type group is other-idir', () => {
+  assert.strictEqual(model.userType([group('/TRACK/USER'), group('/USER_TYPE')], TYPES), OTHER_IDIR);
+  assert.strictEqual(model.userType([group('/USER_TYPE/FIRST')]), OTHER_IDIR);
+});
+
+test('user type group paths avoid EPIC.auth app names and reserved names', () => {
+  const forbidden = /centre|compliance|condition|submit|track|engage|public|search|map|epic|superuser|staff|admin/i;
+  const badPaths = paths => paths.filter(path => forbidden.test(path));
+  assert.deepStrictEqual(badPaths(['/USER_TYPE/EAO_STAFF', '/USER_TYPE/Track_Leads', '/USER_TYPE/CE']),
+    ['/USER_TYPE/EAO_STAFF', '/USER_TYPE/Track_Leads']);
+  assert.deepStrictEqual(badPaths(USER_TYPES.flatMap(type => type.groups)), []);
 });
