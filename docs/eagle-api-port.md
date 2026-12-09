@@ -135,7 +135,7 @@ Each ported route's entry also carries a role column, which the test checks agai
 - `src/sync-out/kinds.js` maps each kind to its repository and the names of the consumers that send it; `HOOKS` in `src/sync-out/reconcile.js` holds each kind's reconcile hook. Seven kinds are registered: `comment`, `commentPeriod`, `document`, `notification`, `organization`, `project` and `update`. The `reconcileEngage` timer in `api/index.js` runs every kind's hook on `RECONCILE_ENGAGE_SCHEDULE`.
 - Every kind reconciles through the pending hook in `src/sync-out/pending.js`. The hook lists the kind's rows holding a version a consumer has not sent, a send claim (`creating`) whose lease lapsed included.
 - `commentPeriod` first runs the ENGAGE checks in `src/scripts/reconcile-engage.js`, then the pending hook, which alone sees DEMI-native periods. When the ENGAGE pass throws, the hook logs an error and runs the pending pass anyway. A row both passes queue gets two messages; the worker skips the second as current, so the row is sent once.
-- With `{ repair: true }` the hook queues each again as a repair message of that kind (`node src/scripts/sync-out-pending.js --kind document --repair`, which runs the kind's hook, so `--kind commentPeriod` runs the ENGAGE checks too). The timer only lists them. See "Queue named rows again" to repair chosen rows.
+- With `{ repair: true }` the hook queues each again as a repair message of that kind (`sync-out-pending.js --kind document --repair`, which runs the kind's hook, so `--kind commentPeriod` runs the ENGAGE checks too). The timer only lists them. From the devbox the command needs settings exported with it, and `--id` limits it to chosen rows: see [Queue named rows again](#queue-named-rows-again).
 - Every kind has a consumer named `eagle`, so `index.js` keeps a consumer list per kind and a message finds its consumer through its `kind`.
 - Each kind except `commentPeriod` sends only when `SYNC_OUT_EAGLE_ENABLED` and its own switch are both `true`. Every switch is off by default.
 
@@ -344,7 +344,7 @@ Own level is `ownRead`, else `read`. Eagle's level is what the re-push rebuilds 
 
 Only the reasons `Unpublished in eagle-admin` and `Comment attachment rejected` drop a hold. They are eagle-admin's own reasons, and a takedown must never use either.
 
-- `refused: not sent`: run `node src/scripts/sync-out-pending.js --kind document --repair`, wait for the send, and run the release again.
+- `refused: not sent`: run `sync-out-pending.js --kind document --repair` as in [Queue named rows again](#queue-named-rows-again), with `SYNC_OUT_EAGLE_ENABLED=true` and `SYNC_OUT_EAGLE_DOCUMENT_ENABLED=true`. Wait for the send, and run the release again.
 - `refused: no echo yet` and `refused: Eagle level differs`: the row is already sent, so `--repair` queues nothing. Save the document in DEMI, which raises the version and sends it again, or re-push its id from the eagle-api pod while DEMI still owns the row, which refreshes only `sources.eagle`. Then run the release again.
 - `refused: row changed during the run`: run the release again with an unused prefix.
 - A document deleted in Eagle and edited later in DEMI stays `refused: not sent` and stays owned.
@@ -354,9 +354,9 @@ Only the reasons `Unpublished in eagle-admin` and `Comment attachment rejected` 
 
 Rollbacks, by piece:
 
-- Sync-out switches off: supported at any time. Saves still take rows over, and the versions stay owed. After the switch is back on, `node src/scripts/sync-out-pending.js --kind <kind> --repair` sends them; the timer only lists them.
+- Sync-out switches off: supported at any time. Saves still take rows over, and the versions stay owed. After the switch is back on, `sync-out-pending.js --kind <kind> --repair` sends them, run as in [Queue named rows again](#queue-named-rows-again) with that kind's switches; the timer only lists them.
 - eagle-admin back to a tag that writes documents through eagle-api: supported with the steps below. The release runs before that tag is deployed, so no eagle-api write lands on a row DEMI owns.
-  1. Document sync-out is on and `sync-out-pending.js --kind document` lists nothing. If it lists rows, run it with `--repair` and wait.
+  1. Document sync-out is on and `sync-out-pending.js --kind document` lists nothing. If it lists rows, run it with `--repair` as in [Queue named rows again](#queue-named-rows-again) and wait.
   2. Run the dry run, then the live release (release steps 2 and 3). Keep `<prefix>.ids`, `<prefix>.release.json` and the dry-run listing.
   3. Run the re-push (release step 4).
   4. Run `--verify` (release step 5). It must list nothing before the older eagle-admin is deployed.
