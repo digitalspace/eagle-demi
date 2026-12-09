@@ -98,5 +98,8 @@ exports.me = async (req, res) => {
   }
   capabilities.push(...model.capabilities(groups, model.centreClientRoles(user)));
   const username = String(user.preferred_username || '').toLowerCase();
-  return res.json({ username, name: user.name || null, email: user.email || null, capabilities, adminApps });
+  return res.json({
+    username, name: user.name || null, email: user.email || null, capabilities, adminApps,
+    userTypes: model.userTypes(groups)
+  });
 };
