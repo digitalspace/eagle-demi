@@ -65,8 +65,8 @@ async function pushWhileClosing(store, send, call, container) {
   return res;
 }
 
-// `readItem` is the push's first look at the stored row, so the close is over before it; `replace` is its write.
-const ORDERS = [['before the stored row is read', 'readItem'], ['between that read and the write', 'replace']];
+// `query` is the push's first look at the stored row, so the close is over before it; `replace` is its write.
+const ORDERS = [['before the stored row is read', 'query'], ['between that read and the write', 'replace']];
 
 test('an Eagle push of a published comment while its project closes', async (t) => {
   for (const [order, call] of ORDERS) {
@@ -174,7 +174,7 @@ test('an Eagle push of a published period while its project closes', async (t) =
 test('an Eagle push whose parent goes while it runs ends staff-only', async (t) => {
   await t.test('a comment whose period is deleted', async (t) => {
     const store = writeRaceStore(t, [project(), eaglePeriod(PUBLIC), eagleComment(PUBLIC)]);
-    store.before('readItem', 'comments', () => cosmos.remove('commentPeriods', PERIOD_EAGLE_ID, '207'));
+    store.before('query', 'comments', () => cosmos.remove('commentPeriods', PERIOD_EAGLE_ID, '207'));
 
     await pushComment();
 
@@ -185,7 +185,7 @@ test('an Eagle push whose parent goes while it runs ends staff-only', async (t) 
 
   await t.test('a period whose project ref now names a notification', async (t) => {
     const store = writeRaceStore(t, [project(), eaglePeriod(PUBLIC)]);
-    store.before('readItem', 'commentPeriods', () => cosmos.create('notifications', { id: PROJECT_EAGLE_ID, read: PUBLIC }));
+    store.before('query', 'commentPeriods', () => cosmos.create('notifications', { id: PROJECT_EAGLE_ID, read: PUBLIC }));
 
     await pushPeriod();
 

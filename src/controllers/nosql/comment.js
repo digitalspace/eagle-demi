@@ -16,7 +16,9 @@ const {
   eagleRef, badRefReason, classify, warnNotAdmitted, refusalCode
 } = require('../../helpers/parent-admit');
 const { pushHandler } = require('./eagle-mirror');
-const { upsertKeepingDemiRows, closeUnderClosedParent } = require('../../domain/eagle-push');
+const {
+  upsertKeepingDemiRows, closeUnderClosedParent, readSettled, finishWrite
+} = require('../../domain/eagle-push');
 
 /** Eagle's staff-side review fields. */
 function staffFields(doc) {
@@ -130,20 +132,15 @@ async function mirrorFromEagle(eagleId, doc, periodRow, { pushedAt = null } = {}
 
   const written = await upsertKeepingDemiRows(comments, eagleId, doc, build,
     // Else a DEMI row sync-out sent under the id.
-    async () => await comments.readForWrite(eagleId, period.id) || await comments.readForWriteByEagleId(eagleId, period.id),
+    () => readSettled(comments, eagleId, period.id, { fallback: () => comments.readForWriteByEagleId(eagleId, period.id) }),
     // Eagle numbers every comment while eagle-api takes writes, so a DEMI row takes its number (sync-out/kinds.js).
     { pushedAt, label: 'Comment Controller', fromEagle: Number.isInteger(doc.commentId) ? { commentId: doc.commentId } : {} }
   );
-  // Nothing was written, so the partition cleanup below has nothing to clean up after.
-  if (written.status === 'conflict' || written.ignored) return written;
-  const { saved, existing } = written;
-
-  // A comment moved to another period lands in a NEW partition; the old row would stay listable
-  // under the old period. Same removal as the document mirror.
-  const isNew = !existing || String(existing.periodId) !== saved.periodId;
-  if (existing && isNew) await comments.deleteById(existing.id, existing.periodId);
-
-  return { saved: isNew ? await closeUnderClosedParent(comments, build, saved, { pushedAt }) : saved, existing };
+  const { existing } = written;
+  return finishWrite(comments, written, async (saved) => {
+    const isNew = !existing || String(existing.periodId) !== saved.periodId;
+    return { saved: isNew ? await closeUnderClosedParent(comments, build, saved, { pushedAt }) : saved, existing };
+  });
 }
 
 exports.mirrorFromEagle = mirrorFromEagle;

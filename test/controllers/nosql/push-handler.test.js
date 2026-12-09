@@ -16,6 +16,7 @@ const { upsertInspectionFromEagle } = require('../../../src/controllers/nosql/in
 const {
   MIRRORS, captureMirror, storedStamped, storedProject, eagleInspection, mockRes, STAFF, INSPECTION_EAGLE_ID
 } = require('../../helpers/eagle-mirror-fixtures');
+const { mirrorStore } = require('../../helpers/mirror-store');
 
 const OLDER = 1757980000000;
 const NEWER = 1757980005000;
@@ -92,10 +93,9 @@ test('a failed push is logged under its own controller name', async (t) => {
 test('an inspection whose cascade fails answers 500 after its push is audited', async (t) => {
   t.afterEach(() => t.mock.restoreAll());
   t.mock.method(projects, 'getByEagleId', async () => storedProject());
-  t.mock.method(inspections, 'readForWrite', async () => ({
-    id: INSPECTION_EAGLE_ID, inspection: INSPECTION_EAGLE_ID, projectId: '207', read: ['sysadmin']
-  }));
-  t.mock.method(inspections, 'upsert', async (item) => item);
+  mirrorStore(t, [{
+    container: 'inspections', id: INSPECTION_EAGLE_ID, inspection: INSPECTION_EAGLE_ID, projectId: '207', read: ['sysadmin']
+  }]);
   t.mock.method(inspections, 'setAclForInspection', async () => ({ succeeded: 1, failed: 2 }));
   t.mock.method(logger, 'error', () => {});
 

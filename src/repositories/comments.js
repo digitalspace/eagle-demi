@@ -135,11 +135,6 @@ async function upsert(item, existing) {
   return upsertItem(CONTAINER, PARTITION_FIELD, item, existing);
 }
 
-/** Removes a row left in a stale partition by a comment that changed period. */
-async function deleteById(id, periodId) {
-  return cosmos.remove(CONTAINER, String(id), String(periodId));
-}
-
 /**
  * The ACL inputs of every comment in one period — see `commentPeriods.aclRowsForProject`. A row DEMI
  * created takes its own ACL from `sources.demi.read`, since `read` is already narrowed to the period.
@@ -215,6 +210,5 @@ module.exports = {
   nativeRepository,
   aclRowsForPeriod,
   setAclForPeriod,
-  upsert,
-  deleteById
+  upsert
 };

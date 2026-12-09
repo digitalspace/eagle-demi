@@ -13,6 +13,7 @@ const { catalogFor } = require('../vis/catalog');
 const { visible } = require('../vis/redact');
 const { duplicateIdError } = require('../helpers/duplicate-id');
 const { ANONYMOUS_LEVEL, LEVELS, levelOf } = require('../vis/level');
+const { markedCopy } = require('./_moved');
 
 /**
  * A criterion has the readClause/scopeClause shape, so all of them compose through andClauses.
@@ -232,15 +233,12 @@ async function readForWriteIn(container, id, partitionKey, partitionField) {
 }
 
 /**
- * A move whose old-partition delete failed leaves two rows, the new one naming the old one's
- * partition: that marked row is current. Any other second row throws `DUPLICATE_ID`.
+ * A move whose old-partition delete failed leaves two rows, the new one marked (`markField`) with the
+ * old one's partition: that marked row is current. Any other second row throws `DUPLICATE_ID`.
  */
 function oneRowOf(container, key, items, partitionField) {
-  if (items.length === 2 && partitionField) {
-    const marked = items.find((row, i) => row.movedFromProjectId != null &&
-      String(row.movedFromProjectId) === String(items[1 - i][partitionField]));
-    if (marked) return marked;
-  }
+  const marked = markedCopy(items, partitionField);
+  if (marked) return marked;
   if (items.length > 1) {
     throw duplicateIdError(container, key,
       partitionField ? items.map(row => row[partitionField]) : undefined);

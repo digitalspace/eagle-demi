@@ -4,7 +4,7 @@
   "src/config.js": {"max-lines":[429]},
   "src/controllers/nosql/api-key.js": {"complexity":[31]},
   "src/controllers/nosql/bulk-download.js": {"complexity":[21],"max-lines-per-function":[187]},
-  "src/controllers/nosql/comment-period.js": {"complexity":[23,21]},
+  "src/controllers/nosql/comment-period.js": {"complexity":[23]},
   "src/controllers/nosql/document.js": {"complexity":[27,25],"max-lines":[1666],"max-lines-per-function":[226]},
   "src/controllers/nosql/engage-comment-period.js": {"complexity":[23]},
   "src/controllers/nosql/link.js": {"complexity":[25]},
