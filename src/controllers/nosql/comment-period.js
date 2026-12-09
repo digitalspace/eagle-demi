@@ -31,7 +31,9 @@ const { nextSyncVersion } = require('../../sync-out/kinds');
 const { logger } = require('../../utils/logger');
 const { auditEvent } = require('../../utils/audit');
 const { eaglePush, mismatchedPush, ignoreStalePush, pushConflict } = require('./eagle-mirror');
-const { upsertWithRetry, closeUnderClosedParent } = require('../../domain/eagle-push');
+const {
+  upsertWithRetry, closeUnderClosedParent, readSettled, finishWrite
+} = require('../../domain/eagle-push');
 
 /** Staff fields an Eagle echo leaves alone, by the `sourceSystem` that writes them. */
 const KEPT_FROM_ECHO = Object.freeze({
@@ -159,13 +161,14 @@ function higherCount(stored, echoed) {
 
 /**
  * Row for this push: by Eagle id, else an ENGAGE or DEMI row tied to it in any partition, else an
- * unclaimed ENGAGE row on the same URL. A delete never claims a row by URL.
+ * unclaimed ENGAGE row on the same URL. A delete never claims a row by URL. `onRemoved` as for `readSettled`.
  */
-async function readTarget(eagleId, doc, projectId) {
-  return await commentPeriods.readForWrite(eagleId, projectId)
-    || await commentPeriods.readForWriteByEagleId(eagleId, projectId)
-    || (doc.isDeleted !== true && await commentPeriods.readForWriteEngageByMetUrl(doc.metURL, projectId))
-    || null;
+function readTarget(eagleId, doc, projectId, onRemoved) {
+  return readSettled(commentPeriods, eagleId, projectId, {
+    onRemoved,
+    fallback: async () => await commentPeriods.readForWriteByEagleId(eagleId, projectId)
+      || (doc.isDeleted !== true && await commentPeriods.readForWriteEngageByMetUrl(doc.metURL, projectId))
+  });
 }
 
 /**
@@ -193,9 +196,13 @@ async function mirrorFromEagle(eagleId, doc, parentRow, { pushedAt = null } = {}
   const parent = parentRow || await admitParent(doc.project, { childId: eagleId });
   if (!parent) return null;
 
+  // A copy a pending move leaves may admit comments, so its removal re-derives them even with no read change.
+  let removedCopy = false;
+  const onRemoved = () => { removedCopy = true; };
+
   // An unknown delete is tombstoned, so a create that arrives after it lands staff-only, not live. The
   // one exception is the echo of sync-out deleting the old Eagle period of an ENGAGE project move.
-  if (doc.isDeleted === true && !await readTarget(eagleId, doc, parent.id)) {
+  if (doc.isDeleted === true && !await readTarget(eagleId, doc, parent.id, onRemoved)) {
     const mover = await commentPeriods.readForWriteEngageByDroppedEagleId(eagleId);
     if (mover) {
       logger.info('[Comment Period Controller] eagle delete of a period sync-out dropped in a project move, ignored',
@@ -212,12 +219,10 @@ async function mirrorFromEagle(eagleId, doc, parentRow, { pushedAt = null } = {}
       ? eagleOwnedOnto(current, eagleId, doc, read)
       : mirrorItem(eagleId, doc, parent.id, read, current);
   };
-  const written = await upsertWithRetry(commentPeriods, build, () => readTarget(eagleId, doc, parent.id), { pushedAt });
-  // Nothing was written, so neither the partition cleanup nor the cascade below has anything to
-  // answer for — the newer push settled both, or no write landed at all.
+  const written = await upsertWithRetry(commentPeriods, build, () => readTarget(eagleId, doc, parent.id, onRemoved), { pushedAt });
+  // Nothing was written, so neither the close check nor the cascade has anything to answer for.
   if (written.status === 'conflict' || written.ignored) return written;
-  const { saved: first, existing } = written;
-  let saved = first;
+  const { saved, existing } = written;
   if (ownedElsewhere(existing)) {
     logger.info('[Comment Period Controller] eagle push kept to Eagle fields on a row it does not own',
       { eagleId, id: saved.id, projectId: saved.projectId, sourceSystem: existing.sourceSystem });
@@ -231,16 +236,19 @@ async function mirrorFromEagle(eagleId, doc, parentRow, { pushedAt = null } = {}
     }
   }
 
-  // A period whose parent changed lands in a NEW partition, and Cosmos leaves the old row
-  // behind — still listable under the old parent. Same removal as the document mirror.
-  const isNew = !existing || String(existing.projectId) !== saved.projectId;
-  if (existing && isNew) await commentPeriods.deleteById(existing.id, existing.projectId);
-  if (isNew) saved = await closeUnderClosedParent(commentPeriods, build, first, { pushedAt });
+  return finishWrite(commentPeriods, written, (first, { removed }) => closeAndCascade(first, existing,
+    removed || removedCopy, () => closeUnderClosedParent(commentPeriods, build, first, { pushedAt })));
+}
+
+/** The close check `close()` for a period stored under a new parent, then the cascade onto its comments. */
+async function closeAndCascade(first, existing, removedCopy, close) {
+  const isNew = !existing || String(existing.projectId) !== first.projectId;
+  const saved = isNew ? await close() : first;
 
   // Any read change, not only a delete: nothing re-reads the period at query time, so its
   // comments stay readable until re-derived here. `first` too: a comment may have opened under it.
-  const moved = !existing || [first, saved].some(row => !sameAccess(existing.read, row.read));
-  const cascadeError = moved ? await cascadeToComments(saved) : null;
+  const changed = removedCopy || !existing || [first, saved].some(row => !sameAccess(existing.read, row.read));
+  const cascadeError = changed ? await cascadeToComments(saved) : null;
 
   return { saved, existing, cascadeError };
 }

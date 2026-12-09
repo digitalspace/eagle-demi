@@ -19,6 +19,7 @@ const updates = require('../../src/repositories/updates');
 const users = require('../../src/repositories/users');
 const groups = require('../../src/repositories/groups');
 const inspections = require('../../src/repositories/inspections');
+const moved = require('../../src/repositories/_moved');
 const userController = require('../../src/controllers/nosql/user');
 const groupController = require('../../src/controllers/nosql/group');
 const inspectionController = require('../../src/controllers/nosql/inspection');
@@ -490,6 +491,19 @@ function documentReadForWriteFromGet(t) {
     (id, projectId) => documents.getById(systemAccess(), id, projectId));
 }
 
+/**
+ * The push's look at the stored row answers `existing`: through `readForWrite`, or every copy of the id for the
+ * mirrors that settle moves. An Error as `existing` is what the read throws, e.g. a duplicated id.
+ */
+function storedRowIs(t, repo, existing) {
+  const stored = async () => {
+    if (existing instanceof Error) throw existing;
+    return existing;
+  };
+  t.mock.method(repo, 'readForWrite', stored);
+  t.mock.method(moved, 'copiesById', async () => ((await stored()) ? [existing] : []));
+}
+
 // Returns `{ res, row }`; `row` is what the controller handed the repository, not a copy of it.
 // The mocks hang off the caller's `t`; `t.mock.restoreAll()` undoes them.
 async function captureMirror(t, entity, doc, {
@@ -506,11 +520,7 @@ async function captureMirror(t, entity, doc, {
   const cascaded = (name) => async (...args) => { cascades.push([name, ...args]); return { succeeded: 0, failed: 0 }; };
   t.mock.method(inspections, 'setAclForInspection', cascaded('inspection'));
   t.mock.method(inspections, 'setAclForElement', cascaded('element'));
-  // An Error as `existing` is what the read throws, e.g. a duplicated id.
-  t.mock.method(repo, 'readForWrite', async () => {
-    if (existing instanceof Error) throw existing;
-    return existing;
-  });
+  storedRowIs(t, repo, existing);
 
   let row;
   // `losses` 412s the first N writes, so a case can drive the mirror's retry bound.
@@ -596,5 +606,6 @@ module.exports = {
   anonymous,
   staff,
   captureMirror,
+  storedRowIs,
   storedStamped
 };

@@ -28,7 +28,7 @@ const {
   PROJECT_EAGLE_ID, PERIOD_EAGLE_ID, COMMENT_EAGLE_ID, ORG_EAGLE_ID, NOTIFICATION_EAGLE_ID,
   PUBLIC_ACL, PRIVATE_ACL, storedProject, storedPeriod,
   eaglePeriod, eagleComment, eagleOrganization, eagleNotification,
-  mockRes, STAFF, anonymous, staff, SEALED_AT,
+  mockRes, STAFF, anonymous, staff, SEALED_AT, storedRowIs,
   STAFF_PERIOD_FIELDS, STAFF_COMMENT_FIELDS, STAFF_ORGANIZATION_FIELDS
 } = require('../../helpers/eagle-mirror-fixtures');
 
@@ -88,7 +88,7 @@ function partitionedCosmos(t, partitionField, seed = []) {
 /** Drive one controller the way the dispatcher does, and hand back what it wrote. */
 function pushTo(controller, repo, eagleId, doc, t, { existing = null } = {}) {
   let written;
-  t.mock.method(repo, 'readForWrite', async () => existing);
+  storedRowIs(t, repo, existing);
   t.mock.method(repo, 'upsert', async (item) => { written = item; return item; });
   const res = mockRes();
   return controller.upsertFromEagle(
@@ -282,7 +282,7 @@ test('PUT /eagle/commentperiods/:eagleId', async (t) => {
       // What the project-first rule wrote: the period in the Track project's partition, narrowed
       // to its level-2 ACL. Re-mirroring is the repair, so it has to clear that row.
       const misfiled = {
-        id: PERIOD_EAGLE_ID, projectId: '353', read: ['staff'], _etag: '"misfiled"'
+        id: PERIOD_EAGLE_ID, projectId: '353', sourceSystem: 'eagle', read: ['staff'], _etag: '"misfiled"'
       };
       // The level moves staff -> public, so the comment cascade runs; it is asserted in its own
       // subtests, and here it only has to not reach Cosmos for real.
@@ -307,7 +307,7 @@ test('PUT /eagle/commentperiods/:eagleId', async (t) => {
   await t.test('a period that changed project moves to the new partition and leaves nothing behind',
     async () => {
       t.mock.method(projects, 'getByEagleId', async () => storedProject());
-      const stale = { id: PERIOD_EAGLE_ID, projectId: '208', read: PUBLIC_ACL, _etag: '"stale"' };
+      const stale = { id: PERIOD_EAGLE_ID, projectId: '208', sourceSystem: 'eagle', read: PUBLIC_ACL, _etag: '"stale"' };
       const { store } = partitionedCosmos(t, 'projectId', [stale]);
 
       const res = mockRes();
@@ -654,7 +654,7 @@ test('PUT /eagle/comments/:eagleId', async (t) => {
     async () => {
       t.mock.method(commentPeriods, 'getById', async () => storedPeriod());
       const stale = {
-        id: COMMENT_EAGLE_ID, periodId: 'oldperiod', projectId: '207',
+        id: COMMENT_EAGLE_ID, periodId: 'oldperiod', projectId: '207', sourceSystem: 'eagle',
         read: PUBLIC_ACL, _etag: '"stale"'
       };
       const { store } = partitionedCosmos(t, 'periodId', [stale]);
