@@ -119,18 +119,19 @@ test('edit_app_url alone gives both SSL capabilities', () => {
 });
 
 const TYPES = [
-  { id: 'first', label: 'First', groups: ['/USER_TYPE/FIRST'] },
-  { id: 'second', label: 'Second', groups: ['USER_TYPE/SECOND'] }
+  { id: 'first', groups: ['/USER_TYPE/FIRST'] },
+  { id: 'second', groups: ['USER_TYPE/SECOND'] },
+  { id: 'third', groups: ['USER_TYPE/THIRD'] }
 ];
 
-test('the first listed user type whose group the caller holds wins', () => {
+test('a caller in two user type groups holds both types, in table order', () => {
   const groups = [group('/USER_TYPE/SECOND'), group('/USER_TYPE/FIRST')];
-  assert.strictEqual(model.userType(groups, TYPES), 'first');
+  assert.deepStrictEqual(model.userTypes(groups, TYPES), ['first', 'second']);
 });
 
 test('a caller in no user type group is other-idir', () => {
-  assert.strictEqual(model.userType([group('/TRACK/USER'), group('/USER_TYPE')], TYPES), OTHER_IDIR);
-  assert.strictEqual(model.userType([group('/USER_TYPE/FIRST')]), OTHER_IDIR);
+  assert.deepStrictEqual(model.userTypes([group('/TRACK/USER'), group('/USER_TYPE')], TYPES), [OTHER_IDIR]);
+  assert.deepStrictEqual(model.userTypes([group('/USER_TYPE/FIRST')]), [OTHER_IDIR]);
 });
 
 test('user type group paths avoid EPIC.auth app names and reserved names', () => {

@@ -862,8 +862,9 @@ paths:
         (resource_access.epic-centre.roles; none for a service token): ai-search (ai_search_user),
         ssl-view (view_ssl_info or edit_app_url), ssl-edit (edit_app_url). With the Keycloak read
         client set, also from the caller's groups: access-admin for any app admin group, dst-admin for
-        CENTRE/SUPER_USER. userType is the caller's user type from their groups; it is presentation
-        only and grants or refuses nothing.
+        CENTRE/SUPER_USER. userTypes are the caller's user types from their groups. The front end uses
+        them to choose what to show; what a caller may read or change is decided by this API from the
+        token on every call.
       security:
         - BearerAuth: []
       responses:
@@ -895,13 +896,16 @@ paths:
                       DST admin. Empty while the Keycloak read client is not set.
                     items:
                       type: string
-                  userType:
-                    type: string
+                  userTypes:
+                    type: array
                     description: >-
-                      Presentation only; grants or refuses nothing. The first user type, in precedence
-                      order (ce, eao-exec, partner-agency, eao-staff), whose Keycloak group the caller
-                      holds; other-idir when none matches or the Keycloak read client is not set. Treat
-                      it as an open string: new types may be added.
+                      Every user type whose Keycloak group the caller holds, in table order (ce,
+                      eao-exec, partner-agency, eao-staff); [other-idir] when none matches or the
+                      Keycloak read client is not set. The front end uses them to choose what to show;
+                      what a caller may read or change is decided by this API from the token on every
+                      call. Treat ids as open strings: new types may be added.
+                    items:
+                      type: string
         '401':
           description: Unauthorized.
         '403':

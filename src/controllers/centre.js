@@ -100,6 +100,6 @@ exports.me = async (req, res) => {
   const username = String(user.preferred_username || '').toLowerCase();
   return res.json({
     username, name: user.name || null, email: user.email || null, capabilities, adminApps,
-    userType: model.userType(groups)
+    userTypes: model.userTypes(groups)
   });
 };

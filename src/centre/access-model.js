@@ -106,14 +106,14 @@ function capabilities(groups, clientRoles) {
   return caps;
 }
 
-/** The id of the first user type whose group the caller holds, else OTHER_IDIR. */
-function userType(groups, types = USER_TYPES) {
+/** The ids of every user type whose group the caller holds, in table order, else [OTHER_IDIR]. */
+function userTypes(groups, types = USER_TYPES) {
   const held = heldPaths(groups);
-  const match = types.find(type => type.groups.some(path => held.has(pathOf({ path }))));
-  return match ? match.id : OTHER_IDIR;
+  const ids = types.filter(type => type.groups.some(path => held.has(pathOf({ path })))).map(type => type.id);
+  return ids.length ? ids : [OTHER_IDIR];
 }
 
 module.exports = {
   appLevels, tileApps, isDstAdmin, adminApps, canAdminApp, grantableLevels, centreClientRoles,
-  capabilities, userType
+  capabilities, userTypes
 };
