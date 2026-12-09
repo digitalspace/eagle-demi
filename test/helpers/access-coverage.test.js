@@ -103,6 +103,10 @@ const UNGATED = {
     'caller holds that project\'s row: a canRead-gated read on the response path, or a ' +
     'read-for-write or systemAccess read on writer paths that answer no row. The composed field ' +
     'and every derived field pass the projects field catalog. No route serves a work document.',
+  '_moved.js':
+    'Write side only: the Eagle mirror pushes use it to find every copy of one id across partitions ' +
+    'and delete the copy a move left behind, so it must see rows whatever their read[]. It is never ' +
+    'a response source: domain/eagle-push.js hands the row to the write, and no route serves it.',
   'parent-gate.js':
     'Reads every project and notification parent row unfiltered, by design: the gate must see each ' +
     'parent to know which ones a caller cannot read. It returns only ids, which each reader applies ' +
