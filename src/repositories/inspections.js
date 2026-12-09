@@ -103,11 +103,6 @@ async function upsert(item, existing) {
   return upsertItem(CONTAINER, PARTITION_FIELD, item, existing);
 }
 
-/** Removes the row a child moved to another inspection left in its old partition. */
-async function deleteById(id, inspectionId) {
-  return cosmos.remove(CONTAINER, String(id), String(inspectionId));
-}
-
 /** The ACL inputs a cascade derives from. systemAccess skips a sealed row, as the comment cascade does. */
 function aclSpec(criteria) {
   return selectWhere({ access: systemAccess(), partitionField: SCOPE_FIELD, criteria, select: `c._etag, ${ACL_SELECT}` });
@@ -201,7 +196,6 @@ module.exports = {
   findParent,
   listVisible,
   upsert,
-  deleteById,
   setAclForElement,
   setAclForInspection,
   setAclForProject
