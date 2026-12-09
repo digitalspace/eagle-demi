@@ -16,7 +16,7 @@ This repository houses:
 > on staging and serves EPIC's search; dev is an empty sandbox shell, redeployed from Bicep on demand.
 
 This file covers what you need at the keyboard. Architecture, measured facts, Azure environment
-detail and the traps live on the [EAO docs site](https://docs-prod-fghdb3gjf6cehmdk.a01.azurefd.net)
+detail and the traps live on the [EAO docs site](https://docs.eao.gov.bc.ca)
 (IDIR sign-in required). Start at `/demi/operations/known-issues/`.
 
 A path such as `/demi/architecture/`, here or in a code comment, is a page on that site.
