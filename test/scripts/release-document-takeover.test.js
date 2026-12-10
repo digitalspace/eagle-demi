@@ -146,7 +146,9 @@ test('release-document-takeover', async (t) => {
       takenOver(['sysadmin'], EAGLE_STAFF, held(UNPUBLISHED))],
     ['a staff row with an eagle-admin hold Eagle holds at idir', LISTED.LEVEL_DIFFERS,
       takenOver(['staff'], ['staff', 'idir'], held(UNPUBLISHED))],
-    ['a takedown row Eagle holds at sysadmin', LISTED.LEVEL_DIFFERS, takenOver(['staff'], ['sysadmin'], held(INCIDENT))]
+    ['a takedown row Eagle holds at sysadmin', LISTED.LEVEL_DIFFERS, takenOver(['staff'], ['sysadmin'], held(INCIDENT))],
+    ['an unheld staff row over the old project roles', LISTED.LEVEL_DIFFERS, takenOver(['staff'], LEGACY)],
+    ['a sysadmin takedown over the old project roles', LISTED.LEVEL_DIFFERS, takenOver(['sysadmin'], LEGACY, held(INCIDENT))]
   ];
   for (const [name, listed, row] of LEFT_ALONE) {
     await t.test(`${name} is listed and left as stored`, async (tt) => {

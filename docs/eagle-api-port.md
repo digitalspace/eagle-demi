@@ -335,9 +335,9 @@ Each row gets the first class that matches:
 | `released: deleted in Eagle` | Eagle deleted it | stored deleted and capped at staff; not in `.ids` |
 | `released: hold kept (team)` | level 1 with `team` | released, hold kept or stamped with the reason `release: level Eagle cannot hold` |
 | `released: hold kept (idir)` | level 3 | the same, and `levelThreeReleasedAt` is set, so the re-push keeps level 3 |
-| `refused: Eagle level differs` | own read not the same access as Eagle's; a level-2 row with an eagle-admin hold is refused only when Eagle's copy is public or IDIR | nothing |
+| `refused: Eagle level differs` | own read not the same access as Eagle's. A held level-2 row is the exception: with an eagle-admin hold it is refused only when Eagle's copy is public or IDIR; with any other hold it is not refused when Eagle's copy has no ladder token and no privileged name | nothing |
 | `released` | no hold, or a hold with an eagle-admin reason; also a level-2 row with an eagle-admin hold whose Eagle copy is neither public nor IDIR | released; that hold is dropped |
-| `released: hold kept (takedown)` | any other hold, or a hold with no reason; also when Eagle's copy has no ladder token and no privileged name, as old imported documents keep their project roles after an unpublish | released; the hold stays |
+| `released: hold kept (takedown)` | any other hold, or a hold with no reason; also a level-2 row with such a hold whose Eagle copy has no ladder token and no privileged name, as old imported documents keep their project roles after an unpublish | released; the hold stays |
 | `refused: row changed during the run` | the row moved while the script ran | nothing |
 
 Own level is `ownRead`, else `read`. Eagle's level is what the re-push rebuilds from `sources.eagle.read`. A takedown hold survives release, so a later publish in Eagle cannot open the document.
