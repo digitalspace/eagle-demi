@@ -10,7 +10,7 @@ const util = require('node:util');
 const documents = require('../repositories/documents');
 const { stampParentFieldsPending } = require('../domain/documents');
 const { systemAccess, levelOfRead, sameAccess } = require('../helpers/access-sql');
-const { eagleBaseAcl } = require('../helpers/eagle-acl');
+const { eagleBaseAcl, unplacedRead } = require('../helpers/eagle-acl');
 const { logger } = require('../utils/logger');
 
 const TAG = '[release-takeover]';
@@ -108,11 +108,22 @@ function judge(row, releasedAt) {
       ? { listed: LISTED.HELD_TEAM, row: releasedRow(row, hold) }
       : { listed: LISTED.HELD_IDIR, row: releasedRow(row, { ...hold, levelThreeReleasedAt: releasedAt }) };
   }
-  if (!sameAccess(own, eagleBaseAcl(row.sources.eagle.read))) return { listed: LISTED.LEVEL_DIFFERS };
+  return judgeOnEagleCopy(row, own, level);
+}
+
+/** `judge` for a row at a level Eagle can hold, by Eagle's copy. */
+function judgeOnEagleCopy(row, own, level) {
+  const eagleRead = eagleBaseAcl(row.sources.eagle.read);
+  const heldStaff = level === 2 && Boolean(row.levelHeldAt);
+  const adminHold = Boolean(row.levelHeldAt) && documents.EAGLE_ADMIN_HOLD_REASONS.includes(row.levelHeldReason);
+  // Eagle's unpublish keeps old project roles, a read with no level. A held staff row still goes back:
+  // an eagle-admin hold when Eagle's copy is not above staff, a takedown because the re-push keeps its level.
+  const fits = heldStaff && adminHold
+    ? levelOfRead(eagleRead) <= 2
+    : sameAccess(own, eagleRead) || (heldStaff && unplacedRead(eagleRead));
+  if (!fits) return { listed: LISTED.LEVEL_DIFFERS };
   if (!row.levelHeldAt) return { listed: LISTED.RELEASED, row: releasedRow(row) };
-  if (documents.EAGLE_ADMIN_HOLD_REASONS.includes(row.levelHeldReason)) {
-    return { listed: LISTED.RELEASED, row: releasedRow(row, { levelHeldAt: null, levelHeldReason: null }) };
-  }
+  if (adminHold) return { listed: LISTED.RELEASED, row: releasedRow(row, { levelHeldAt: null, levelHeldReason: null }) };
   return { listed: LISTED.HELD_TAKEDOWN, row: releasedRow(row) };
 }
 

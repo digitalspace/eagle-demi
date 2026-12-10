@@ -2,7 +2,8 @@
 
 // Document fields DEMI owns, and the hold rules over them. Kept out of domain/ so repositories may import it (test/domain/layering.test.js).
 
-const { levelOfRead, capRead } = require('../helpers/access-sql');
+const { levelOfRead, capRead, readForLevel, noLadderToken } = require('../helpers/access-sql');
+const { unplacedRead } = require('../helpers/eagle-acl');
 const { SYNC_OUT_FIELDS } = require('./sync-out');
 
 /** Extraction state, which belongs to DEMI and has no upstream counterpart. */
@@ -73,6 +74,12 @@ function holdLevel(row, stored, projectRead) {
   if (!row || !row.levelHeldAt || !stored) return row;
   const storedOwn = Array.isArray(stored.ownRead) && stored.ownRead.length > 0 ? stored.ownRead : null;
   const own = storedOwn || stored.read;
+  // Eagle's unpublish keeps old project roles, a read with no level; under a hold it counts as Eagle's
+  // level 2. Only over a stored ladder level, so a row already narrowed off the ladder stays there.
+  if (storedOwn && !noLadderToken(storedOwn) && unplacedRead(row.ownRead)) {
+    row.ownRead = readForLevel(2);
+    row.read = projectRead ? capRead(row.ownRead, projectRead) : readForLevel(2);
+  }
   if (row.levelThreeReleasedAt && levelOfRead(own) === 3 && levelOfRead(row.ownRead) === 2) {
     row.ownRead = [...own];
     row.read = projectRead ? capRead(own, projectRead) : [...own];

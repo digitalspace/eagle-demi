@@ -35,6 +35,8 @@ const UNPUBLISHED = 'Unpublished in eagle-admin';
 const INCIDENT = 'incident 42: wrong attachment';
 const EAGLE_STAFF = ['staff', 'sysadmin'];
 const EAGLE_PUBLIC = ['public', 'staff', 'sysadmin'];
+// What Eagle's unpublish leaves on an imported document: project roles, no ladder token.
+const LEGACY = ['project-admin', 'project-intake', 'project-team', 'project-system-admin'];
 const LIVE_ONLY = `FROM c WHERE ${NOT_DELETED.clause}`;
 
 const ENV = {
@@ -139,7 +141,12 @@ test('release-document-takeover', async (t) => {
     ['a row whose own read is sealed', LISTED.SEALED, takenOver(['staff'], EAGLE_STAFF, { ownRead: ['compliance'] })],
     ['a staff row Eagle holds at sysadmin', LISTED.LEVEL_DIFFERS, takenOver(['staff'], ['sysadmin'])],
     ['a sysadmin row Eagle holds at staff', LISTED.LEVEL_DIFFERS, takenOver(['sysadmin'], EAGLE_STAFF)],
-    ['a held staff row Eagle still shows as public', LISTED.LEVEL_DIFFERS, takenOver(['staff'], EAGLE_PUBLIC, held(UNPUBLISHED))]
+    ['a held staff row Eagle still shows as public', LISTED.LEVEL_DIFFERS, takenOver(['staff'], EAGLE_PUBLIC, held(UNPUBLISHED))],
+    ['a sysadmin row with an eagle-admin hold Eagle holds at staff', LISTED.LEVEL_DIFFERS,
+      takenOver(['sysadmin'], EAGLE_STAFF, held(UNPUBLISHED))],
+    ['a staff row with an eagle-admin hold Eagle holds at idir', LISTED.LEVEL_DIFFERS,
+      takenOver(['staff'], ['staff', 'idir'], held(UNPUBLISHED))],
+    ['a takedown row Eagle holds at sysadmin', LISTED.LEVEL_DIFFERS, takenOver(['staff'], ['sysadmin'], held(INCIDENT))]
   ];
   for (const [name, listed, row] of LEFT_ALONE) {
     await t.test(`${name} is listed and left as stored`, async (tt) => {
@@ -231,6 +238,41 @@ test('release-document-takeover', async (t) => {
 
     assert.strictEqual(store.doc().isPublished, true);
   });
+
+  for (const eagleRead of [LEGACY, ['sysadmin']]) {
+    await t.test(`a hold eagle-admin made over Eagle's ${JSON.stringify(eagleRead)} is dropped, and the re-push stores Eagle's read`, async (tt) => {
+      const store = wire(tt, takenOver(['staff'], eagleRead, held(UNPUBLISHED)));
+
+      assert.deepStrictEqual(await release(), { [LISTED.RELEASED]: [ID] });
+      assert.strictEqual(readRelease(prefix)[0].hold, 'dropped');
+      await push(eagleRead);
+
+      const row = store.doc();
+      assert.deepStrictEqual([row.read, row.isPublished], [eagleRead, false]);
+      assert.ok(!row.levelHeldAt);
+    });
+  }
+
+  const KEPT_OVER_LEGACY = [
+    [takenOver(['team'], LEGACY), LISTED.HELD_TEAM],
+    [takenOver(['staff', 'idir'], LEGACY), LISTED.HELD_IDIR],
+    [takenOver(['staff'], LEGACY, held(INCIDENT)), LISTED.HELD_TAKEDOWN]
+  ];
+  for (const [stored, listed] of KEPT_OVER_LEGACY) {
+    await t.test(`${listed} over Eagle's old project roles keeps ${JSON.stringify(stored.ownRead)} through the re-push`, async (tt) => {
+      const store = wire(tt, stored);
+
+      assert.deepStrictEqual(await release(), { [listed]: [ID] });
+      await push(LEGACY);
+
+      const row = store.doc();
+      assert.deepStrictEqual([row.read, row.ownRead], [stored.ownRead, stored.ownRead]);
+      assert.deepStrictEqual(await verify({ releaseFile: `${prefix}.release.json` }), []);
+      if (listed !== LISTED.HELD_TAKEDOWN) return;
+      await push(['public', ...LEGACY]);
+      assert.deepStrictEqual([store.doc().read, store.doc().isPublished], [['staff'], false]);
+    });
+  }
 
   for (const reason of [INCIDENT, undefined]) {
     await t.test(`a takedown hold (reason: ${reason}) is kept, so a later publish in Eagle cannot open the row`, async (tt) => {
