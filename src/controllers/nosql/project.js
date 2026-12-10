@@ -626,9 +626,7 @@ exports.setLevel = async (req, res) => {
     }
 
     const existing = await projects.getById(access, req.params.id);
-    if (!existing) {
-      return res.status(404).json({ error: 'Project not found' });
-    }
+    if (!existing) return res.status(404).json({ error: 'Project not found' });
 
     const acl = { read: readForLevel(level), isPublished: level === 4 };
     // Same guard as the push path: a level move that replaced the item from this snapshot would
@@ -656,8 +654,9 @@ exports.setLevel = async (req, res) => {
         }
         // Eagle's level from the payload the last push stored; `null` when Eagle never sent one.
         const eagle = current.sources && current.sources.eagle;
-        const levelHeldAt = documents.levelHoldAfter(current, level,
-          eagle ? levelOfRead(resolveProjectAcl(eagle)) : null);
+        const levelHeldAt = documents.levelHoldAfter(current, level, eagle ? levelOfRead(resolveProjectAcl(eagle)) : null);
+        const now = new Date().toISOString();
+        const owner = await takeOver(current, now);
         // A switch rebuilds the row the way a push would, with the named block lifted to the top.
         const base = move.key
           ? keepSeal(stampPush(mergeEaglePush({ ...eagle, currentLegislationYear: move.key }, current,
@@ -665,19 +664,19 @@ exports.setLevel = async (req, res) => {
           : current;
         // An owned row's Eagle copy keeps Eagle's real year: sync-out must see the move, or its PUT
         // writes the new Act's values over Eagle's current block.
-        if (move.key && isDemiOwnedProject(current) && eagle) {
+        if (move.key && isDemiOwnedProject({ ...current, ...owner }) && eagle) {
           base.sources = { ...base.sources, eagle: { ...base.sources.eagle, currentLegislationYear: eagle.currentLegislationYear } };
         }
         const row = {
           ...base,
           ...acl,
           ...(levelHeldAt === undefined ? {} : { levelHeldAt }),
+          ...owner,
           id: current.id,
-          updatedAt: new Date().toISOString()
+          updatedAt: now
         };
         return {
-          status: 'saved',
-          from,
+          status: 'saved', replaced: current, from,
           switchedFrom: move.key
             ? (isDemiOwnedProject(current) ? current : eagle).currentLegislationYear || null
             : undefined,
@@ -692,7 +691,8 @@ exports.setLevel = async (req, res) => {
     if (written.status === 'missing') return res.status(404).json({ error: 'Project not found' });
     if (written.status === 'conflict') return writeConflict(res, 'project level change', req.params.id);
     if (written.status === 'refused') return res.status(written.code).json({ error: written.error });
-    const { saved, switchedFrom, from } = written;
+    const { saved, replaced, switchedFrom, from } = written;
+    noteTakeover(replaced, saved, 'PUT /projects/:id/level');
     const takedown = from === 4 && level < 4;
 
     // Before the cascade, which can 500: the row someone comes looking for is the visibility
