@@ -335,12 +335,14 @@ Each row gets the first class that matches:
 | `released: deleted in Eagle` | Eagle deleted it | stored deleted and capped at staff; not in `.ids` |
 | `released: hold kept (team)` | level 1 with `team` | released, hold kept or stamped with the reason `release: level Eagle cannot hold` |
 | `released: hold kept (idir)` | level 3 | the same, and `levelThreeReleasedAt` is set, so the re-push keeps level 3 |
-| `refused: Eagle level differs` | own read not the same access as Eagle's | nothing |
-| `released` | no hold, or a hold with an eagle-admin reason | released; that hold is dropped |
-| `released: hold kept (takedown)` | any other hold, or a hold with no reason | released; the hold stays |
+| `refused: Eagle level differs` | own read not the same access as Eagle's. A held level-2 row is the exception: with an eagle-admin hold it is refused only when Eagle's copy is public or IDIR; with any other hold it is not refused when Eagle's copy has no ladder token and no privileged name | nothing |
+| `released` | no hold, or a hold with an eagle-admin reason; also a level-2 row with an eagle-admin hold whose Eagle copy is neither public nor IDIR | released; that hold is dropped |
+| `released: hold kept (takedown)` | any other hold, or a hold with no reason; also a level-2 row with such a hold whose Eagle copy has no ladder token and no privileged name, as old imported documents keep their project roles after an unpublish | released; the hold stays |
 | `refused: row changed during the run` | the row moved while the script ran | nothing |
 
 Own level is `ownRead`, else `read`. Eagle's level is what the re-push rebuilds from `sources.eagle.read`. A takedown hold survives release, so a later publish in Eagle cannot open the document.
+
+The re-push keeps a held level when Eagle's copy has no ladder token and no privileged name.
 
 Only the reasons `Unpublished in eagle-admin` and `Comment attachment rejected` drop a hold. They are eagle-admin's own reasons, and a takedown must never use either.
 
@@ -893,7 +895,7 @@ A2 (done, eagle-admin #984, 13305c76; `full-project.resolver.ts` reads `GET /pro
 - The `proponent` field stays an id with `proponentId` and `proponentName` beside it. The populated Organization is not on the row, and eagle-admin fetches the proponent organization from DEMI.
 
 Eagle push and a DEMI-set level (`merge/project.js`, `repositories/documents.js`):
-- `setLevel` sets `levelHeldAt` only on a narrow; a widen to level 4 clears it. A held row keeps the lower of Eagle's and its stored `read` on every push, so Eagle can narrow it but not widen it.
+- `setLevel` sets `levelHeldAt` only on a narrow; a widen to level 4 clears it. A held row keeps the lower of Eagle's and its stored `read` on every push, so Eagle can narrow it but not widen it. An Eagle read with no ladder token and no privileged name counts as level 2 there, when the stored own read holds a ladder token.
 - On a project DEMI does not own, a DEMI publish holds nothing, so the next Eagle push replaces `read` with Eagle's. A DEMI publish of a project Eagle still has private is undone by the next push.
 - A DEMI-set `legislationYear`, or a DEMI year switch, on such a row is also replaced by the next push (`legislationYear` is in `EAGLE_ONLY_FIELDS` in `ownership/project.js`; the push sends its own `currentLegislationYear`).
 - On an owned project, DEMI holds `read`, `legislationYear` and the current year, and an Eagle push changes none of them. Eagle's level stays in `sources.eagle.read`.

@@ -521,6 +521,22 @@ test('a DEMI takedown survives a re-seed', async (t) => {
     assert.strictEqual(out.levelHeldAt, held.levelHeldAt);
   });
 
+  const legacy = ['project-admin', 'project-intake', 'project-team', 'project-system-admin'];
+
+  await t.test('Eagle\'s old project roles keep its level, and the project still caps read', () => {
+    const out = transformDocument({ ...EAGLE_DOC, read: legacy }, '207', LIST,
+      { ...OPTS, existing: held, projectRead: ['sysadmin'] });
+
+    assert.deepStrictEqual([out.read, out.ownRead], [['sysadmin'], ['staff']]);
+  });
+
+  await t.test('a row held at the old project roles keeps them through a push of the same roles', () => {
+    const offLadder = { ...held, read: legacy, ownRead: legacy };
+    const out = transformDocument({ ...EAGLE_DOC, read: legacy }, '207', LIST, { ...OPTS, existing: offLadder });
+
+    assert.deepStrictEqual([out.read, out.ownRead], [legacy, legacy]);
+  });
+
   await t.test('without the stamp the same re-seed takes Eagle\'s read', () => {
     const { levelHeldAt: _none, ...unheld } = held;
     const out = transformDocument(EAGLE_DOC, '207', LIST, { ...OPTS, existing: unheld });
