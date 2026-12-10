@@ -307,12 +307,16 @@ test('a staff write takes an Eagle row over', async (t) => {
 test('a staff level move of a document', async (t) => {
   t.beforeEach((tt) => { quiet(tt); wireQueue(tt); auditRows = []; });
 
-  await t.test('a reject of a pending attachment sets Rejected and leaves read', async (tt) => {
-    const store = wireStore(tt, [{ container: 'documents', ...eagleRow({ read: ['staff'], ownRead: ['staff'] }) }, project(PUBLIC_ACL)]);
+  await t.test('a reject of a pending attachment sets Rejected and keeps a read with no ladder token as stored', async (tt) => {
+    const store = wireStore(tt, [
+      { container: 'documents', ...eagleRow({ read: ['sysadmin'], ownRead: ['sysadmin'] }) }, project(PUBLIC_ACL)
+    ]);
 
-    assert.strictEqual((await level(STAFF, { level: 2, reason: 'Comment attachment rejected' })).statusCode, 200);
-    assert.strictEqual(store.doc().eaoStatus, 'Rejected');
-    assert.deepStrictEqual(store.doc().read, ['staff']);
+    assert.strictEqual((await level(SYSADMIN, { level: 2, reason: 'Comment attachment rejected' })).statusCode, 200);
+    const stored = store.doc();
+    assert.strictEqual(stored.eaoStatus, 'Rejected');
+    assert.deepStrictEqual(stored.read, ['sysadmin']);
+    assert.deepStrictEqual(stored.ownRead, ['sysadmin']);
   });
 
   await t.test('an eagle-admin unpublish keeps a read with no ladder token as stored', async (tt) => {
