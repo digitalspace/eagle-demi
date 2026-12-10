@@ -41,6 +41,7 @@ function stored({ current = 'legislation_2002', list = [2002, 2018], blocks = {}
 function stage(t, reads, upsert = async (doc) => doc) {
   let read = 0;
   t.mock.method(projects, 'getById', async () => structuredClone(reads[Math.min(read++, reads.length - 1)]));
+  t.mock.method(projects, 'readForWriteByEagleId', async () => null);
   const writes = [];
   t.mock.method(projects, 'upsert', async (doc) => { writes.push(doc); return upsert(doc); });
   return writes;
@@ -56,7 +57,7 @@ const publish = async (legislationYear, level = 4) => {
 test('PUT /projects/:id/level legislation year switch', async (t) => {
   t.afterEach(() => t.mock.restoreAll());
 
-  await t.test('another year with content becomes current and its block is lifted', async () => {
+  await t.test("another year with content becomes current and takes the project over; Eagle's copy keeps its year", async () => {
     const writes = stage(t, [stored()]);
 
     const res = await publish(2018);
@@ -64,7 +65,9 @@ test('PUT /projects/:id/level legislation year switch', async (t) => {
     assert.strictEqual(res.statusCode, 200);
     assert.strictEqual(writes[0].name, 'Mine 2018');
     assert.strictEqual(writes[0].legislationYear, 2018);
-    assert.strictEqual(writes[0].sources.eagle.currentLegislationYear, 'legislation_2018');
+    assert.ok(writes[0].demiOwnedAt);
+    assert.strictEqual(writes[0].sources.eagle.currentLegislationYear, 'legislation_2002',
+      'sync-out must see the move, or its PUT writes the 2018 values over Eagle\'s 2002 block');
   });
 
   await t.test('a project DEMI owns switches to its own copy of the block', async () => {

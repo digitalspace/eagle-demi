@@ -3413,9 +3413,11 @@ paths:
         Pulling a project back from level 4 needs the `sysadmin` role and is audited as
         `record.takedown`; narrowing the row alone does not finish a takedown, see docs site page
         `/demi/runbooks/takedown/`. A narrow is held across Eagle pushes and re-seeds
-        (`levelHeldAt`) until a widen here reaches level 4 or Eagle's level. A move does not take a
-        project over from Eagle. On a project created in DEMI or taken over, sync-out queues the
-        move for Eagle.
+        (`levelHeldAt`) until a widen here reaches level 4 or Eagle's level. A move on a project
+        mirrored from Eagle takes the project over, a move to the same level included. As with
+        `PUT /api/projects/{id}`, an `eagle-<eagleId>` copy that sits beside its Track project, or a
+        project with no stored Eagle record, is never taken over. Sync-out queues the move for
+        Eagle on every project created in DEMI or taken over.
       security:
         - ApiKeyAuth: []
         - BearerAuth: []
