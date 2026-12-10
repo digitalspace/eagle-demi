@@ -34,11 +34,11 @@ param intakeDevOrigins = [
 ]
 
 // ── Document storage ──────────────────────────────────────────────────────────────────────────
-// The documents account takes over from the NRS object store. The backend stays minio until the
-// store sync shows two clean full passes; the flip to azure is its own change.
+// The documents account has taken over from the NRS object store. The store sync keeps NRS a full
+// copy of it.
 param deployDocumentStorage = true
 param documentCapGBPerMonth = 10000
-param storageBackend = 'minio'
+param storageBackend = 'azure'
 param storeSyncSchedule = '0 */5 * * * *'
 param storeSyncFullSchedule = '0 30 2 * * *'
 param deployStoreSyncAlert = true
@@ -122,8 +122,8 @@ param deployReconcileDriftAlert = false
 // bulkCleanupSchedule is set here only to move the hour.
 param bulkDownloadsQueue = 'bulk-downloads'
 param deployBulkDownloadPoisonAlert = true
-// Stays at 1 until the upload path is parallel: the archive waits on one upload connection, so extra
-// read buffers only fill and wait (/demi/documents/bulk-download/ "Instance settings").
+// Stays at 1: a higher value has not been measured on the azure backend
+// (/demi/documents/bulk-download/ "Instance settings").
 param bulkFetchConcurrency = 1
 
 // ── Chunk parent-field re-stamping ────────────────────────────────────────────────────────────

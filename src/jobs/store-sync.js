@@ -132,7 +132,7 @@ function contextFor(deps = {}) {
   };
 }
 
-/** The alert parses `failed=` from this line and counts its absence as a failure, so it ends in `failed`. */
+/** The alert reads `failed=` and `conflict=` from this line. */
 function summaryLine(s) {
   const fields = ['rows', 'keys', 'nrsObjects', 'nrsBytes', 'azureObjects', 'azureBytes', ...COUNTERS];
   return `${TAG} pass=${s.pass} ${fields.map(f => `${f}=${s[f]}`).join(' ')}`;
