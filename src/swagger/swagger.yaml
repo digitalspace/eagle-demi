@@ -906,6 +906,14 @@ paths:
                       call. Treat ids as open strings: new types may be added.
                     items:
                       type: string
+                  searchLevel:
+                    type: string
+                    enum: [admin, staff, idir, public]
+                    description: >-
+                      The caller's read level, always present: admin for sysadmin or demi-admin,
+                      staff for staff or compliance, idir for an IDIR login with no such role,
+                      public otherwise. It sets which records and fields this API answers the
+                      caller; the front end uses it only to choose what to show.
         '401':
           description: Unauthorized.
         '403':
@@ -2000,7 +2008,11 @@ paths:
           explode: true
       responses:
         '200':
-          description: A list of projects.
+          description: >-
+            A list of projects. Signed-in callers at IDIR level or narrower also get `readLevel`
+            on each row, derived from its read list: `public`, `idir`, `staff`, `team`, or
+            `sealed` for a sealed row. The by-id read carries it too. Anonymous callers never get
+            it.
           headers:
             x-total-count:
               description: Total rows, when `count=true`.
@@ -2262,7 +2274,10 @@ paths:
       responses:
         '200':
           description: >-
-            One page of rows. A field the caller may not see is left out of the row.
+            One page of rows. A field the caller may not see is left out of the row. Signed-in
+            callers at IDIR level or narrower also get `readLevel` on each row, derived from its
+            read list: `public`, `idir`, `staff`, `team`, or `sealed` for a sealed row. Anonymous
+            callers never get it.
           headers:
             x-total-count:
               description: Matching projects plus matching notifications, when `count=true`.
@@ -4187,7 +4202,11 @@ paths:
             maxLength: 200
       responses:
         '200':
-          description: One page of documents.
+          description: >-
+            One page of documents. Signed-in callers at IDIR level or narrower also get
+            `readLevel` on each row, derived from its read list: `public`, `idir`, `staff`,
+            `team`, or `sealed` for a sealed row. The by-id read carries it too. Anonymous callers
+            never get it.
           headers:
             x-total-count:
               description: Rows matching the query, sent when `count=true`.
@@ -7739,7 +7758,10 @@ paths:
             enum: ['true']
       responses:
         '200':
-          description: One page of rows.
+          description: >-
+            One page of rows. Signed-in callers at IDIR level or narrower also get `readLevel` on
+            each row, derived from its read list: `public`, `idir`, `staff`, `team`, or `sealed`
+            for a sealed row. The by-id read carries it too. Anonymous callers never get it.
           headers:
             x-total-count:
               description: Rows matching the query. Only with `count=true`.
@@ -8391,7 +8413,10 @@ paths:
           explode: true
       responses:
         '200':
-          description: One page of rows.
+          description: >-
+            One page of rows. Signed-in callers at IDIR level or narrower also get `readLevel` on
+            each row, derived from its read list: `public`, `idir`, `staff`, `team`, or `sealed`
+            for a sealed row. The by-id read carries it too. Anonymous callers never get it.
           headers:
             x-total-count:
               description: Matching rows, when `count=true`.
@@ -8925,7 +8950,10 @@ paths:
             type: string
       responses:
         '200':
-          description: One page of rows.
+          description: >-
+            One page of rows. Signed-in callers at IDIR level or narrower also get `readLevel` on
+            each row, derived from its read list: `public`, `idir`, `staff`, `team`, or `sealed`
+            for a sealed row. The by-id read carries it too. Anonymous callers never get it.
           headers:
             x-total-count:
               description: Rows matching the query, sent when `count=true`.
@@ -9196,7 +9224,10 @@ paths:
             enum: ['true', 'false']
       responses:
         '200':
-          description: One page of rows.
+          description: >-
+            One page of rows. Signed-in callers at IDIR level or narrower also get `readLevel` on
+            each row, derived from its read list: `public`, `idir`, `staff`, `team`, or `sealed`
+            for a sealed row. The by-id read carries it too. Anonymous callers never get it.
           headers:
             x-total-count:
               description: Rows matching the query, sent when `count=true`.
@@ -9515,7 +9546,10 @@ paths:
             type: string
       responses:
         '200':
-          description: One page of rows.
+          description: >-
+            One page of rows. Signed-in callers at IDIR level or narrower also get `readLevel` on
+            each row, derived from its read list: `public`, `idir`, `staff`, `team`, or `sealed`
+            for a sealed row. The by-id read carries it too. Anonymous callers never get it.
           headers:
             x-total-count:
               description: Rows matching the query, sent when `count=true`.
