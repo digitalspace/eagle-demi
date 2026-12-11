@@ -116,19 +116,9 @@ resource blobService 'Microsoft.Storage/storageAccounts/blobServices@2023-05-01'
   }
 }
 
-// `incoming` first: the tag-read grant below scopes to containers[0].
-var containerNames = [
-  mapContainers.incoming
-  mapContainers.quarantine
-  mapContainers.sources
-  mapContainers.builds
-  mapContainers.tiles
-  mapContainers.imports
-]
-
-resource containers 'Microsoft.Storage/storageAccounts/blobServices/containers@2023-05-01' = [for name in containerNames: {
+resource containers 'Microsoft.Storage/storageAccounts/blobServices/containers@2023-05-01' = [for c in items(mapContainers): {
   parent: blobService
-  name: name
+  name: c.value
   properties: {
     publicAccess: 'None'
   }
@@ -242,7 +232,7 @@ var apiCondition = join([
   ')'
 ], '\n')
 
-// The quarantine copy is the only write demi-intake-<env> makes here.
+// Moving an unclean file is its only change here: copy into quarantine, delete from incoming.
 var intakeCondition = join([
   '('
   ' ('
@@ -253,6 +243,16 @@ var intakeCondition = join([
   ' OR'
   ' ('
   '  ${containerNameAttr} StringEquals \'${mapContainers.quarantine}\''
+  ' )'
+  ')'
+  'AND'
+  '('
+  ' ('
+  '  !(ActionMatches{\'${blobsAction}/delete\'})'
+  ' )'
+  ' OR'
+  ' ('
+  '  ${containerNameAttr} StringEquals \'${mapContainers.incoming}\''
   ' )'
   ')'
 ], '\n')
@@ -297,14 +297,21 @@ resource intakeBlobContributor 'Microsoft.Authorization/roleAssignments@2022-04-
   }
 }
 
+// By name, so the grant cannot follow a reordered container list.
+resource incomingContainer 'Microsoft.Storage/storageAccounts/blobServices/containers@2023-05-01' existing = {
+  parent: blobService
+  name: mapContainers.incoming
+}
+
 resource intakeTagReader 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
-  scope: containers[0]
-  name: guid(containers[0].id, intakeIdentity.id, tagReaderRoleId)
+  scope: incomingContainer
+  name: guid(incomingContainer.id, intakeIdentity.id, tagReaderRoleId)
   properties: {
     roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', tagReaderRoleId)
     principalId: intakeIdentity.properties.principalId
     principalType: 'ServicePrincipal'
   }
+  dependsOn: [ containers ]
 }
 
 resource intakeBlobDelegator 'Microsoft.Authorization/roleAssignments@2022-04-01' = {

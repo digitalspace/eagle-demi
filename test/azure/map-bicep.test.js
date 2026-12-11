@@ -34,10 +34,10 @@ function exportedObject(source, name) {
 const CONTAINERS = exportedObject(STORE, 'mapContainers');
 const QUEUES = exportedObject(API_MODULE, 'mapQueues');
 
-/** The API identity's condition on the map account, split into its top-level AND clauses. */
-function apiConditionClauses() {
-  const body = /^var apiCondition = join\(\[\n([\s\S]*?)\n\], '\\n'\)$/m.exec(STORE);
-  assert.ok(body, 'apiCondition is a join() of string lines');
+/** A condition var in map-store.bicep, split into its top-level AND clauses. */
+function conditionClauses(name) {
+  const body = new RegExp(`^var ${name} = join\\(\\[\\n([\\s\\S]*?)\\n\\], '\\\\n'\\)$`, 'm').exec(STORE);
+  assert.ok(body, `${name} is a join() of string lines`);
   const vars = {
     blobsAction: BLOBS,
     containerNameAttr: CONTAINER,
@@ -90,7 +90,7 @@ test('the build job module reads no foundation output and no deployFoundation', 
 });
 
 test('the API identity on the map account', async (t) => {
-  const [read, write, del] = apiConditionClauses();
+  const [read, write, del] = conditionClauses('apiCondition');
 
   await t.test('reads a blob in incoming only once Defender tagged it clean', () => {
     assert.strictEqual(read,
@@ -111,6 +111,34 @@ test('the API identity on the map account', async (t) => {
 
   await t.test('the Contributor grant carries that condition', () => {
     assert.match(resourceBlock(STORE, 'apiBlobContributor'), /condition: apiCondition\n\s+conditionVersion: '2\.0'/);
+  });
+});
+
+test('demi-intake on the map account only moves unclean files', async (t) => {
+  const [write, del] = conditionClauses('intakeCondition');
+
+  await t.test('writes only into quarantine', () => {
+    assert.strictEqual(write,
+      `( ( !(ActionMatches{'${BLOBS}/write'}) AND !(ActionMatches{'${BLOBS}/add/action'}) ) ` +
+      `OR ( ${CONTAINER} StringEquals 'quarantine' ) )`);
+  });
+
+  await t.test('deletes only in incoming', () => {
+    assert.strictEqual(del, `( ( !(ActionMatches{'${BLOBS}/delete'}) ) OR ( ${CONTAINER} StringEquals 'incoming' ) )`);
+  });
+
+  await t.test('the Contributor grant carries that condition', () => {
+    const grant = resourceBlock(STORE, 'intakeBlobContributor');
+    assert.match(grant, /principalId: intakeIdentity\.properties\.principalId\n/);
+    assert.match(grant, /condition: intakeCondition\n\s+conditionVersion: '2\.0'/);
+  });
+
+  await t.test('the tag reader is scoped to incoming by name, with no condition', () => {
+    const grant = resourceBlock(STORE, 'intakeTagReader');
+    assert.match(grant, /scope: incomingContainer\n/);
+    assert.match(resourceBlock(STORE, 'incomingContainer'), /\n\s+name: mapContainers\.incoming$/m);
+    assert.match(grant, /roleDefinitions', tagReaderRoleId\)/);
+    assert.doesNotMatch(grant, /condition/);
   });
 });
 

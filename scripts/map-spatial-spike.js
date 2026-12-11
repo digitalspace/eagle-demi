@@ -148,12 +148,15 @@ async function run(container, loadId) {
   const cell = 0.02;
   let writeRu = 0;
   for (let i = 0; i < SYNTHETIC; i += 50) {
-    const batch = await Promise.all(Array.from({ length: Math.min(50, SYNTHETIC - i) }, (_, k) => {
+    // Settle the whole batch first, so no write lands after the cleanup that a failure triggers.
+    const batch = await Promise.allSettled(Array.from({ length: Math.min(50, SYNTHETIC - i) }, (_, k) => {
       const n = i + k;
       const sw = [origin[0] + (n % 50) * cell, origin[1] + Math.floor(n / 50) * cell];
       return container.items.upsert(row(loadId, `synthetic-${n}`, polygon(boxRing(sw, 0.012, 0.009)), 'synthetic'));
     }));
-    writeRu += batch.reduce((s, r) => s + r.requestCharge, 0);
+    const failed = batch.find(r => r.status === 'rejected');
+    if (failed) throw failed.reason;
+    writeRu += batch.reduce((s, r) => s + r.value.requestCharge, 0);
   }
   const next = seeded(49);
   const selections = [];
@@ -203,4 +206,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { main, distanceM, circleRing, densifyRing, longEdgeCase, storedCases };
+module.exports = { main, run, distanceM, circleRing, densifyRing, longEdgeCase, storedCases };

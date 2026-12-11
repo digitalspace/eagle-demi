@@ -5,7 +5,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert');
-const { main, distanceM, circleRing, densifyRing, longEdgeCase, storedCases } = require('../../scripts/map-spatial-spike');
+const { main, run, distanceM, circleRing, densifyRing, longEdgeCase, storedCases } = require('../../scripts/map-spatial-spike');
 
 const signedArea2 = ring => ring.slice(0, -1).reduce((s, p, i) => s + p[0] * ring[i + 1][1] - ring[i + 1][0] * p[1], 0);
 const caseRing = name => storedCases().find(c => c.name === name).geometry.coordinates[0];
@@ -46,4 +46,42 @@ test('spike rows are deleted when the run fails', async () => {
   };
   await assert.rejects(main({ container }), /write refused/);
   assert.deepStrictEqual(deleted, [['spike:x:polygon-4096', 'spike']]);
+});
+
+test('no synthetic row is written after the cleanup a failed batch triggers', async () => {
+  const events = [];
+  const pending = [];
+  const container = {
+    items: {
+      upsert: (item) => {
+        if (item.sourceId === 'synthetic-0') return Promise.reject(new Error('write refused'));
+        const write = new Promise(resolve => setImmediate(() => { events.push('write'); resolve({ requestCharge: 1 }); }));
+        pending.push(write);
+        return write;
+      },
+      query: () => ({ fetchAll: async () => ({ resources: ['spike:x:synthetic-1'], requestCharge: 1 }) })
+    },
+    item: () => ({ delete: async () => events.push('delete') })
+  };
+  await assert.rejects(main({ container }), /write refused/);
+  await Promise.allSettled(pending);
+  assert.ok(events.includes('delete'));
+  assert.strictEqual(events.lastIndexOf('write') < events.indexOf('delete'), true);
+});
+
+/** A container whose every write succeeds and whose every query returns `resources`. */
+const answering = (resources) => ({
+  items: {
+    upsert: async () => ({ requestCharge: 1 }),
+    query: () => ({ fetchAll: async () => ({ resources, requestCharge: 2 }) })
+  }
+});
+
+test('a probe counts as found only when the query returns the row', async () => {
+  const hit = await run(answering(['spike:x:point']), 'x');
+  assert.strictEqual(hit['polygon-4096'].found.centre.found, true);
+  assert.strictEqual(hit['parameter-polygon-4097'].found, true);
+  const miss = await run(answering([]), 'x');
+  assert.strictEqual(miss['polygon-4096'].found.centre.found, false);
+  assert.strictEqual(miss['parameter-polygon-4097'].found, false);
 });
