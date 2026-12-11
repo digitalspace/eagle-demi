@@ -127,6 +127,38 @@ test('the intake tag-read role holds only blobs/tags/read and joins the grant co
   });
 });
 
+// Without both, Azure accepts a first on-upload scanning enablement and stores it turned off.
+test('the deploy identity can turn on-upload malware scanning on for a new account', async (t) => {
+  const out = dryRun();
+  const SUB = '/subscriptions/7897ceb1-9a86-4639-87d7-7f9ff67142b3';
+
+  await t.test('a subscription-scope role holds only the datascanners read and write', () => {
+    const puts = roleDefinitionPuts(out).filter(p => p.body.properties.roleName === 'eagle-demi-datascanners-test');
+    assert.strictEqual(puts.length, 1);
+    assert.ok(puts[0].url.startsWith(`https://management.azure.com${SUB}/providers/`), puts[0].url);
+    const { properties } = puts[0].body;
+    assert.deepStrictEqual(properties.assignableScopes, [SUB]);
+    assert.deepStrictEqual(properties.permissions.map(p => p.actions),
+      [['Microsoft.Security/datascanners/read', 'Microsoft.Security/datascanners/write']]);
+    const assigned = [...out.matchAll(/^\+ az rest --method put -o none --url (\S+) --body ((?:\\.|[^\s\\])+)$/gm)]
+      .filter(m => unquote(m[1]).startsWith(`https://management.azure.com${SUB}/providers/Microsoft.Authorization/roleAssignments/`))
+      .map(m => JSON.parse(unquote(m[2])).properties);
+    assert.deepStrictEqual(assigned.map(p => [p.roleDefinitionId.split('/').pop(), p.principalId]),
+      [[puts[0].url.split('/roleDefinitions/')[1].split('?')[0], '<eagle-demi-infra-test principal-id>']]);
+  });
+
+  await t.test('the condition lets it grant and remove the scanner role for the scanner only', () => {
+    const scanner = at => `(${at}[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals `
+      + `{cd50fd1f-0421-46f2-8cce-afc587dbcc77} AND ${at}[Microsoft.Authorization/roleAssignments:PrincipalId] `
+      + 'ForAnyOfAnyValues:GuidEquals {<storageDataScanner principal-id>})';
+    const c = condition(out);
+    assert.ok(c.includes(` OR ${scanner('@Request')})`), c);
+    assert.ok(c.includes(` OR ${scanner('@Resource')})`), c);
+    assert.strictEqual(c.split('cd50fd1f-').length - 1, 2, c);
+    assert.strictEqual(c.split('<storageDataScanner principal-id>').length - 1, 2, c);
+  });
+});
+
 test('the federated credentials trust the plain repo subject, which this repo presents', () => {
   const subjects = [...dryRun().matchAll(/--subject (\S+)/g)].map(m => m[1]);
   assert.deepStrictEqual(subjects, [

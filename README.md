@@ -1344,7 +1344,8 @@ Anyone who can push a `v*` tag can apply prod. The repository admin sets two thi
 - a tag ruleset on `v*` that limits who creates those tags
 
 `scripts/bootstrap-infra.sh` creates the identities, roles and federated credentials. A person with
-rights to create roles and identities runs it, with `gh` signed in. Each credential's subject is
+rights to create identities on the resource group, and roles and role assignments on the resource
+group and its subscription, runs it, with `gh` signed in. Each credential's subject is
 the repository's OIDC subject prefix, read from GitHub, plus `:environment:<github environment>`.
 
 The deploy identity's role cannot list storage, Cosmos,
@@ -1353,6 +1354,15 @@ search, Foundry or function keys, or API Management secrets.
 The deploy identity grants and removes Azure role assignments only under a condition. The role must
 be one the templates grant, and the principal one the templates grant roles to. The script reads
 those principals from Azure, so rerun it after a deploy creates a new module identity.
+
+On-upload malware scanning adds one exception. The first time it is turned on for an account,
+Defender assigns the Defender Storage Malware Data Scanner role to the subscription's
+`storageDataScanner` identity, on the deploy identity's behalf. The condition allows that role for
+that identity only.
+
+A role on the subscription gives the deploy identity `Microsoft.Security/datascanners/read` and
+`write`. Without both, Azure accepts the setting and stores scanning as off. When the scanner does
+not exist yet, the script says so; rerun it after scanning is first turned on in that subscription.
 
 That condition does not cover Cosmos data-plane role assignments. The templates deploy them, so the
 deploy identity can create one for any principal, itself included. The required reviewers on

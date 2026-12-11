@@ -12,13 +12,16 @@ Usage: scripts/bootstrap-infra.sh [--dry-run] --env <test|prod> <resource-group>
                   for test-infra. prod: a deploy identity for prod-infra only, since no pull
                   request runs against prod
   resource-group  the group scripts/lib/azure-env.sh names for that environment
-Run by hand, once per environment, as someone who can create roles and role assignments there,
-with gh signed in: the federated credential subject uses the repo's OIDC prefix read from GitHub.
+Run by hand, once per environment, as someone who can create roles and role assignments on the
+resource group and on its subscription (the malware scanner role is subscription-wide), with gh
+signed in: the federated credential subject uses the repo's OIDC prefix read from GitHub.
 Rerunning updates the roles, assignments and federated credentials in place. Rerun after a deploy creates an identity the
 templates grant roles to: the deploy identity may grant Azure roles only to principals that existed
 here. That limit does not cover Cosmos data-plane role assignments, which the templates deploy.
 Rerun after intakeTagReaderRoleId changes in the param file: this run creates the intake tag-read role
 under that id and lets the deploy identity grant it.
+Rerun once the subscription's Defender storageDataScanner exists: the deploy identity may then grant
+it the malware scanner role that on-upload scanning needs.
 EOF
 }
 
@@ -52,6 +55,12 @@ INFRA_IDENTITY="eagle-demi-infra-${ENVIRONMENT}"
 PLAN_ENV="${ENVIRONMENT}-infra-plan"
 INFRA_ENV="${ENVIRONMENT}-infra"
 READER='acdd72a7-3385-48ef-bd42-f606fba81ae7'
+SUB_ID="/subscriptions/${SUBSCRIPTION}"
+
+# Turning on-upload malware scanning on for an account that never had it ("action set 2" in
+# Microsoft's Defender for Storage prerequisites). Without these, Azure answers 201 and stores it off.
+SCANNER_ACTIONS=('Microsoft.Security/datascanners/read' 'Microsoft.Security/datascanners/write')
+SCANNER_ROLE='cd50fd1f-0421-46f2-8cce-afc587dbcc77'
 
 # One entry per resource provider azure/main.bicep and its modules deploy. Compute is listed action by
 # action so the role cannot run commands on the devbox; disks/write covers its implicit OS disk.
@@ -254,6 +263,45 @@ resolve_grantees() {
   fi
 }
 
+# Sets SCANNER_ID to the object id of the subscription's Defender scanner, which Defender grants
+# SCANNER_ROLE on each scanned account; empty while the scanner does not exist yet.
+resolve_scanner() {
+  local out
+  SCANNER_ID=''
+  if [ "$DRY_RUN" = 1 ]; then
+    SCANNER_ID='<storageDataScanner principal-id>'
+  elif out=$(az rest --method get --query identity.principalId -o tsv \
+    --url "https://management.azure.com${SUB_ID}/providers/Microsoft.Security/datascanners/storageDataScanner?api-version=2026-08-01" 2>&1); then
+    SCANNER_ID=$out
+  else
+    grep -qiE 'not ?found' <<<"$out" || fail "reading storageDataScanner in ${SUB_ID} failed: ${out}"
+  fi
+  if [ -z "$SCANNER_ID" ]; then
+    echo "  ! storageDataScanner does not exist in ${SUB_ID}, so on-upload scanning cannot be turned on yet."
+    echo "    A subscription Owner turns on-upload malware scanning on for any one storage account there"
+    echo "    (portal: the account, then Microsoft Defender for Cloud), which creates it; then rerun."
+    return
+  fi
+  echo "  storageDataScanner ${SCANNER_ID}"
+}
+
+# require_rbac_write <scope>: fails unless the caller's own roles allow role definition and role
+# assignment writes on <scope>. Checked before any write, so a missing right applies nothing.
+require_rbac_write() {
+  local scope=$1 perms
+  [ "$DRY_RUN" = 1 ] && return
+  perms=$(az rest --method get \
+    --url "https://management.azure.com${scope}/providers/Microsoft.Authorization/permissions?api-version=2022-04-01") \
+    || fail "reading your permissions on ${scope} failed"
+  jq -e '
+    def m($p; $a): $a | test("^" + ($p | gsub("[.]"; "\\.") | gsub("[*]"; ".*")) + "$"; "i");
+    def allowed($a): any(.value[]; any(.actions[]; m(.; $a)) and (any(.notActions[]; m(.; $a)) | not));
+    allowed("Microsoft.Authorization/roleDefinitions/write") and allowed("Microsoft.Authorization/roleAssignments/write")
+  ' <<<"$perms" >/dev/null || fail "You cannot create roles and role assignments on ${scope}.
+The deploy identity needs a role there for Defender's malware scanner (${SCANNER_ACTIONS[*]}).
+Ask a subscription Owner to run this script; nothing was changed."
+}
+
 run() {
   if [ "$DRY_RUN" = 1 ]; then printf '+'; printf ' %q' "$@"; echo; else "$@"; fi
 }
@@ -375,6 +423,11 @@ printf '    %s\n' "${GRANTABLE[@]}"
 [ -z "$TAG_READER_ROLE" ] || echo "    ${TAG_READER_ROLE} ${TAG_READER_NAME}"
 echo "  and only to these principals:"
 resolve_grantees
+echo "  and ${SCANNER_ROLE} Defender Storage Malware Data Scanner, only to Defender's scanner:"
+resolve_scanner
+SCANNER_ROLE_NAME="eagle-demi-datascanners-${ENVIRONMENT}"
+echo "Scanner role ${SCANNER_ROLE_NAME} on ${SUB_ID}"
+printf '  action     %s\n' "${SCANNER_ACTIONS[@]}"
 echo "Subnet join on ${NETWORK_RG_ID##*/}:"
 printf '  %s\n' "${SUBNETS[@]##*/}"
 echo
@@ -382,7 +435,17 @@ echo
 guid_set() { echo "{$(printf '%s\n' "$@" | sort -u | paste -sd, | sed 's/,/, /g')}"; }
 ROLES=$(guid_set "${GRANTABLE[@]%% *}" ${TAG_READER_ROLE:+"$TAG_READER_ROLE"})
 WHO=$(guid_set "${GRANTEE_IDS[@]}")
-CONDITION="((!(ActionMatches{'Microsoft.Authorization/roleAssignments/write'})) OR (@Request[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals ${ROLES} AND @Request[Microsoft.Authorization/roleAssignments:PrincipalId] ForAnyOfAnyValues:GuidEquals ${WHO})) AND ((!(ActionMatches{'Microsoft.Authorization/roleAssignments/delete'})) OR (@Resource[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals ${ROLES} AND @Resource[Microsoft.Authorization/roleAssignments:PrincipalId] ForAnyOfAnyValues:GuidEquals ${WHO}))"
+# grant <@Request|@Resource> <roles> <principals>: the assignment names one of the roles and one of the principals.
+grant() {
+  echo "(${1}[Microsoft.Authorization/roleAssignments:RoleDefinitionId] ForAnyOfAnyValues:GuidEquals ${2} AND ${1}[Microsoft.Authorization/roleAssignments:PrincipalId] ForAnyOfAnyValues:GuidEquals ${3})"
+}
+# A separate clause, so the scanner gets no template role and no grantee gets the scanner role.
+grants() {
+  local scanner=''
+  [ -z "$SCANNER_ID" ] || scanner=" OR $(grant "$1" "{${SCANNER_ROLE}}" "{${SCANNER_ID}}")"
+  echo "$(grant "$1" "$ROLES" "$WHO")${scanner}"
+}
+CONDITION="((!(ActionMatches{'Microsoft.Authorization/roleAssignments/write'})) OR $(grants @Request)) AND ((!(ActionMatches{'Microsoft.Authorization/roleAssignments/delete'})) OR $(grants @Resource))"
 # Azure caps a role assignment condition at 8 KB.
 [ "${#CONDITION}" -le 8192 ] || fail "the condition is ${#CONDITION} bytes, over the 8 KB limit"
 echo "Condition (${#CONDITION} bytes):"
@@ -394,6 +457,7 @@ if [ "$DRY_RUN" = 1 ]; then
 else
   LOCATION=$(az group show --subscription "$SUBSCRIPTION" -n "$RESOURCE_GROUP" --query location -o tsv)
 fi
+require_rbac_write "$SUB_ID"
 
 if [ "$ENVIRONMENT" = test ]; then
   echo "[plan] ${PLAN_IDENTITY}: Reader and a what-if role on ${RESOURCE_GROUP}"
@@ -417,6 +481,11 @@ done
 custom_role "$(uuid5 "${RG_ID}/eagle-demi-infra")" "$ROLE_NAME" 'Deploy azure/main.bicep from GitHub Actions.' "$RG_ID" \
   "${DEPLOY_ACTIONS[@]}" -- "${DEPLOY_NOT_ACTIONS[@]}"
 assign "$RG_ID" "$ROLE_GUID" "$INFRA_PRINCIPAL_ID" "$CONDITION"
+
+echo "[scanner] ${INFRA_IDENTITY}: ${SCANNER_ROLE_NAME} on ${SUB_ID}"
+custom_role "$(uuid5 "${SUB_ID}/eagle-demi-datascanners")" "$SCANNER_ROLE_NAME" \
+  "Turn Defender for Storage on-upload malware scanning on from GitHub Actions." "$SUB_ID" "${SCANNER_ACTIONS[@]}"
+assign "$SUB_ID" "$ROLE_GUID" "$INFRA_PRINCIPAL_ID"
 
 if [ -n "$TAG_READER_ROLE" ]; then
   echo "[intake] ${TAG_READER_NAME}: blob tag read only, granted to demi-intake-${ENVIRONMENT} by the templates"
