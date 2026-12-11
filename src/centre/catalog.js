@@ -13,6 +13,8 @@ const app = (name, title, description, launchUrls, {
 
 const restricted = (group, adminPath, clientId, requestable = true) => ({ group, adminPath, clientId, requestable });
 
+const EAGLE_CENTRE_URLS = { test: 'https://eagle-centre-test-cubshzbydzescra2.a02.azurefd.net' };
+
 const APPS = Object.freeze([
   app('condition_repository', 'Condition Repository', 'Conditions set in environmental assessment certificates.',
     { test: 'https://eao-test.apps.gold.devops.gov.bc.ca/condition/projects' },
@@ -35,6 +37,9 @@ const APPS = Object.freeze([
   app('epic_engage', 'EPIC.engage', 'Public engagement and comment periods.',
     { test: 'https://epic-engage-web-test.apps.gold.devops.gov.bc.ca' },
     restricted('ENGAGE', 'ENGAGE/EAO_IT_ADMIN', 'epic-engage')),
+  // Shown in eagle-centre; no EPIC.centre row and no Keycloak client. The base map needs no group.
+  app('epic_map', 'EPIC.map', 'Project footprints and consultation areas on a map.', EAGLE_CENTRE_URLS,
+    restricted('MAP', 'MAP/ADMIN', null)),
   app('intranet', 'Intranet', 'The EAO intranet.',
     { test: 'https://test.intranet.gov.bc.ca/eao' }, { isPublic: true }),
   // Its admin group is the DST admin: admin of every app for most actions. EPIC.centre takes no
@@ -44,7 +49,7 @@ const APPS = Object.freeze([
     restricted('CENTRE', 'CENTRE/SUPER_USER', 'epic-centre', false)),
   // Inactive: this is the app that shows the list, so it has no tile; it still records logins.
   app('eagle_centre', 'eagle-centre', 'EAO staff app.',
-    { test: 'https://eagle-centre-test-cubshzbydzescra2.a02.azurefd.net' }, { active: false })
+    EAGLE_CENTRE_URLS, { active: false })
 ]);
 
 const APP_NAMES = Object.freeze(APPS.map(a => a.name));
