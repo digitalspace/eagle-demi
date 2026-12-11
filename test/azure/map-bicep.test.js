@@ -34,6 +34,13 @@ function exportedObject(source, name) {
 const CONTAINERS = exportedObject(STORE, 'mapContainers');
 const QUEUES = exportedObject(API_MODULE, 'mapQueues');
 
+/** A `module` call in main.bicep by its symbolic name; both map jobs call the same module file. */
+const moduleCall = symbol => MAIN.split(/^module /m).find(b => b.startsWith(`${symbol} `));
+const BUILD_CALL = moduleCall('mapBuildJob');
+const IMPORT_CALL = moduleCall('mapImportJob');
+/** The string literals of a Python tuple, e.g. `NAMES = ("a", "b")` or `for name in ("a", "b")`. */
+const pyTuple = (re, src = JOB_PY) => re.exec(src)?.[1].match(/"([^"]+)"/g).map(s => s.slice(1, -1));
+
 /** A condition var in map-store.bicep, split into its top-level AND clauses. */
 function conditionClauses(name) {
   const body = new RegExp(`^var ${name} = join\\(\\[\\n([\\s\\S]*?)\\n\\], '\\\\n'\\)$`, 'm').exec(STORE);
@@ -64,6 +71,7 @@ test('every MAP_* setting derives from mapStorageAccount, which main.bicep sets 
   assert.strictEqual(settingValue(API_MODULE, 'MAP_STORAGE_ACCOUNT'), 'mapStorageAccount');
   assert.strictEqual(settingValue(API_MODULE, 'MAP_SETTLE_SCHEDULE'), "empty(mapStorageAccount) ? '' : '0 */5 * * * *'");
   assert.strictEqual(settingValue(API_MODULE, 'MAP_COMMIT_QUEUE'), "empty(mapStorageAccount) ? '' : mapQueues.commit");
+  assert.strictEqual(settingValue(API_MODULE, 'MAP_IMPORT_QUEUE'), "empty(mapStorageAccount) ? '' : mapQueues.import");
   assert.strictEqual(settingValue(API_MODULE, 'MAP_IMPORT_DONE_QUEUE'), "empty(mapStorageAccount) ? '' : mapQueues.importDone");
 });
 
@@ -90,12 +98,15 @@ test('the map endpoint reads its own subnet param, which test sets to snet-demi-
   assert.strictEqual(subnet, stringParam(TEST_PARAMS, 'documentPrivateEndpointSubnetId', ''));
 });
 
-// The job reads only local vars and the composed account name, so an application-only run writes
-// the same job as a full run.
-test('the build job module reads no foundation output and no deployFoundation', () => {
-  const block = moduleBlock(MAIN, './modules/map-build-job.bicep');
-  assert.doesNotMatch(block, /deployFoundation|\b(mapStore|observability|identity|keyVault|cosmos)!?\.outputs\b/);
-  assert.match(block, /^\s+storageAccountName: mapStorageAccountName$/m);
+// The jobs read only local vars and the composed account name, so an application-only run writes
+// the same jobs as a full run.
+test('neither map job module call reads a foundation output or deployFoundation', () => {
+  for (const block of [BUILD_CALL, IMPORT_CALL]) {
+    assert.match(block, /= if \(deployMapBuildJob\) \{$/m);
+    assert.doesNotMatch(block, /deployFoundation|\b(mapStore|observability|identity|keyVault|cosmos)!?\.outputs\b/);
+    assert.match(block, /^\s+storageAccountName: mapStorageAccountName$/m);
+    assert.match(block, /^\s+image: mapBuildJobImage$/m);
+  }
 });
 
 test('the API identity on the map account', async (t) => {
@@ -172,17 +183,54 @@ test('Defender scans only incoming, and deliveries are kept', async (t) => {
   });
 });
 
-test('the build job works the queues and env the job code reads', async (t) => {
-  const call = moduleBlock(MAIN, './modules/map-build-job.bicep');
+test('the map jobs work the queues and env the job code reads', async (t) => {
+  const handsQueues = (call, key, sendKey, fixed) => {
+    assert.strictEqual(QUEUES[key], fixed[0]);
+    assert.strictEqual(`${QUEUES[key]}-poison`, fixed[1]);
+    assert.match(call, new RegExp(`^\\s+queueName: mapQueues\\.${key}$`, 'm'));
+    assert.match(call, new RegExp(`^\\s+poisonQueueName: '\\$\\{mapQueues\\.${key}\\}-poison'$`, 'm'));
+    assert.strictEqual(QUEUES[sendKey], fixed[2]);
+    assert.match(call, new RegExp(`^\\s+sendQueueName: mapQueues\\.${sendKey}$`, 'm'));
+  };
 
-  await t.test('main.bicep hands it the queues map-build/job.py opens', () => {
-    const fixed = /for name in \(([^)]+)\)/.exec(JOB_PY)?.[1].match(/"([^"]+)"/g).map(s => s.slice(1, -1));
+  await t.test('main.bicep hands the build job the queues map-build/job.py opens in build mode', () => {
+    const fixed = pyTuple(/for name in \(([^)]+)\)/);
     assert.deepStrictEqual(fixed, ['map-build', 'map-build-poison', 'map-commit']);
-    assert.strictEqual(QUEUES.build, fixed[0]);
-    assert.match(call, /^\s+queueName: mapQueues\.build$/m);
-    assert.match(call, /^\s+poisonQueueName: '\$\{mapQueues\.build\}-poison'$/m);
-    assert.strictEqual(QUEUES.commit, fixed[2]);
-    assert.match(call, /^\s+sendQueueName: mapQueues\.commit$/m);
+    handsQueues(BUILD_CALL, 'build', 'commit', fixed);
+  });
+
+  await t.test('main.bicep hands the import job the queues map-build/job.py opens in import mode', () => {
+    const fixed = pyTuple(/^IMPORT_QUEUES = \(([^)]+)\)$/m);
+    assert.deepStrictEqual(fixed, ['map-import', 'map-import-poison', 'map-import-done']);
+    handsQueues(IMPORT_CALL, 'import', 'importDone', fixed);
+  });
+
+  await t.test('each job runs the MAP_JOB_MODE job.py accepts for it', () => {
+    assert.deepStrictEqual(pyTuple(/if mode not in \(([^)]+)\)/), ['build', 'import']);
+    assert.match(JOB, /^@allowed\(\[ 'build', 'import' \]\)\nparam jobMode string$/m);
+    assert.match(resourceBlock(JOB, 'mapJob'), /name: 'MAP_JOB_MODE'\n\s+value: jobMode\n/);
+    assert.match(BUILD_CALL, /^\s+jobMode: 'build'$/m);
+    assert.match(IMPORT_CALL, /^\s+jobMode: 'import'$/m);
+  });
+
+  await t.test('the import job runs in the build job\'s environment, which only the build call creates', () => {
+    assert.match(IMPORT_CALL, /^\s+environmentId: mapBuildJob!\.outputs\.environmentId$/m);
+    assert.doesNotMatch(BUILD_CALL, /environmentId:/);
+    assert.match(JOB, /^var createEnvironment = empty\(environmentId\)$/m);
+    const used = 'createEnvironment \\? mapEnvironment\\.id : environmentId';
+    assert.match(resourceBlock(JOB, 'mapJob'), new RegExp(`^\\s+environmentId: ${used}$`, 'm'));
+    assert.match(JOB, new RegExp(`^output environmentId string = ${used}$`, 'm'));
+    for (const symbol of ['mapEnvironment', 'environmentLogs']) {
+      assert.match(resourceBlock(JOB, symbol), /= if \(createEnvironment\) \{/);
+    }
+  });
+
+  // job.py logs the same poison text in both modes.
+  await t.test('each job\'s poison alert counts only its own traces', () => {
+    assert.match(resourceBlock(JOB, 'mapJob'), /name: 'OTEL_SERVICE_NAME'\n\s+value: name\n/);
+    assert.match(resourceBlock(JOB, 'poisonAlert'), /query: 'AppTraces \| where AppRoleName == "\$\{name\}" and Message contains "\$\{poisonLogText\}"'/);
+    const logged = /log\.error\("(\[map-build\] poison) %s/.exec(JOB_PY)?.[1];
+    assert.match(JOB, new RegExp(`^var poisonLogText = '${logged.replace(/[[\]]/g, '\\$&')}'$`, 'm'));
   });
 
   await t.test('the API module declares each map queue with its poison queue', () => {
@@ -204,11 +252,15 @@ test('the build job works the queues and env the job code reads', async (t) => {
   });
 });
 
-// Six grants in all, none on the whole account: the account also holds the API host's own queues.
-test('the build job identity is granted per container and per queue', () => {
-  const call = moduleBlock(MAIN, './modules/map-build-job.bicep');
-  assert.match(call, /^\s+readContainers: \[mapContainers\.sources\]$/m);
-  assert.match(call, /^\s+writeContainers: \[mapContainers\.builds, mapContainers\.tiles\]$/m);
+// Six grants for the build job and four for the import job, none on a whole account: the queue account
+// also holds the API host's own queues.
+test('each map job identity is granted per container and per queue', () => {
+  assert.match(BUILD_CALL, /^\s+readContainers: \[mapContainers\.sources\]$/m);
+  assert.match(BUILD_CALL, /^\s+writeContainers: \[mapContainers\.builds, mapContainers\.tiles\]$/m);
+  // The import job never reaches incoming, quarantine, sources, builds or tiles.
+  assert.match(IMPORT_CALL, /^\s+readContainers: \[\]$/m);
+  assert.match(IMPORT_CALL, /^\s+writeContainers: \[mapContainers\.imports\]$/m);
+  assert.match(IMPORT_CALL, /^\s+name: 'eagle-map-import-\$\{environmentName\}'$/m);
   const grants = [
     ['queueDataContributor', 'receiveQueueResources[i]', 'queueDataContributorRoleId'],
     ['queueSender', 'sendQueue', 'queueDataMessageSenderRoleId'],
@@ -224,7 +276,7 @@ test('the build job identity is granted per container and per queue', () => {
   assert.match(JOB, /^var queueDataMessageSenderRoleId = 'c6a89b2d-59bc-44d0-9896-0f6e12d7b80a'$/m);
 });
 
-test('test pins the build job image by digest', () => {
+test('test pins the map jobs\' image by digest', () => {
   assert.match(TEST_PARAMS, /^param mapBuildJobImage = 'ghcr\.io\/digitalspace\/eagle-demi\/map-build-job@sha256:[0-9a-f]{64}'$/m);
   assert.doesNotMatch(PROD_PARAMS, /^param mapBuildJobImage\b/m);
 });

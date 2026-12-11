@@ -467,11 +467,12 @@ param intakeCapGBPerMonth int = 0
 @description('Map blob account name. Empty leaves the map queues and every MAP_* setting off.')
 param mapStorageAccount string = ''
 
-// Exported so main.bicep hands the build job the same names. The job fixes them too (map-build/job.py).
+// Exported so main.bicep hands the map jobs the same names. The job fixes them too (map-build/job.py).
 @export()
 var mapQueues = {
   build: 'map-build'
   commit: 'map-commit'
+  import: 'map-import'
   importDone: 'map-import-done'
 }
 var mapQueueNames = empty(mapStorageAccount) ? [] : flatten(map(items(mapQueues), q => [q.value, '${q.value}-poison']))
@@ -669,7 +670,7 @@ resource extractionPoison 'Microsoft.Storage/storageAccounts/queueServices/queue
   name: '${extractionQueue}-poison'
 }
 
-// map-build feeds the build job; map-commit and map-import-done carry job results back to the API.
+// map-build and map-import feed the two map jobs; map-commit and map-import-done carry their results back.
 resource mapQueueResources 'Microsoft.Storage/storageAccounts/queueServices/queues@2023-05-01' = [for q in mapQueueNames: {
   parent: queueService
   name: q
@@ -1388,6 +1389,10 @@ resource apiFunctionApp 'Microsoft.Web/sites@2023-12-01' = {
         {
           name: 'MAP_COMMIT_QUEUE'
           value: empty(mapStorageAccount) ? '' : mapQueues.commit
+        }
+        {
+          name: 'MAP_IMPORT_QUEUE'
+          value: empty(mapStorageAccount) ? '' : mapQueues.import
         }
         {
           name: 'MAP_IMPORT_DONE_QUEUE'
