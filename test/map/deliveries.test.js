@@ -134,6 +134,20 @@ test('a load scanning for 6 hours fails as scan-timeout, its untagged file quara
   assert.ok(w.account.containers.quarantine.has('deliveries/slow/EAO.gpkg'));
 });
 
+test('a delivery whose build enqueue fails goes back to scanning and is retried on the next tick', async (t) => {
+  const w = world(t, { loads: [delivery('d-1')], incoming: { 'deliveries/d-1/EAO.gpkg': uploaded('No threats found') } });
+  const sent = [];
+  t.mock.method(deliveries.storage, 'enqueueBuild', async (loadId) => {
+    if (sent.push(loadId) === 1) throw new Error('queue unavailable');
+  });
+  await w.tick();
+  assert.strictEqual(w.load('d-1').status, 'scanning');
+  assert.ok(w.account.containers.incoming.has('deliveries/d-1/EAO.gpkg'));
+  await w.tick();
+  assert.strictEqual(w.load('d-1').status, 'building');
+  assert.deepStrictEqual(sent, ['d-1', 'd-1']);
+});
+
 test('a building load past the job timeout fails; a stalled commit is queued again, then fails after 5 attempts', async (t) => {
   const w = world(t, {
     loads: [
@@ -230,6 +244,35 @@ test('the narrowing check starts nothing while the layer has a load scanning, bu
       assert.deepStrictEqual(w.seen.builds, []);
     });
   }
+});
+
+test('a narrowing rebuild that failed or was refused is not started again', async (t) => {
+  for (const status of ['failed', 'refused']) {
+    await t.test(status, async (st) => {
+      const w = world(st, {
+        projects: narrowedProjects,
+        loads: [{ loadId: 'rb-1', status, rebuildOf: 'load-1', startedAt: ago(HOUR), rowsClearedAt: ago(HOUR) }]
+      });
+      await w.tick();
+      assert.deepStrictEqual(w.newLoads().map(load => load.loadId), ['rb-1']);
+      assert.deepStrictEqual(w.seen.builds, []);
+    });
+  }
+});
+
+test('no row is deleted in a tick that could not read every layer descriptor', async (t) => {
+  const w = world(t, {
+    loads: [{ loadId: 'load-0', status: 'committed', startedAt: ago(72 * HOUR) }],
+    rows: [featureRow('load-1', 'A'), featureRow('load-0', 'A')]
+  });
+  const read = cosmos.readItem;
+  t.mock.method(cosmos, 'readItem', async (container, id, key) => {
+    if (id === LAYER) throw new Error('descriptor read failed');
+    return read(container, id, key);
+  });
+  await w.tick();
+  assert.strictEqual(w.store.features.size, 2);
+  assert.strictEqual(w.load('load-1').rowsClearedAt, undefined);
 });
 
 test('each tick logs the month-to-date scanned bytes the cap alert reads', async (t) => {

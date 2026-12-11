@@ -5,17 +5,13 @@
 
 const mapLayers = require('../repositories/map-layers');
 const mapFeatures = require('../repositories/map-features');
-const { storage, settleLoad: settle, startRebuild } = require('./deliveries');
+const { storage, settleLoad: settle, startRebuild, buildKey, iso, ROW_BATCH } = require('./deliveries');
 const audit = require('../utils/audit');
 const { logger } = require('../utils/logger');
 const settings = require('./settings');
 
 const FINISHED = new Set(settings.FINISHED);
 const WARNINGS_CAP = 1000;
-const ROW_BATCH = 500;
-
-const buildKey = (load, file) => `${load.layer}/${load.loadId}/${file}`;
-const iso = ms => new Date(ms).toISOString();
 
 /** The report as kept on the load record, warnings capped. */
 function summaryOf(report) {
@@ -74,7 +70,7 @@ function rebuildAtLiveLevels(load, link, levelOf, now) {
 
 async function writeRows(load) {
   let batch = [];
-  for await (const row of storage.readRows(buildKey(load, 'features.ndjson'))) {
+  for await (const row of storage.readRows(buildKey(load.layer, load.loadId, 'features.ndjson'))) {
     batch.push(...mapFeatures.storedRowsOf(row, load.layer, load.loadId));
     if (batch.length >= ROW_BATCH) {
       await mapFeatures.upsertRows(load.layer, batch);
@@ -106,7 +102,7 @@ async function writeAndFlip(load, leased, report, now) {
   const invalidGeometry = await markInvalidGeometry(load);
   await mapLayers.patchLoad(load.loadId, [{ op: 'set', path: '/counts/invalidGeometry', value: invalidGeometry }]);
 
-  const link = await storage.readJson(buildKey(load, 'link.json'));
+  const link = await storage.readJson(buildKey(load.layer, load.loadId, 'link.json'));
   const { live, narrowed } = await narrowedProjects(link);
   if (narrowed.length) {
     const rebuildId = await rebuildAtLiveLevels(load, link, live, now);
@@ -139,7 +135,7 @@ async function commitUnderLease(load, descriptor, now) {
   const leased = await mapLayers.replaceDescriptor({
     ...descriptor, commitLoad: load.loadId, commitLeaseUntil: iso(now + settings.COMMIT_LEASE_MS)
   });
-  const report = await storage.readJson(buildKey(load, 'report.json'));
+  const report = await storage.readJson(buildKey(load.layer, load.loadId, 'report.json'));
   await mapLayers.patchLoad(load.loadId, [
     { op: 'set', path: '/status', value: 'committing' },
     { op: 'set', path: '/attempts', value: (load.attempts || 0) + 1 },

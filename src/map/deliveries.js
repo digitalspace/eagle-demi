@@ -21,6 +21,7 @@ const SCAN_TIMEOUT_MS = 6 * HOUR_MS;
 // The build job's replica timeout (3,300 s, `azure/modules/map-build-job.bicep`) plus 15 minutes.
 const BUILD_TIMEOUT_MS = (3300 + 15 * 60) * 1000;
 const MAX_COMMIT_ATTEMPTS = 5;
+// Rows per Cosmos bulk call, for the commit's writes and the sweeper's deletes.
 const ROW_BATCH = 500;
 // Rows a tick deletes at most; the rest wait for the next tick.
 const ROW_DELETES_PER_TICK = 10000;
@@ -74,6 +75,7 @@ const storage = {
 };
 
 const iso = ms => new Date(ms).toISOString();
+/** Blob name of one build file in `builds`, as the build job writes it. */
 const buildKey = (layer, loadId, file) => `${layer}/${loadId}/${file}`;
 
 /** Sets a load's final status, `finishedAt` and `fields`. */
@@ -305,8 +307,10 @@ async function settleTick(now = Date.now()) {
   // Read after the listings: a load listed as committed was flipped before this read, so it is never mistaken for old.
   const descriptors = new Map();
   for (const layer of Object.keys(settings.LAYERS)) {
-    const descriptor = await guarded('descriptor read', () => mapLayers.readDescriptor(layer), { layer }, undefined);
-    if (descriptor !== undefined) descriptors.set(layer, descriptor);
+    // A symbol, not undefined: undefined would take `guarded`'s default and look like a descriptor.
+    const unread = Symbol('unread');
+    const descriptor = await guarded('descriptor read', () => mapLayers.readDescriptor(layer), { layer }, unread);
+    if (descriptor !== unread) descriptors.set(layer, descriptor);
   }
   for (const load of open || []) {
     if (load.status === 'scanning') count(await guarded('settle', () => settleDelivery(load, now), { loadId: load.loadId }));
@@ -330,4 +334,6 @@ async function settleTick(now = Date.now()) {
   return summary;
 }
 
-module.exports = { storage, settleLoad, startRebuild, createDelivery, rebuild, settleTick, SCAN_TIMEOUT_MS };
+module.exports = {
+  storage, iso, buildKey, ROW_BATCH, settleLoad, startRebuild, createDelivery, rebuild, settleTick
+};

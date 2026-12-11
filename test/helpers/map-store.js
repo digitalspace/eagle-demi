@@ -75,7 +75,12 @@ function mapStore(t, { projects = [], invalid = [] } = {}) {
       const linked = p => !spec.query.includes('IS_NUMBER(c.trackProjectId)') || typeof p.trackProjectId === 'number';
       return { items: projects.filter(p => (!ids || ids.includes(p.id)) && linked(p)).map(p => structuredClone(p)) };
     }
-    if (container === 'mapLayers' && bound['@statuses']) {
+    if (container === 'mapLayers' && !bound['@statuses']) {
+      // listLoads: newest first, optionally one layer.
+      return { items: [...state.layers.values()].filter(item => item.type === 'load' && (!bound['@layer'] || item.layer === bound['@layer']))
+        .sort((a, b) => String(b.startedAt).localeCompare(String(a.startedAt))).map(item => structuredClone(item)) };
+    }
+    if (container === 'mapLayers') {
       const uncleared = spec.query.includes('NOT IS_DEFINED(c.rowsClearedAt)');
       return { items: [...state.layers.values()].filter(item => item.type === 'load' && bound['@statuses'].includes(item.status) &&
         (!uncleared || item.rowsClearedAt === undefined)).map(item => structuredClone(item)) };
