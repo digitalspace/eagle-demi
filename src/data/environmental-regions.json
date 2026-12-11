@@ -1,0 +1,11 @@
+[
+  { "code": "cariboo", "name": "Cariboo" },
+  { "code": "kootenay", "name": "Kootenay" },
+  { "code": "lower-mainland", "name": "Lower Mainland" },
+  { "code": "okanagan", "name": "Okanagan" },
+  { "code": "omineca", "name": "Omineca" },
+  { "code": "peace", "name": "Peace" },
+  { "code": "skeena", "name": "Skeena" },
+  { "code": "thompson", "name": "Thompson" },
+  { "code": "vancouver-island", "name": "Vancouver Island" }
+]

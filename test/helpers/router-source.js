@@ -9,7 +9,7 @@ const { Linter } = require('eslint');
 
 const ROUTER_PATH = path.join(__dirname, '..', '..', 'src', 'http', 'routes.js');
 // Route files `routes.js` spreads in; their entries are part of the one table.
-const ROUTE_PARTS = ['routes-track.js'].map(name => path.join(path.dirname(ROUTER_PATH), name));
+const ROUTE_PARTS = ['routes-track.js', 'routes-map.js'].map(name => path.join(path.dirname(ROUTER_PATH), name));
 
 const linter = new Linter();
 

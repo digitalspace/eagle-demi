@@ -209,6 +209,7 @@ const routes = [
   { method: 'put', path: '/engage/engagements/:engagementId', guards: [authMiddleware, requireWrite, requireEngageWriter], load: () => engageCommentPeriodController().upsertFromEngage },
 
   ...require('./routes-track'),
+  ...require('./routes-map'),
 
   // The repository filters rows by access, so anonymous reads the public tier. `strict`: a
   // rejected Bearer is a 401, so a client refreshes instead of reading the public tier.
