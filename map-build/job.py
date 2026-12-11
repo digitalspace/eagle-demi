@@ -18,8 +18,7 @@ log = logging.getLogger("map-build")
 POISON_AT = 3
 VISIBILITY_SECONDS = 3600
 LOAD_ID = re.compile(r"^[A-Za-z0-9-]{1,64}$")
-QUEUES = {"build": ("map-build", "map-build-poison", "map-commit"),
-          "import": ("map-import", "map-import-poison", "map-import-done")}
+IMPORT_QUEUES = ("map-import", "map-import-poison", "map-import-done")
 
 
 def find_link(blobs, load_id):
@@ -130,8 +129,12 @@ def clients_from_env(mode):
 
     credential = ManagedIdentityCredential(client_id=os.environ.get("AZURE_CLIENT_ID"))
     url = f"https://{os.environ['MAP_QUEUE_ACCOUNT']}.queue.core.windows.net"
-    return (*(QueueClient(url, name, credential=credential) for name in QUEUES[mode]),
-            Blobs(os.environ["MAP_STORAGE_ACCOUNT"], credential))
+    if mode == "import":
+        queues = [QueueClient(url, name, credential=credential) for name in IMPORT_QUEUES]
+    else:
+        queues = [QueueClient(url, name, credential=credential)
+                  for name in ("map-build", "map-build-poison", "map-commit")]
+    return (*queues, Blobs(os.environ["MAP_STORAGE_ACCOUNT"], credential))
 
 
 def main():
@@ -144,7 +147,7 @@ def main():
         log.error("not set: %s", ", ".join(missing))
         return 2
     mode = os.environ.get("MAP_JOB_MODE") or "build"
-    if mode not in QUEUES:
+    if mode not in ("build", "import"):
         log.error("unknown MAP_JOB_MODE %r", mode)
         return 2
     try:
