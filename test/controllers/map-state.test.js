@@ -86,5 +86,31 @@ test('a state over its limits or with a dangling folder is refused and nothing i
   assert.strictEqual((await save(ALICE, { ...STATE, applied })).statusCode, 400);
   assert.strictEqual((await save(ALICE, { ...STATE, folders: [] })).statusCode, 400);
   assert.strictEqual((await save(ALICE, { ...STATE, userId: BOB })).statusCode, 400);
+  const twice = await save(ALICE, { ...STATE, applied: [STATE.applied[0], { ...STATE.applied[0], opacity: 0.2 }] });
+  assert.match(twice.body.error, /eao-project-features is listed twice/);
   assert.strictEqual(store.items.size, 0);
+});
+
+test('a state within every list limit but over 96 KB as JSON is refused', async (t) => {
+  const store = userdataStore(t);
+  // Control characters escape to six bytes each, so valid names can still push the body past the cap.
+  const folders = Array.from({ length: 50 }, (_, i) => ({ id: String(i).padStart(64, '0'), name: `${'\u0001'.repeat(119)}x` }));
+  const favourites = Array.from({ length: 200 }, (_, i) => ({ layer: `L${i}`.padEnd(200, 'x'), folder: folders[0].id }));
+  const applied = favourites.slice(0, 50).map(({ layer }) => ({ layer, opacity: 1 }));
+
+  const res = await save(ALICE, { applied, favourites, folders });
+  assert.match(res.body.error, /at most 98304 bytes/);
+  assert.strictEqual(store.items.size, 0);
+});
+
+test('a save naming a revision that no longer exists gets 412', async (t) => {
+  userdataStore(t);
+  assert.strictEqual((await save(ALICE, STATE, '"7"')).statusCode, 412);
+});
+
+test('folder names are stored trimmed', async (t) => {
+  userdataStore(t);
+  await save(ALICE, { ...STATE, folders: [{ id: 'f-1', name: '  Consultation  ' }] });
+  const read = await call(controller.getMapState, caller(ALICE));
+  assert.strictEqual(read.body.folders[0].name, 'Consultation');
 });

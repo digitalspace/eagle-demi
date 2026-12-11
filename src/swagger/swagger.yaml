@@ -12466,44 +12466,56 @@ components:
       additionalProperties: false
       required: [applied, favourites, folders]
       properties:
-        applied:
-          type: array
-          maxItems: 50
-          description: Switched-on layers in draw order, each layer once.
-          items:
-            type: object
-            additionalProperties: false
-            required: [layer, opacity]
-            properties:
-              layer: { $ref: '#/components/schemas/MapLayerRef' }
-              opacity: { type: number, minimum: 0, maximum: 1 }
-        favourites:
-          type: array
-          maxItems: 200
-          description: Starred layers, each layer once.
-          items:
-            type: object
-            additionalProperties: false
-            required: [layer, folder]
-            properties:
-              layer: { $ref: '#/components/schemas/MapLayerRef' }
-              folder: { type: string, nullable: true, description: The `id` of a folder in `folders`, or null. }
-        folders:
-          type: array
-          maxItems: 50
-          items:
-            type: object
-            additionalProperties: false
-            required: [id, name]
-            properties:
-              id: { type: string, pattern: '^[A-Za-z0-9-]{1,64}$', description: Made by the client, unique in the list. }
-              name: { type: string, minLength: 1, maxLength: 120 }
+        applied: { $ref: '#/components/schemas/MapStateApplied' }
+        favourites: { $ref: '#/components/schemas/MapStateFavourites' }
+        folders: { $ref: '#/components/schemas/MapStateFolders' }
     MapState:
-      allOf:
-        - $ref: '#/components/schemas/MapStateBody'
-        - type: object
-          properties:
-            updatedAt: { type: string, format: date-time, nullable: true }
+      type: object
+      additionalProperties: false
+      required: [applied, favourites, folders, updatedAt]
+      properties:
+        applied: { $ref: '#/components/schemas/MapStateApplied' }
+        favourites: { $ref: '#/components/schemas/MapStateFavourites' }
+        folders: { $ref: '#/components/schemas/MapStateFolders' }
+        updatedAt: { type: string, format: date-time, nullable: true }
+    MapStateApplied:
+      type: array
+      maxItems: 50
+      description: Switched-on layers in draw order, each layer once.
+      items:
+        type: object
+        additionalProperties: false
+        required: [layer, opacity]
+        properties:
+          layer: { $ref: '#/components/schemas/MapLayerRef' }
+          opacity: { type: number, minimum: 0, maximum: 1 }
+    MapStateFavourites:
+      type: array
+      maxItems: 200
+      description: Starred layers, each layer once.
+      items:
+        type: object
+        additionalProperties: false
+        required: [layer, folder]
+        properties:
+          layer: { $ref: '#/components/schemas/MapLayerRef' }
+          folder:
+            type: string
+            nullable: true
+            description: The `id` of a folder in `folders`, or null.
+    MapStateFolders:
+      type: array
+      maxItems: 50
+      items:
+        type: object
+        additionalProperties: false
+        required: [id, name]
+        properties:
+          id:
+            type: string
+            pattern: '^[A-Za-z0-9-]{1,64}$'
+            description: Made by the client, unique in the list.
+          name: { type: string, minLength: 1, maxLength: 120 }
     MapLayerRef:
       type: string
       pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$'
