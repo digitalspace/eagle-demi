@@ -80,7 +80,8 @@ test('the catalog leaves out unrequestable apps and marks each app accessed, pen
     epic_track: 'accessed',
     epic_public: 'pending',
     epic_submit: 'not_requested',
-    epic_engage: 'not_requested'
+    epic_engage: 'not_requested',
+    epic_map: 'not_requested'
   });
   assert.deepStrictEqual(Object.keys(res.body[0]), ['name', 'title', 'description', 'status']);
 });
