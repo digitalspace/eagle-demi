@@ -2,5 +2,5 @@
 shapely==2.2.0
 azure-storage-blob==12.31.1
 azure-storage-queue==12.18.1
-azure-identity==1.27.0
+azure-identity==1.27.1
 azure-monitor-opentelemetry==1.8.12
