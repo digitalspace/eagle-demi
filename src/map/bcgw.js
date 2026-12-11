@@ -279,19 +279,40 @@ async function identify(objectName, bbox, { deadline = Date.now() + BUDGET_MS } 
   };
 }
 
-const isPosition = point => Array.isArray(point) && point.length === 2 && point.every(Number.isFinite);
+// A stored row may carry a height; only longitude and latitude reach the filter.
+const isPosition = point => Array.isArray(point) && (point.length === 2 || point.length === 3) && point.every(Number.isFinite);
+const isLine = line => Array.isArray(line) && line.length >= 2 && line.every(isPosition);
+const isRing = ring => isLine(ring) && ring.length >= 4 && ring[0].every((value, i) => value === ring[ring.length - 1][i]);
+const isPolygon = rings => Array.isArray(rings) && rings.length >= 1 && rings.every(isRing);
+const positionsOf = line => line.map(([lon, lat]) => `${lon} ${lat}`).join(', ');
+const ringsOf = rings => rings.map(ring => `(${positionsOf(ring)})`).join(', ');
+
+// WKT from numbers checked one by one, so nothing but digits and the type words reaches the CQL.
+const WKT = {
+  Point: { valid: isPosition, text: c => `POINT(${positionsOf([c])})`, count: () => 1 },
+  LineString: { valid: isLine, text: c => `LINESTRING(${positionsOf(c)})`, count: c => c.length },
+  Polygon: { valid: isPolygon, text: c => `POLYGON(${ringsOf(c)})`, count: c => c.flat().length },
+  MultiPoint: { valid: c => Array.isArray(c) && c.length >= 1 && c.every(isPosition), text: c => `MULTIPOINT(${c.map(p => `(${positionsOf([p])})`).join(', ')})`, count: c => c.length },
+  MultiLineString: { valid: c => Array.isArray(c) && c.length >= 1 && c.every(isLine), text: c => `MULTILINESTRING(${ringsOf(c)})`, count: c => c.flat().length },
+  MultiPolygon: { valid: c => Array.isArray(c) && c.length >= 1 && c.every(isPolygon), text: c => `MULTIPOLYGON(${c.map(p => `(${ringsOf(p)})`).join(', ')})`, count: c => c.flat(2).length }
+};
+
+function wktOf(shape) {
+  const kind = shape && Object.hasOwn(WKT, shape.type) ? WKT[shape.type] : null;
+  if (!kind || !kind.valid(shape.coordinates) || kind.count(shape.coordinates) > MAX_OUTLINE_POSITIONS) {
+    throw new BcgwError('invalid', `outline must be a closed ring or a GeoJSON geometry of at most ${MAX_OUTLINE_POSITIONS} [lon, lat] positions`);
+  }
+  return kind.text(shape.coordinates);
+}
 
 /**
- * Up to `MAX_MATCHES` features touching a closed ring of [lon, lat] positions, attributes only, and the
- * count the warehouse matched. POSTed: a long outline can pass the URL length openmaps accepts.
+ * Up to `MAX_MATCHES` features touching `shape` (closed [lon, lat] ring or GeoJSON geometry), attributes
+ * only, and the warehouse's match count. POSTed: a long outline can pass openmaps' URL length limit.
  */
-async function intersecting(objectName, outline, { deadline = Date.now() + BUDGET_MS } = {}) {
+async function intersecting(objectName, shape, { deadline = Date.now() + BUDGET_MS } = {}) {
   requireObjectName(objectName);
-  const closed = Array.isArray(outline) && outline.length >= 4 && outline.length <= MAX_OUTLINE_POSITIONS &&
-    outline.every(isPosition) && outline[0].every((value, i) => value === outline[outline.length - 1][i]);
-  if (!closed) throw new BcgwError('invalid', `outline must be a closed ring of at most ${MAX_OUTLINE_POSITIONS} [lon, lat] positions`);
+  const wkt = wktOf(Array.isArray(shape) ? { type: 'Polygon', coordinates: [shape] } : shape);
   const { geometry, attributes } = await schemaOf(objectName, deadline);
-  const wkt = `POLYGON((${outline.map(([lon, lat]) => `${lon} ${lat}`).join(', ')}))`;
   const body = parseJson(await call(objectName, 'intersecting', getFeatureParams(objectName, {
     count: String(MAX_MATCHES),
     cql_filter: `INTERSECTS(${geometry}, SRID=4326;${wkt})`,
@@ -302,4 +323,4 @@ async function intersecting(objectName, outline, { deadline = Date.now() + BUDGE
   return { features, matched: Number.isInteger(body && body.numberMatched) ? body.numberMatched : features.length };
 }
 
-module.exports = { BcgwError, isObjectName, minZoom, nearest, featureBounds, identify, intersecting };
+module.exports = { BUDGET_MS, MAX_MATCHES, BcgwError, isObjectName, minZoom, nearest, featureBounds, identify, intersecting };

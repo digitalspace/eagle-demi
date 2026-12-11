@@ -55,6 +55,29 @@ test('an outline with a non-number position is refused before any call', async (
   assert.equal(fetch.mock.callCount(), 0);
 });
 
+test('a GeoJSON geometry with a non-number position is refused before any call', async (t) => {
+  const fetch = t.mock.method(globalThis, 'fetch', async (url, init) => warehouse(url, init));
+  const geometry = { type: 'MultiLineString', coordinates: [[[-123, 49], [-122, 49]], [[-122, 49], ['50) OR 1=1 --', 49]]] };
+  await assert.rejects(bcgw.intersecting('WHSE_A.GEOJSON', geometry), { reason: 'invalid' });
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
+test('a GeoJSON multipolygon becomes a longitude-first MULTIPOLYGON filter', async (t) => {
+  const fetch = t.mock.method(globalThis, 'fetch', async (url, init) => warehouse(url, init));
+  const ring = [[-123, 49], [-122, 49], [-122, 50], [-123, 49]];
+  await bcgw.intersecting('WHSE_A.MULTI', { type: 'MultiPolygon', coordinates: [[ring], [ring]] });
+  const filter = new URLSearchParams(fetch.mock.calls.at(-1).arguments[1].body).get('cql_filter');
+  const wkt = '((-123 49, -122 49, -122 50, -123 49))';
+  assert.equal(filter, `INTERSECTS(SHAPE, SRID=4326;MULTIPOLYGON(${wkt}, ${wkt}))`);
+});
+
+test('a stored geometry with heights is accepted and filtered on longitude and latitude only', async (t) => {
+  const fetch = t.mock.method(globalThis, 'fetch', async (url, init) => warehouse(url, init));
+  await bcgw.intersecting('WHSE_A.HEIGHT', { type: 'LineString', coordinates: [[-123, 49, 10], [-122, 49, 12]] });
+  const filter = new URLSearchParams(fetch.mock.calls.at(-1).arguments[1].body).get('cql_filter');
+  assert.equal(filter, 'INTERSECTS(SHAPE, SRID=4326;LINESTRING(-123 49, -122 49))');
+});
+
 test('nearest asks for a longitude-first box around the point', async (t) => {
   const fetch = t.mock.method(globalThis, 'fetch', async (url, init) => warehouse(url, init));
   await bcgw.nearest('WHSE_A.AXIS', -123, 49);

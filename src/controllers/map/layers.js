@@ -102,3 +102,5 @@ exports.getMapFeature = async (req, res) => {
 };
 
 exports.NO_MAP_ENTITLEMENT = NO_MAP_ENTITLEMENT;
+exports.isListed = isListed;
+exports.holdsStaffTiles = holdsStaffTiles;
