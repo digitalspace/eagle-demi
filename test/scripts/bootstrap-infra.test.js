@@ -159,6 +159,19 @@ test('the deploy identity can turn on-upload malware scanning on for a new accou
   });
 });
 
+// Both map jobs share one module, so one principal expression stands for two identities and the
+// template-drift check cannot see a missing one; the apply would fail at that job's grants.
+test('the deploy identity may grant roles to each map job identity main.bicep names', () => {
+  const main = fs.readFileSync(path.join(REPO, 'azure/main.bicep'), 'utf8');
+  const jobs = main.split(/^module /m).filter(b => b.includes("'./modules/map-build-job.bicep'"))
+    .map(b => /^\s+name: '([a-z-]+)-\$\{environmentName\}'$/m.exec(b)?.[1]);
+  assert.deepStrictEqual(jobs, ['eagle-map-build', 'eagle-map-import']);
+  const c = condition(dryRun());
+  for (const job of jobs) {
+    assert.strictEqual(c.split(`<${job}-test principal-id>`).length - 1, 2, `${job} in the @Request and @Resource clauses`);
+  }
+});
+
 test('the federated credentials trust the plain repo subject, which this repo presents', () => {
   const subjects = [...dryRun().matchAll(/--subject (\S+)/g)].map(m => m[1]);
   assert.deepStrictEqual(subjects, [

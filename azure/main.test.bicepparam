@@ -241,8 +241,8 @@ param centreSslCheckSchedule = '0 0 13 * * *'
 param centreSslRecipients = ''
 
 // ── Map ───────────────────────────────────────────────────────────────────────────────────────
-// The map front end is eagle-centre. The build job deploys once the image digest is set; its first
-// apply stops at the job identity's grants until scripts/bootstrap-infra.sh is rerun.
+// The map front end is eagle-centre. The build and import jobs deploy once the image digest is set; a
+// job's first apply stops at its identity's grants until scripts/bootstrap-infra.sh is rerun.
 param deployMap = true
 param mapScanCapGBPerMonth = 5
 // The privateEndpoint subnet the intake endpoint uses is full too.
@@ -250,7 +250,7 @@ param mapPrivateEndpointSubnetId = '/subscriptions/7897ceb1-9a86-4639-87d7-7f9ff
 param mapFrontendOrigins = [
   centreTestSite
 ]
-param mapBuildJobImage = 'ghcr.io/digitalspace/eagle-demi/map-build-job@sha256:33f558302474c7ca31c36c040101c258042caba05feb7071cc25743e465c4dd8'
+param mapBuildJobImage = 'ghcr.io/digitalspace/eagle-demi/map-build-job@sha256:8e30d917057d727f10b777725cbc2b8f2215c7a930982e3b3e964598aacc8759'
 
 // The test realm's eagle-admin-console client has an audience mapper for demi-api (measured
 // 2026-10-16: aud is ["demi-api","epictrack-web","account"]). Prod has the same mapper.

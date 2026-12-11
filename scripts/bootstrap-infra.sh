@@ -179,6 +179,7 @@ GRANTEES=(
   'rotatorIdentity.properties.principalId uami:demi-rotator-identity'
   'intakeIdentity.properties.principalId uami:demi-intake'
   'mapJobIdentity.properties.principalId uami:eagle-map-build'
+  'mapJobIdentity.properties.principalId uami:eagle-map-import'
   'apim.identity.principalId apim:demi-apim'
   'readerPrincipalId param:readerPrincipalId'
   'uploaderPrincipalId param:frontendUploaderPrincipalId'

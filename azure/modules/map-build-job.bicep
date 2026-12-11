@@ -1,5 +1,5 @@
-// Map build job: one execution per queue message. Own identity, granted per container and per queue,
-// no Key Vault access and no API key; it hands results to the API on a queue.
+// Map job: one execution per queue message, in build or import mode. Own identity, granted per container
+// and per queue, no Key Vault access and no API key; it hands results to the API on a queue.
 
 @description('Location for the job resources')
 param location string = resourceGroup().location
@@ -12,6 +12,13 @@ param tags object
 
 @description('Name of the job and of its identity, e.g. eagle-map-build-<env>')
 param name string
+
+@description('MAP_JOB_MODE the image runs in')
+@allowed([ 'build', 'import' ])
+param jobMode string
+
+@description('Resource id of an existing map Container Apps environment. Empty creates eagle-map-env-<env>.')
+param environmentId string = ''
 
 @description('Container image of the job, pinned by digest (ghcr.io/...@sha256:...)')
 param image string
@@ -37,9 +44,6 @@ param readContainers array
 @description('Containers on the map account the job reads and writes')
 param writeContainers array
 
-@description('Text the job logs once per message it moves to poison, e.g. [map-build] poison')
-param poisonLogText string
-
 @description('Resource id of the Log Analytics workspace the job logs to')
 param logsWorkspaceId string
 
@@ -50,6 +54,9 @@ param actionGroupId string
 param appInsightsConnectionString string
 
 var environmentResourceName = 'eagle-map-env-${environmentName}'
+var createEnvironment = empty(environmentId)
+// map-build/job.py to_poison logs this in both modes, so the alert also filters on the job's role name.
+var poisonLogText = '[map-build] poison'
 // map-build/job.py hides a dequeued message this long; a replica must end first, or the message is
 // handed to a second execution mid-run.
 var visibilityTimeoutSeconds = 3600
@@ -149,7 +156,7 @@ resource blobContributor 'Microsoft.Authorization/roleAssignments@2022-04-01' = 
 
 // No VNet: both storage accounts take Entra-authenticated calls on their public endpoints, and the job
 // serves no ingress.
-resource mapEnvironment 'Microsoft.App/managedEnvironments@2025-07-01' = {
+resource mapEnvironment 'Microsoft.App/managedEnvironments@2025-07-01' = if (createEnvironment) {
   name: environmentResourceName
   location: location
   tags: tags
@@ -180,7 +187,7 @@ resource mapEnvironment 'Microsoft.App/managedEnvironments@2025-07-01' = {
 }
 
 // Console output lands here too, so a job that dies before its App Insights handler starts still leaves a trace.
-resource environmentLogs 'Microsoft.Insights/diagnosticSettings@2021-05-01-preview' = {
+resource environmentLogs 'Microsoft.Insights/diagnosticSettings@2021-05-01-preview' = if (createEnvironment) {
   name: 'to-log-analytics'
   scope: mapEnvironment
   properties: {
@@ -205,7 +212,7 @@ resource mapJob 'Microsoft.App/jobs@2025-07-01' = {
     }
   }
   properties: {
-    environmentId: mapEnvironment.id
+    environmentId: createEnvironment ? mapEnvironment.id : environmentId
     workloadProfileName: 'Consumption'
     configuration: {
       triggerType: 'Event'
@@ -239,13 +246,17 @@ resource mapJob 'Microsoft.App/jobs@2025-07-01' = {
     template: {
       containers: [
         {
-          name: 'build'
+          name: jobMode
           image: image
           resources: {
             cpu: 2
             memory: '4Gi'
           }
           env: [
+            {
+              name: 'MAP_JOB_MODE'
+              value: jobMode
+            }
             {
               name: 'AZURE_CLIENT_ID'
               value: mapJobIdentity.properties.clientId
@@ -262,6 +273,11 @@ resource mapJob 'Microsoft.App/jobs@2025-07-01' = {
               name: 'APPLICATIONINSIGHTS_CONNECTION_STRING'
               value: appInsightsConnectionString
             }
+            // Becomes AppRoleName on the job's traces, which tells the two jobs' poison lines apart.
+            {
+              name: 'OTEL_SERVICE_NAME'
+              value: name
+            }
           ]
         }
       ]
@@ -273,7 +289,7 @@ resource mapJob 'Microsoft.App/jobs@2025-07-01' = {
   ]
 }
 
-// One line per message the job gives up on, so one line is one load left without a result.
+// One line per message the job gives up on, so one line is one load or import left without a result.
 resource poisonAlert 'Microsoft.Insights/scheduledQueryRules@2022-06-15' = {
   name: '${name}-poison'
   location: location
@@ -281,7 +297,7 @@ resource poisonAlert 'Microsoft.Insights/scheduledQueryRules@2022-06-15' = {
   kind: 'LogAlert'
   properties: {
     displayName: '${name} moved a message to poison'
-    description: 'A ${name} execution failed three times on one message and moved it to ${poisonQueueName} on ${queueAccountName}. The load gets no result until the message is requeued.'
+    description: 'A ${name} execution failed three times on one message and moved it to ${poisonQueueName} on ${queueAccountName}. Its load or import gets no result until the message is requeued.'
     severity: 2
     enabled: true
     scopes: [ logsWorkspaceId ]
@@ -291,7 +307,7 @@ resource poisonAlert 'Microsoft.Insights/scheduledQueryRules@2022-06-15' = {
     criteria: {
       allOf: [
         {
-          query: 'AppTraces | where Message contains "${poisonLogText}"'
+          query: 'AppTraces | where AppRoleName == "${name}" and Message contains "${poisonLogText}"'
           timeAggregation: 'Count'
           operator: 'GreaterThanOrEqual'
           threshold: 1
@@ -310,5 +326,5 @@ resource poisonAlert 'Microsoft.Insights/scheduledQueryRules@2022-06-15' = {
 }
 
 output jobName string = mapJob.name
-output environmentName string = mapEnvironment.name
+output environmentId string = createEnvironment ? mapEnvironment.id : environmentId
 output principalId string = mapJobIdentity.properties.principalId

@@ -309,7 +309,7 @@ param mapScanCapGBPerMonth int = 5
 @description('Full origins with scheme of the map front end (the eagle-centre host), allowed to range-read tiles and PUT uploads.')
 param mapFrontendOrigins array = []
 
-@description('Map build job image pinned by digest (ghcr.io/...@sha256:...). Empty deploys no job.')
+@description('Image of the map build and import jobs, pinned by digest (ghcr.io/...@sha256:...). Empty deploys neither job.')
 param mapBuildJobImage string = ''
 
 @description('Comma-separated `sources` keys a project may publish over HTTP. Empty publishes none.')
@@ -1141,8 +1141,8 @@ module extractionJob './modules/extraction-job.bicep' = if (deployExtractionJobA
   }
 }
 
-// 7h. The map build job. Its queues come from the API module above; its containers from mapStore,
-// which a foundation run deploys first.
+// 7h. The map build and import jobs, one image in two modes. Their queues come from the API module
+// above; their containers from mapStore, which a foundation run deploys first.
 var deployMapBuildJob = deployMap && !empty(apiFlexSubnetId) && !empty(mapBuildJobImage)
 
 module mapBuildJob './modules/map-build-job.bicep' = if (deployMapBuildJob) {
@@ -1152,6 +1152,7 @@ module mapBuildJob './modules/map-build-job.bicep' = if (deployMapBuildJob) {
     environmentName: environmentName
     tags: defaultTags
     name: 'eagle-map-build-${environmentName}'
+    jobMode: 'build'
     image: mapBuildJobImage
     queueAccountName: apiFunctionFlex!.outputs.storageAccountName
     queueName: mapQueues.build
@@ -1160,7 +1161,6 @@ module mapBuildJob './modules/map-build-job.bicep' = if (deployMapBuildJob) {
     storageAccountName: mapStorageAccountName
     readContainers: [mapContainers.sources]
     writeContainers: [mapContainers.builds, mapContainers.tiles]
-    poisonLogText: '[map-build] poison'
     logsWorkspaceId: appLogsWorkspaceId
     actionGroupId: actionGroupId
     appInsightsConnectionString: appInsightsConnectionString
@@ -1168,6 +1168,30 @@ module mapBuildJob './modules/map-build-job.bicep' = if (deployMapBuildJob) {
   dependsOn: [
     mapStore
   ]
+}
+
+// Runs in the build job's environment. Its identity reaches only `imports` on the map account.
+module mapImportJob './modules/map-build-job.bicep' = if (deployMapBuildJob) {
+  name: 'deploy-map-import-job'
+  params: {
+    location: location
+    environmentName: environmentName
+    tags: defaultTags
+    name: 'eagle-map-import-${environmentName}'
+    jobMode: 'import'
+    image: mapBuildJobImage
+    environmentId: mapBuildJob!.outputs.environmentId
+    queueAccountName: apiFunctionFlex!.outputs.storageAccountName
+    queueName: mapQueues.import
+    poisonQueueName: '${mapQueues.import}-poison'
+    sendQueueName: mapQueues.importDone
+    storageAccountName: mapStorageAccountName
+    readContainers: []
+    writeContainers: [mapContainers.imports]
+    logsWorkspaceId: appLogsWorkspaceId
+    actionGroupId: actionGroupId
+    appInsightsConnectionString: appInsightsConnectionString
+  }
 }
 
 // 7f. The Key Vault secret rotator. Its own Flex app and identity on the API's subnet, so it reaches
