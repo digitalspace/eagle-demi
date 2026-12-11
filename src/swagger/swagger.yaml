@@ -11837,8 +11837,9 @@ paths:
       summary: Delete a map import
       description: >-
         Routed only when `ENVIRONMENT` is `dev` or `test`. Same callers as the list; only the owner's
-        imports. Removes the uploaded file, the built archive and features, then the import. Writes one
-        `map.import.delete` audit event.
+        imports. Removes the uploaded file, the built archive and features, and drops the import from the
+        list at once. Anything written later (a late upload, a build still running) is removed by the
+        settle timer. Writes one `map.import.delete` audit event.
       security:
         - ApiKeyAuth: []
         - BearerAuth: []

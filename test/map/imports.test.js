@@ -37,7 +37,7 @@ const record = (importId, userId, extra = {}) => ({
   blob: `imports/${importId}/sites.geojson`, status: 'scanning', createdAt: ago(10 * MINUTE), ...extra
 });
 
-/** `userdata` rows keyed by partition and id; patch honours the `c.status = '<x>'` condition the code sends. */
+/** `userdata` rows keyed by partition and id; patch honours the `c.status = | != '<x>'` condition the code sends. */
 function userdataStore(t, rows) {
   const items = new Map(rows.map(row => [`${row.userId}|${row.id}`, structuredClone(row)]));
   const key = (id, partition) => `${partition}|${id}`;
@@ -45,17 +45,24 @@ function userdataStore(t, rows) {
   t.mock.method(cosmos, 'readItem', async (c, id, partition) => structuredClone(items.get(key(id, partition)) || null));
   t.mock.method(cosmos, 'upsert', async (c, item) => { items.set(key(item.id, item.userId), structuredClone(item)); return item; });
   t.mock.method(cosmos, 'remove', async (c, id, partition) => items.delete(key(id, partition)));
+  const param = (spec, name) => (spec.parameters.find(p => p.name === name) || {}).value;
   t.mock.method(cosmos, 'query', async (c, spec, opts = {}) => {
-    const open = (spec.parameters.find(p => p.name === '@open') || {}).value;
-    return { items: inPartition(opts.partitionKey).filter(row => !open || (row.type === 'mapImport' && open.includes(row.status))).map(row => structuredClone(row)) };
+    const statuses = param(spec, '@statuses');
+    const listed = row => !statuses || (row.type === 'mapImport' && (statuses.includes(row.status) || row.incomingLeft === true));
+    return { items: inPartition(opts.partitionKey).filter(listed).map(row => structuredClone(row)) };
   });
-  t.mock.method(cosmos, 'queryValue', async (c, spec, opts) => inPartition(opts.partitionKey).filter(row => row.type === 'mapImport').length);
+  t.mock.method(cosmos, 'queryValue', async (c, spec, opts = {}) => (param(spec, '@id')
+    ? inPartition().filter(row => row.id === param(spec, '@id')).length
+    : inPartition(opts.partitionKey).filter(row => row.type === 'mapImport' && row.status !== 'deleted').length));
   t.mock.method(cosmos, 'patch', async (c, id, partition, operations, condition) => {
     const row = items.get(key(id, partition));
     if (!row) throw Object.assign(new Error('Not Found'), { code: 404 });
-    const wanted = condition && condition.match(/c\.status = '([a-z]+)'/);
-    if (wanted && row.status !== wanted[1]) throw Object.assign(new Error('Precondition Failed'), { code: 412 });
-    for (const { path, value } of operations) row[path.slice(1)] = value;
+    const [, op, status] = (condition && condition.match(/c\.status (=|!=) '([a-z]+)'/)) || [];
+    if (op && (row.status === status) !== (op === '=')) throw Object.assign(new Error('Precondition Failed'), { code: 412 });
+    for (const { op: kind, path, value } of operations) {
+      if (kind === 'remove') delete row[path.slice(1)];
+      else row[path.slice(1)] = value;
+    }
     return structuredClone(row);
   });
   return { get: (userId, importId) => items.get(key(`mapImport:${importId}`, userId)), items };
@@ -154,7 +161,7 @@ test('another user cannot list, link, rename or delete an import', async (t) => 
   assert.deepStrictEqual(link.mock.calls.map(c => c.arguments[0]), [ID]);
 });
 
-test('delete removes the upload, the source, every output and then the import', async (t) => {
+test('delete removes the upload, the source and every output, and hides the import', async (t) => {
   const w = world(t, { rows: [record(ID, ALICE, { status: 'ready' })] });
   const res = await call(controller.deleteImport, caller(ALICE, { params: { id: ID } }));
 
@@ -163,8 +170,10 @@ test('delete removes the upload, the source, every output and then the import', 
     `imports/${ID}/features.fgb`, `imports/${ID}/result.json`, `imports/${ID}/source/sites.geojson`,
     `imports/${ID}/tiles.pmtiles`, `incoming/imports/${ID}/sites.geojson`
   ]);
-  assert.strictEqual(w.store.get(ALICE, ID), undefined);
+  assert.strictEqual(w.store.get(ALICE, ID).status, 'deleted');
   assert.deepStrictEqual(w.audits.map(a => a.action), ['map.import.delete']);
+  assert.deepStrictEqual((await call(controller.listImports, caller(ALICE))).body, { imports: [] });
+  assert.strictEqual((await call(controller.deleteImport, caller(ALICE, { params: { id: ID } }))).statusCode, 404);
 });
 
 test('the import id is made by the server, and the per-user cap holds', async (t) => {
@@ -180,4 +189,75 @@ test('the import id is made by the server, and the per-user cap holds', async (t
   assert.strictEqual(w.store.get(ALICE, created.body.id).status, 'scanning');
   assert.match(created.body.uploadUrl, new RegExp(`/incoming/imports/${created.body.id}/sites\\.geojson\\?`));
   assert.strictEqual((await call(controller.createImport, caller(ALICE, { body }))).statusCode, 409);
+});
+
+const id = n => `${String(n).padStart(8, '0')}-2222-4333-8444-555555555555`;
+
+test('the tick fails a build past its timeout and puts an import back to scanning when the queue fails', async (t) => {
+  const w = world(t, {
+    rows: [
+      record(id(1), ALICE, { status: 'building', buildingAt: ago(5 * 60 * MINUTE) }),
+      record(id(2), ALICE, { status: 'building', buildingAt: ago(60 * MINUTE) }),
+      record(id(3), ALICE)
+    ],
+    incoming: { [`imports/${id(3)}/sites.geojson`]: uploaded('No threats found') }
+  });
+  t.mock.method(queueClient, 'queueClientFor', () => ({ sendMessage: async () => { throw new Error('queue down'); } }));
+  await w.tick();
+
+  assert.deepStrictEqual([1, 2, 3].map(n => w.store.get(ALICE, id(n)).status), ['failed', 'building', 'scanning']);
+  assert.strictEqual(w.store.get(ALICE, id(1)).reason, 'build-timeout');
+  assert.ok(w.account.containers.incoming.has(`imports/${id(3)}/sites.geojson`));
+});
+
+test('a tombstone keeps catching a late upload until its link is dead, then the tick purges it', async (t) => {
+  const w = world(t, {
+    rows: [
+      record(id(1), ALICE, { status: 'deleted', createdAt: ago(30 * MINUTE) }),
+      record(id(2), ALICE, { status: 'deleted', createdAt: ago(2 * 60 * MINUTE) })
+    ],
+    incoming: { [`imports/${id(1)}/sites.geojson`]: uploaded(undefined), [`imports/${id(2)}/sites.geojson`]: uploaded(undefined) }
+  });
+  w.account.containers.imports.set(`${id(2)}/tiles.pmtiles`, { bytes: Buffer.from('late') });
+  await w.tick();
+
+  assert.strictEqual(w.store.get(ALICE, id(1)).status, 'deleted');
+  assert.ok(w.account.containers.incoming.has(`imports/${id(1)}/sites.geojson`));
+  assert.strictEqual(w.store.get(ALICE, id(2)), undefined);
+  assert.strictEqual(w.account.containers.incoming.has(`imports/${id(2)}/sites.geojson`), false);
+  assert.strictEqual(w.account.containers.imports.size, 0);
+  assert.deepStrictEqual(w.seen.apiReads, []);
+});
+
+test('an upload a release could not delete is deleted by a later tick', async (t) => {
+  const w = world(t, { rows: [record(ID, ALICE)], incoming: { [`imports/${ID}/sites.geojson`]: uploaded('No threats found') } });
+  const remove = imports.storage.removeIncoming;
+  t.mock.method(imports.storage, 'removeIncoming', async () => { throw new Error('blob service busy'); });
+  await w.tick();
+  assert.strictEqual(w.store.get(ALICE, ID).incomingLeft, true);
+
+  t.mock.method(imports.storage, 'removeIncoming', remove);
+  w.store.get(ALICE, ID).status = 'ready';
+  await w.tick();
+  assert.strictEqual(w.account.containers.incoming.has(`imports/${ID}/sites.geojson`), false);
+  assert.strictEqual(w.store.get(ALICE, ID).incomingLeft, undefined);
+});
+
+test('a done message for a deleted import removes what the job wrote, but never another user\'s', async (t) => {
+  const w = world(t, { rows: [record(id(1), ALICE, { status: 'deleted' }), record(id(2), BOB, { status: 'building' })] });
+  const done = importId => JSON.stringify({ importId, userId: ALICE, status: 'failed', reason: 'outside-bc', message: 'Outside BC.', counts: null, bounds: null });
+
+  assert.strictEqual(await completeImport(done(id(1)), NOW), 'removed');
+  assert.strictEqual(await completeImport(done(id(9)), NOW), 'removed');
+  assert.strictEqual(await completeImport(done(id(2)), NOW), 'ignored');
+  assert.deepStrictEqual(w.seen.removed.filter(key => key.includes(id(2))), []);
+  assert.deepStrictEqual(w.seen.removed.filter(key => key.includes(id(9))).sort(),
+    [`imports/${id(9)}/features.fgb`, `imports/${id(9)}/result.json`, `imports/${id(9)}/tiles.pmtiles`]);
+});
+
+test('a ready message without bounds is dropped and the import keeps building', async (t) => {
+  const w = world(t, { rows: [record(ID, ALICE, { status: 'building', buildingAt: ago(MINUTE) })] });
+  const ready = { importId: ID, userId: ALICE, status: 'ready', reason: null, message: null, counts: { features: 1, dropped: 0, repaired: 0 }, bounds: null };
+  assert.strictEqual(await completeImport(JSON.stringify(ready), NOW), 'invalid');
+  assert.strictEqual(w.store.get(ALICE, ID).status, 'building');
 });

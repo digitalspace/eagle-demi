@@ -203,7 +203,7 @@ test('one failed catalogue target does not fail the others', async (t) => {
   ]);
 });
 
-test('a feature of the caller\'s own import selects the hosted features it overlaps; another user\'s does not', async (t) => {
+test('a feature of the caller\'s own ready import selects the hosted features it overlaps; an unready or another user\'s does not', async (t) => {
   const { store } = world(t);
   const importId = '11111111-2222-4333-8444-555555555555';
   const { serialize } = require('flatgeobuf/geojson');
@@ -215,11 +215,14 @@ test('a feature of the caller\'s own import selects the hosted features it overl
       { type: 'Feature', properties: { featureIndex: 0, name: 'Elsewhere' }, geometry: { type: 'Point', coordinates: [-120, 55] } }
     ]
   });
+  let status = 'building';
   t.mock.method(userdata, 'getItem', async (userId, id) =>
-    (userId === SUB && id === `mapImport:${importId}` ? { id, userId, importId, status: 'ready' } : null));
+    (userId === SUB && id === `mapImport:${importId}` ? { id, userId, importId, status } : null));
   t.mock.method(imports.storage, 'featureStream', async () => new Blob([fgb]).stream());
 
   const selection = { importId, featureIndex: 1 };
+  assert.deepStrictEqual((await ask(staff({ selections: [selection], layers: [FOOTPRINTS] }))).body.unavailableSelections, [0]);
+  status = 'ready';
   const own = await ask(staff({ selections: [selection], layers: [FOOTPRINTS] }));
   assert.strictEqual(own.statusCode, 200);
   assert.deepStrictEqual(own.body.unavailableSelections, []);

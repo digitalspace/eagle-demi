@@ -1,8 +1,10 @@
 'use strict';
 
 // `mapImportDone`: the import job's result for one import, found in its owner's partition. Only a
-// `building` import takes it, so a repeat message for a finished or deleted import changes nothing.
+// `building` import takes it, so a repeat message for a finished import changes nothing.
 
+const cosmos = require('../db/cosmos-nosql');
+const userdata = require('../repositories/userdata');
 const imports = require('./imports');
 const settings = require('./settings');
 const { logger } = require('../utils/logger');
@@ -30,6 +32,31 @@ function parseDone(body) {
   return { importId, userId, fields: { status, reason, message: text, counts: null, bounds: null } };
 }
 
+/**
+ * A message for an import that is not building. A repeat for a finished import changes nothing; for a
+ * deleted one the job wrote after the delete, so its outputs go. An id another user owns is left alone.
+ */
+async function settleLate(record, done) {
+  const current = await userdata.getItem(done.userId, record.id);
+  if (current && current.status !== 'deleted') {
+    logger.info('[map] import done message for a finished import ignored', { importId: done.importId });
+    return 'ignored';
+  }
+  if (!current) {
+    const elsewhere = await cosmos.queryValue('userdata', {
+      query: 'SELECT VALUE COUNT(1) FROM c WHERE c.id = @id',
+      parameters: [{ name: '@id', value: record.id }]
+    });
+    if (elsewhere) {
+      logger.error('[map] import done message names the wrong owner; nothing removed', { importId: done.importId });
+      return 'ignored';
+    }
+  }
+  await imports.removeOutputs(done.importId);
+  logger.info('[map] outputs of a deleted import removed', { importId: done.importId });
+  return 'removed';
+}
+
 /** Queue entry. A message off the contract is logged and dropped; a Cosmos failure throws so the queue redelivers. */
 async function completeImport(message, now = Date.now()) {
   let body = message;
@@ -43,8 +70,7 @@ async function completeImport(message, now = Date.now()) {
   }
   const record = { id: imports.recordId(done.importId), userId: done.userId };
   if (!await imports.moveOn(record, 'building', { ...done.fields, finishedAt: new Date(now).toISOString() })) {
-    logger.info('[map] import done message for a finished or deleted import ignored', { importId: done.importId });
-    return 'ignored';
+    return settleLate(record, done);
   }
   logger.info('[map] import finished', { importId: done.importId, status: done.fields.status, reason: done.fields.reason });
   return done.fields.status;

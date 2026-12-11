@@ -23,13 +23,18 @@ const MAX_IMPORTS = 20;
 const MAX_BYTES = 50 * 1024 * 1024;
 // The job's message comes back after 1 hour hidden and poisons on its 3rd dequeue, with no done message.
 const BUILD_TIMEOUT_MS = 4 * 60 * 60 * 1000;
-const OPEN = Object.freeze(['scanning', 'building']);
+// A deleted import stays as a tombstone until its upload link is long dead, so a late PUT is still removed.
+const TOMBSTONE_MS = 60 * 60 * 1000;
+// `deleted` is a tombstone: hidden from the owner, purged by the settle step.
+const SETTLED_BY_TICK = Object.freeze(['scanning', 'building', 'deleted']);
 // Everything the import job writes under `imports/<id>/` besides the source.
 const OUTPUTS = Object.freeze(['tiles.pmtiles', 'features.fgb', 'result.json']);
 
 const recordId = importId => `${TYPE}:${importId}`;
 const iso = ms => new Date(ms).toISOString();
 const sourceKey = record => `${record.importId}/source/${record.fileName}`;
+
+const NOT_DELETED = "FROM c WHERE c.status != 'deleted'";
 
 /** Blob and queue reach, one object so tests can stub it. */
 const storage = {
@@ -90,9 +95,16 @@ async function present(record, now) {
 
 const getImport = (userId, importId) => userdata.getItem(userId, recordId(importId));
 
+/** Removes every blob the import job may have written for `importId`. */
+const removeOutputs = importId => Promise.all(OUTPUTS.map(file => storage.removeImportBlob(`${importId}/${file}`)));
+
 /** A `scanning` import and its 15-minute write-only link, or `{ status, error }` at the per-user cap. */
 async function createImport(userId, { fileName, size, name }, now = Date.now()) {
-  if (await userdata.countByType(userId, TYPE) >= MAX_IMPORTS) {
+  const kept = await cosmos.queryValue(CONTAINER, {
+    query: "SELECT VALUE COUNT(1) FROM c WHERE c.userId = @me AND c.type = @type AND c.status != 'deleted'",
+    parameters: [{ name: '@me', value: String(userId) }, { name: '@type', value: TYPE }]
+  }, { partitionKey: String(userId) });
+  if ((kept || 0) >= MAX_IMPORTS) {
     return { status: 409, error: `You can keep at most ${MAX_IMPORTS} imports. Delete one first.` };
   }
   const importId = crypto.randomUUID();
@@ -108,7 +120,7 @@ async function createImport(userId, { fileName, size, name }, now = Date.now()) 
 
 /** The owner's imports, newest first. */
 async function listImports(userId, now = Date.now()) {
-  const records = (await userdata.listAll(userId)).filter(row => row.type === TYPE);
+  const records = (await userdata.listAll(userId)).filter(row => row.type === TYPE && row.status !== 'deleted');
   records.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt)));
   return Promise.all(records.map(record => present(record, now)));
 }
@@ -117,27 +129,52 @@ async function listImports(userId, now = Date.now()) {
 async function renameImport(userId, importId, name, now = Date.now()) {
   let saved;
   try {
-    saved = await cosmos.patch(CONTAINER, recordId(importId), String(userId), [{ op: 'set', path: '/name', value: name }]);
+    saved = await cosmos.patch(CONTAINER, recordId(importId), String(userId), [{ op: 'set', path: '/name', value: name }], NOT_DELETED);
   } catch (err) {
-    if (err.code === 404) return null;
+    if (err.code === 404 || err.code === 412) return null;
     throw err;
   }
   if (!saved) throw new Error('userdata container not configured');
   return present(saved, now);
 }
 
-/** Deletes one of the owner's imports and every blob it has; false when the owner has no such import. */
-async function deleteImport(userId, importId) {
+const removeBlobs = record => Promise.all([
+  storage.removeIncoming(record.blob), storage.removeImportBlob(sourceKey(record)), removeOutputs(record.importId)
+]);
+
+/**
+ * Deletes one of the owner's imports and every blob it has, leaving a tombstone the settle step purges;
+ * false when the owner has no such import.
+ */
+async function deleteImport(userId, importId, now = Date.now()) {
   const record = await getImport(userId, importId);
   if (!record) return false;
-  // Blobs first: a failure leaves the record, so the owner can delete again.
-  await Promise.all([
-    storage.removeIncoming(record.blob),
-    storage.removeImportBlob(sourceKey(record)),
-    ...OUTPUTS.map(file => storage.removeImportBlob(`${importId}/${file}`))
-  ]);
-  await userdata.remove(userId, recordId(importId));
+  // Blobs first: a failure leaves the import, so the owner can delete again.
+  await removeBlobs(record);
+  try {
+    await cosmos.patch(CONTAINER, record.id, record.userId, [
+      { op: 'set', path: '/status', value: 'deleted' }, { op: 'set', path: '/deletedAt', value: iso(now) }
+    ], NOT_DELETED);
+  } catch (err) {
+    if (err.code === 404 || err.code === 412) return false;
+    throw err;
+  }
   return true;
+}
+
+/** A tombstone past its upload link: blobs removed again (a late PUT, a late job write), then the record. */
+async function purgeTombstone(record, now) {
+  if (now - Date.parse(record.createdAt) < TOMBSTONE_MS) return 'waiting';
+  await removeBlobs(record);
+  await userdata.remove(record.userId, record.id);
+  return 'purged';
+}
+
+/** Retries the `incoming` delete a release could not finish. */
+async function clearIncoming(record) {
+  await storage.removeIncoming(record.blob);
+  await cosmos.patch(CONTAINER, record.id, record.userId, [{ op: 'remove', path: '/incomingLeft' }]);
+  return 'cleared';
 }
 
 async function refuse(record, reason, verdict, now) {
@@ -186,14 +223,19 @@ async function release(record, verdict, now) {
     await storage.removeIncoming(record.blob);
   } catch (err) {
     logger.error('[map] released import left in incoming', { importId: record.importId, error: err.message, stack: err.stack });
+    // The next tick retries the delete.
+    await cosmos.patch(CONTAINER, record.id, record.userId, [{ op: 'set', path: '/incomingLeft', value: true }]);
   }
   logger.info('[map] import queued', { importId: record.importId });
   return 'building';
 }
 
-/** One open import: its verdict applied, or failed after the scan or build timeout. */
+/** One import the tick lists: its verdict applied, a timeout, a tombstone purge or a left upload removed. */
 async function settleImport(record, now) {
+  if (record.status === 'deleted') return purgeTombstone(record, now);
+  if (!['scanning', 'building'].includes(record.status)) return clearIncoming(record);
   if (record.status === 'building') {
+    if (record.incomingLeft) await clearIncoming(record);
     if (now - Date.parse(record.buildingAt) <= BUILD_TIMEOUT_MS) return 'waiting';
     await moveOn(record, 'building', { status: 'failed', finishedAt: iso(now), reason: 'build-timeout', message: 'The import did not finish in time.' });
     logger.warn('[map] import build timed out', { importId: record.importId });
@@ -220,8 +262,8 @@ async function settleTick(now = Date.now()) {
   if (!settings.map.storageAccount || !settings.map.importQueue) return null;
   const summary = {};
   const open = await guarded('import listing', async () => (await cosmos.query(CONTAINER, {
-    query: 'SELECT * FROM c WHERE c.type = @type AND ARRAY_CONTAINS(@open, c.status)',
-    parameters: [{ name: '@type', value: TYPE }, { name: '@open', value: [...OPEN] }]
+    query: 'SELECT * FROM c WHERE c.type = @type AND (ARRAY_CONTAINS(@statuses, c.status) OR c.incomingLeft = true)',
+    parameters: [{ name: '@type', value: TYPE }, { name: '@statuses', value: [...SETTLED_BY_TICK] }]
   })).items, {}, []);
   for (const record of open) {
     const outcome = await guarded('import settle', () => settleImport(record, now), { importId: record.importId });
@@ -253,6 +295,6 @@ async function importShapes(userId, importId, indexes) {
 }
 
 module.exports = {
-  storage, MAX_IMPORTS, MAX_BYTES, TYPE, recordId, getImport, moveOn,
+  storage, MAX_IMPORTS, MAX_BYTES, TYPE, recordId, getImport, moveOn, removeOutputs,
   createImport, listImports, renameImport, deleteImport, settleTick, importShapes
 };
