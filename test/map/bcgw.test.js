@@ -42,6 +42,38 @@ test('a bad object name is refused before any call', async (t) => {
   assert.equal(fetch.mock.callCount(), 0);
 });
 
+test('a feature id from another layer is refused before any call', async (t) => {
+  const fetch = t.mock.method(globalThis, 'fetch', async (url, init) => warehouse(url, init));
+  await assert.rejects(bcgw.featureBounds('WHSE_A.OWN', 'WHSE_B.OWN.7'), { reason: 'invalid' });
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
+test('an outline with a non-number position is refused before any call', async (t) => {
+  const fetch = t.mock.method(globalThis, 'fetch', async (url, init) => warehouse(url, init));
+  const outline = [[-123, 49], ['-122)) OR 1=1 --', 49], [-122, 50], [-123, 49]];
+  await assert.rejects(bcgw.intersecting('WHSE_A.RING', outline), { reason: 'invalid' });
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
+test('nearest asks for a longitude-first box around the point', async (t) => {
+  const fetch = t.mock.method(globalThis, 'fetch', async (url, init) => warehouse(url, init));
+  await bcgw.nearest('WHSE_A.AXIS', -123, 49);
+  const bbox = new URL(fetch.mock.calls[0].arguments[0]).searchParams.get('bbox');
+  assert.equal(bbox, '-123.5,48.5,-122.5,49.5,urn:ogc:def:crs:OGC:1.3:CRS84');
+});
+
+test('identify returns attributes without geometry when the feature is too heavy to carry', async (t) => {
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    const params = new URL(url).searchParams;
+    if (params.get('request') === 'GetFeature' && !params.has('propertyName')) return new Response('x'.repeat(300 * 1024));
+    return warehouse(url, init);
+  });
+  const feature = await bcgw.identify('WHSE_A.HEAVY', [-123, 49, -122.9, 49.1]);
+  assert.deepEqual(feature.properties, { NAME: 'x' });
+  assert.equal(feature.geometry, null);
+  assert.equal(feature.bounds, null);
+});
+
 test('every operation calls the fixed openmaps host over https', async (t) => {
   const fetch = t.mock.method(globalThis, 'fetch', async (url, init) => warehouse(url, init));
   await bcgw.minZoom('WHSE_A.HOST');
