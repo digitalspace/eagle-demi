@@ -160,9 +160,6 @@ exports.updateSearch = async (req, res) => {
     if (newSlug === slug) {
       saved = await searchPrefs.patchSearch(sub, slug, fields);
     } else {
-      if (await searchPrefs.getSearch(sub, newSlug)) {
-        return res.status(409).json({ error: 'Another saved search has this name.' });
-      }
       // New row first, then the old one goes: a failure in between leaves a copy, never a loss.
       saved = await searchPrefs.createSearch(sub, { ...present(existing), ...fields, slug: newSlug });
       await searchPrefs.removeSearch(sub, slug);
