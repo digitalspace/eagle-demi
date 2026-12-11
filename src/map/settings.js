@@ -19,7 +19,10 @@ const QUARANTINE_CONTAINER = 'quarantine';
 const SOURCES_CONTAINER = 'sources';
 const BUILDS_CONTAINER = 'builds';
 const TILES_CONTAINER = 'tiles';
+const IMPORTS_CONTAINER = 'imports';
 const LOAD_ID = /^[A-Za-z0-9-]{1,64}$/;
+// The import job takes only a lower-case UUID (`map-build/imports.py`); `crypto.randomUUID` makes one.
+const IMPORT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 const IN_FLIGHT = Object.freeze(['scanning', 'building', 'committing']);
 const FINISHED = Object.freeze(['committed', 'refused', 'failed', 'superseded']);
@@ -32,7 +35,9 @@ const SHRINK_FLOOR = 0.9;
 const map = {
   // Empty: no map account, so the commit cannot read build output or start a rebuild.
   get storageAccount() { return config.envTrim('MAP_STORAGE_ACCOUNT'); },
-  get commitQueue() { return config.envTrim('MAP_COMMIT_QUEUE'); }
+  get commitQueue() { return config.envTrim('MAP_COMMIT_QUEUE'); },
+  // Empty: imports are off. The import job reads `map-import`, so this must name that queue.
+  get importQueue() { return config.envTrim('MAP_IMPORT_QUEUE'); }
 };
 
 /** A known layer that ENRICHMENT_SOURCES lists; any other key answers as if it did not exist. */
@@ -47,7 +52,9 @@ module.exports = {
   SOURCES_CONTAINER,
   BUILDS_CONTAINER,
   TILES_CONTAINER,
+  IMPORTS_CONTAINER,
   LOAD_ID,
+  IMPORT_ID,
   IN_FLIGHT,
   FINISHED,
   COMMIT_LEASE_MS,

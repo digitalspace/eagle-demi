@@ -18,6 +18,7 @@ const catalogue = require('../../src/controllers/map/catalogue');
 const projectFeatures = require('../../src/controllers/map/project-features');
 const adminDeliveries = require('../../src/controllers/map/admin-deliveries');
 const adminLoads = require('../../src/controllers/map/admin-loads');
+const mapImports = require('../../src/controllers/map/imports');
 const PHASE2_ROUTES = require('../helpers/map-phase2-routes');
 const { withServer } = require('../helpers/with-server');
 
@@ -34,7 +35,11 @@ const HANDLERS = {
   'post /admin/map/layers/:key/deliveries': [adminDeliveries.createDelivery, [authMiddleware]],
   'post /admin/map/layers/:key/rebuild': [adminDeliveries.rebuildLayer, [authMiddleware]],
   'get /admin/map/loads': [adminLoads.listLoads, [authMiddleware]],
-  'get /admin/map/loads/:id': [adminLoads.getLoad, [authMiddleware]]
+  'get /admin/map/loads/:id': [adminLoads.getLoad, [authMiddleware]],
+  'get /map/imports': [mapImports.listImports, [authMiddleware]],
+  'post /map/imports': [mapImports.createImport, [authMiddleware]],
+  'put /map/imports/:id': [mapImports.updateImport, [authMiddleware]],
+  'delete /map/imports/:id': [mapImports.deleteImport, [authMiddleware]]
 };
 
 test('config picked up the test environment', () => {
@@ -52,7 +57,7 @@ for (const [method, path, url] of PHASE2_ROUTES) {
 
   test(`in test ${method.toUpperCase()} ${url} with no credential answers 401`, async () => {
     await withServer(async (call) => {
-      const res = await call(url, { method: method.toUpperCase(), headers: { 'content-type': 'application/json' }, body: method === 'get' ? undefined : '{}' });
+      const res = await call(url, { method: method.toUpperCase(), headers: { 'content-type': 'application/json' }, body: ['get', 'delete'].includes(method) ? undefined : '{}' });
       assert.equal(res.status, 401);
       assert.deepEqual(await res.json(), { error: 'Unauthorized. Valid X-Api-Key or Bearer token required.' });
     });
