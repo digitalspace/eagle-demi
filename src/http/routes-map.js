@@ -13,6 +13,7 @@ const mapProjectFeaturesController = () => require('../controllers/map/project-f
 const mapAdminDeliveriesController = () => require('../controllers/map/admin-deliveries');
 const mapAdminLoadsController = () => require('../controllers/map/admin-loads');
 const mapImportsController = () => require('../controllers/map/imports');
+const mapStateController = () => require('../controllers/map/state');
 
 // The staff map. The eagle-centre host reaches these through its same-origin `/api` route.
 const routes = [
@@ -21,7 +22,7 @@ const routes = [
 ];
 
 // Off prod until the map is signed off on test. The handlers run their own staff-level, consultation,
-// map-admin and import-owner checks, so these guards only authenticate.
+// map-admin and owner checks, so these guards only authenticate.
 if (isDevOrTest(config.environmentName)) {
   routes.push(
     { method: 'get', path: '/map/layers', guards: [authMiddleware], load: () => mapLayersController().getMapLayers },
@@ -39,7 +40,9 @@ if (isDevOrTest(config.environmentName)) {
     { method: 'get', path: '/map/imports', guards: [authMiddleware], load: () => mapImportsController().listImports },
     { method: 'post', path: '/map/imports', guards: [authMiddleware], load: () => mapImportsController().createImport },
     { method: 'put', path: '/map/imports/:id', guards: [authMiddleware], load: () => mapImportsController().updateImport },
-    { method: 'delete', path: '/map/imports/:id', guards: [authMiddleware], load: () => mapImportsController().deleteImport }
+    { method: 'delete', path: '/map/imports/:id', guards: [authMiddleware], load: () => mapImportsController().deleteImport },
+    { method: 'get', path: '/map/state', guards: [authMiddleware], load: () => mapStateController().getMapState },
+    { method: 'put', path: '/map/state', guards: [authMiddleware], load: () => mapStateController().putMapState }
   );
 }
 

@@ -8,7 +8,7 @@
 const cosmos = require('../db/cosmos-nosql');
 const userdata = require('./userdata');
 
-const CONTAINER = 'userdata';
+const { CONTAINER } = userdata;
 const VIEW_ID = 'search-view';
 const SEARCH_TYPE = 'search';
 

@@ -11862,6 +11862,85 @@ paths:
         '503':
           description: '`MAP_STORAGE_ACCOUNT` is not set.'
 
+  /api/map/state:
+    get:
+      summary: The caller's saved map state
+      description: >-
+        Routed only when `ENVIRONMENT` is `dev` or `test`. Same callers as `GET /api/map/imports`. Only
+        the caller's own state, keyed by the token `sub`. Before the first save it answers empty lists,
+        `updatedAt` null and no `ETag`. No query parameters.
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      responses:
+        '200':
+          description: The state. `ETag` holds its revision once saved. `Cache-Control` is `private, no-store`.
+          headers:
+            ETag: { schema: { type: string } }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MapState'
+        '400':
+          description: A query parameter was sent.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Forbidden. Not a staff user, a project-scoped key, a caller above level 2, or no `sub`.
+        '404':
+          description: Not routed in this environment.
+    put:
+      summary: Save the caller's map state
+      description: >-
+        Routed only when `ENVIRONMENT` is `dev` or `test`. Same callers as the read. Replaces the whole
+        state. The first save sends no `If-Match`; every later save sends `If-Match` with the `ETag` from
+        the last read or save. At most 50 applied layers, 200 favourites and 50 folders, and 96 KB in
+        all. Writes one `map.state.update` audit event.
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: If-Match
+          in: header
+          required: false
+          description: The `ETag` last read. Required once a state is saved.
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MapStateBody'
+      responses:
+        '200':
+          description: Saved over the revision named in `If-Match`. New `ETag`. `Cache-Control` is `private, no-store`.
+          headers:
+            ETag: { schema: { type: string } }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MapState'
+        '201':
+          description: The first save. `ETag` holds its revision.
+          headers:
+            ETag: { schema: { type: string } }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MapState'
+        '400':
+          description: The body is invalid, or a query parameter was sent.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Forbidden. Not a staff user, a project-scoped key, a caller above level 2, or no `sub`.
+        '404':
+          description: Not routed in this environment.
+        '412':
+          description: The state changed since the `If-Match` revision; read it again.
+        '428':
+          description: A state is already saved and no `If-Match` was sent.
+
   /api/admin/map/layers/{key}/deliveries:
     post:
       summary: Start a map layer delivery
@@ -12382,6 +12461,65 @@ components:
                     description: Must equal the `id` in the path, where there is one.
 
   schemas:
+    MapStateBody:
+      type: object
+      additionalProperties: false
+      required: [applied, favourites, folders]
+      properties:
+        applied: { $ref: '#/components/schemas/MapStateApplied' }
+        favourites: { $ref: '#/components/schemas/MapStateFavourites' }
+        folders: { $ref: '#/components/schemas/MapStateFolders' }
+    MapState:
+      type: object
+      additionalProperties: false
+      required: [applied, favourites, folders, updatedAt]
+      properties:
+        applied: { $ref: '#/components/schemas/MapStateApplied' }
+        favourites: { $ref: '#/components/schemas/MapStateFavourites' }
+        folders: { $ref: '#/components/schemas/MapStateFolders' }
+        updatedAt: { type: string, format: date-time, nullable: true }
+    MapStateApplied:
+      type: array
+      maxItems: 50
+      description: Switched-on layers in draw order, each layer once.
+      items:
+        type: object
+        additionalProperties: false
+        required: [layer, opacity]
+        properties:
+          layer: { $ref: '#/components/schemas/MapLayerRef' }
+          opacity: { type: number, minimum: 0, maximum: 1 }
+    MapStateFavourites:
+      type: array
+      maxItems: 200
+      description: Starred layers, each layer once.
+      items:
+        type: object
+        additionalProperties: false
+        required: [layer, folder]
+        properties:
+          layer: { $ref: '#/components/schemas/MapLayerRef' }
+          folder:
+            type: string
+            nullable: true
+            description: The `id` of a folder in `folders`, or null.
+    MapStateFolders:
+      type: array
+      maxItems: 50
+      items:
+        type: object
+        additionalProperties: false
+        required: [id, name]
+        properties:
+          id:
+            type: string
+            pattern: '^[A-Za-z0-9-]{1,64}$'
+            description: Made by the client, unique in the list.
+          name: { type: string, minLength: 1, maxLength: 120 }
+    MapLayerRef:
+      type: string
+      pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$'
+      description: A hosted layer key, a catalogue object name or an import id.
     MapImport:
       type: object
       properties:

@@ -19,6 +19,7 @@ const projectFeatures = require('../../src/controllers/map/project-features');
 const adminDeliveries = require('../../src/controllers/map/admin-deliveries');
 const adminLoads = require('../../src/controllers/map/admin-loads');
 const mapImports = require('../../src/controllers/map/imports');
+const mapState = require('../../src/controllers/map/state');
 const PHASE2_ROUTES = require('../helpers/map-phase2-routes');
 const { withServer } = require('../helpers/with-server');
 
@@ -39,7 +40,9 @@ const HANDLERS = {
   'get /map/imports': [mapImports.listImports, [authMiddleware]],
   'post /map/imports': [mapImports.createImport, [authMiddleware]],
   'put /map/imports/:id': [mapImports.updateImport, [authMiddleware]],
-  'delete /map/imports/:id': [mapImports.deleteImport, [authMiddleware]]
+  'delete /map/imports/:id': [mapImports.deleteImport, [authMiddleware]],
+  'get /map/state': [mapState.getMapState, [authMiddleware]],
+  'put /map/state': [mapState.putMapState, [authMiddleware]]
 };
 
 test('config picked up the test environment', () => {

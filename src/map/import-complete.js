@@ -43,7 +43,7 @@ async function settleLate(record, done) {
     return 'ignored';
   }
   if (!current) {
-    const elsewhere = await cosmos.queryValue('userdata', {
+    const elsewhere = await cosmos.queryValue(userdata.CONTAINER, {
       query: 'SELECT VALUE COUNT(1) FROM c WHERE c.id = @id',
       parameters: [{ name: '@id', value: record.id }]
     });

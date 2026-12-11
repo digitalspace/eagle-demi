@@ -27,9 +27,13 @@ function ownerOf(req, res) {
   if (unknown) return void res.status(400).json({ error: `unknown parameter: ${unknown}` });
   if (!holdsStaffTiles(resolveAccess(req))) return void res.status(403).json({ error: 'Forbidden. Staff only.' });
   const sub = req.user && req.user.sub;
-  if (typeof sub !== 'string' || sub === '') return void res.status(403).json({ error: 'Forbidden. Imports belong to a signed-in user.' });
+  if (typeof sub !== 'string' || sub === '') return void res.status(403).json({ error: 'Forbidden. Map data belongs to a signed-in user.' });
   return sub;
 }
+
+exports.ownerOf = ownerOf;
+exports.isName = isName;
+exports.MAX_NAME = MAX_NAME;
 
 /** The `:id` param when it is an import id; any other value cannot name an import. */
 const importIdOf = req => {

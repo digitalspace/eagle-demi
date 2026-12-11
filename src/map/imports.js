@@ -16,7 +16,7 @@ const { logger } = require('../utils/logger');
 const scan = require('./scan');
 const settings = require('./settings');
 
-const CONTAINER = 'userdata';
+const { CONTAINER } = userdata;
 const TYPE = 'mapImport';
 // Decision 9.
 const MAX_IMPORTS = 20;

@@ -17,5 +17,7 @@ module.exports = [
   ['get', '/map/imports', '/api/map/imports'],
   ['post', '/map/imports', '/api/map/imports'],
   ['put', '/map/imports/:id', '/api/map/imports/00000000-0000-4000-8000-000000000001'],
-  ['delete', '/map/imports/:id', '/api/map/imports/00000000-0000-4000-8000-000000000001']
+  ['delete', '/map/imports/:id', '/api/map/imports/00000000-0000-4000-8000-000000000001'],
+  ['get', '/map/state', '/api/map/state'],
+  ['put', '/map/state', '/api/map/state']
 ];
