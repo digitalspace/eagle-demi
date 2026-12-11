@@ -1035,6 +1035,337 @@ paths:
         '500':
           description: The launchpad store could not be written. Body `{error}`.
 
+  /api/centre/search-view:
+    get:
+      summary: The caller's search columns and default saved search
+      description: >-
+        Reads the caller's search view, keyed on the token's sub. A caller who never saved one gets
+        empty columns and a null default. Any IDIR login from an allowed client.
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: The search view.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  columns:
+                    type: object
+                    description: Keyed by search group id; only groups the caller saved appear.
+                    additionalProperties:
+                      $ref: '#/components/schemas/CentreSearchColumns'
+                  defaultSearch:
+                    type: string
+                    nullable: true
+                    description: Slug of the saved search the page opens with no query in the address.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Not an IDIR login, or no sub in the token.
+        '500':
+          description: The search view could not be read. Body `{error}`.
+
+  /api/centre/search-view/columns/{group}:
+    put:
+      summary: Save the caller's columns for one search group
+      description: >-
+        Replaces the caller's column order and shown columns for one search group, keyed on the
+        token's sub. Other groups and the default search are left as they are. Audited as
+        `centre.search.columns` with the group and key counts. Any IDIR login from an allowed
+        client.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: group
+          in: path
+          required: true
+          description: A search group id.
+          schema:
+            type: string
+            enum: [projects, notifications, documents, updates, comment-periods, organizations, contacts]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CentreSearchColumns'
+      responses:
+        '200':
+          description: The saved columns.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CentreSearchColumns'
+        '400':
+          description: >-
+            Another key in the body, a list over 40 keys, a repeated or malformed key, or a `shown`
+            key missing from `order`. Body `{error}`.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Not an IDIR login, or no sub in the token.
+        '404':
+          description: Not a search group id.
+        '500':
+          description: The search view could not be written. Body `{error}`.
+
+  /api/centre/search-view/default:
+    put:
+      summary: Set or clear the caller's default saved search
+      description: >-
+        Sets the saved search the page opens when the address holds no query, keyed on the token's
+        sub. `null` clears it. Audited as `centre.search.default` with the slug. Any IDIR login from
+        an allowed client.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [defaultSearch]
+              additionalProperties: false
+              properties:
+                defaultSearch:
+                  type: string
+                  nullable: true
+                  description: Slug of one of the caller's saved searches, or null.
+      responses:
+        '200':
+          description: The stored default.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  defaultSearch:
+                    type: string
+                    nullable: true
+        '400':
+          description: No `defaultSearch` key, or another key in the body. Body `{error}`.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Not an IDIR login, or no sub in the token.
+        '404':
+          description: The caller has no saved search with that slug.
+        '500':
+          description: The search view could not be written. Body `{error}`.
+
+  /api/centre/searches:
+    get:
+      summary: The caller's saved searches
+      description: >-
+        Lists the caller's saved searches, keyed on the token's sub. Separate from
+        `/api/me/queries`. Any IDIR login from an allowed client.
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Every saved search of the caller.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/CentreSavedSearch'
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Not an IDIR login, or no sub in the token.
+        '500':
+          description: The saved searches could not be read. Body `{error}`.
+    put:
+      summary: Save a search by name
+      description: >-
+        Upsert by name: the name is slugified to `a-z0-9-` and that slug is the key. A new slug
+        creates a row, unpinned; at most 50 per user, counted only for a new slug. An existing slug
+        keeps its `pinned` flag and only `name`, `params` and `savedAt` change. Audited as
+        `centre.search.save` with the slug and the length of `params`, never the query itself. Any
+        IDIR login from an allowed client.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, params]
+              additionalProperties: false
+              properties:
+                name:
+                  type: string
+                  minLength: 1
+                  maxLength: 80
+                  description: Trimmed; must hold at least one letter or digit.
+                params:
+                  type: string
+                  maxLength: 2000
+                  pattern: '^[A-Za-z0-9_.%&=+,:*-]*$'
+                  description: The search query string, no leading `?`.
+      responses:
+        '200':
+          description: The saved search, and whether it replaced one with the same slug.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/CentreSavedSearch'
+                  - type: object
+                    properties:
+                      replaced:
+                        type: boolean
+        '400':
+          description: >-
+            Another key in the body, a body over 64 KB, a name that is empty, over 80 characters or
+            has no letter or digit, a bad `params`, or 50 searches already saved. Body `{error}`.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Not an IDIR login, or no sub in the token.
+        '409':
+          description: Another save of the same name created the row first.
+        '500':
+          description: The saved search could not be written. Body `{error}`.
+
+  /api/centre/searches/{slug}:
+    put:
+      summary: Rename, pin or unpin a saved search
+      description: >-
+        A name that gives the same slug changes `name` in place. A name with a new slug moves the
+        search to that slug, keeping `params` and `pinned`, and moves the default with it. Audited
+        as `centre.search.update` with both slugs and flags only. Any IDIR login from an allowed
+        client.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              minProperties: 1
+              additionalProperties: false
+              properties:
+                name:
+                  type: string
+                  minLength: 1
+                  maxLength: 80
+                pinned:
+                  type: boolean
+      responses:
+        '200':
+          description: The search as stored.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CentreSavedSearch'
+        '400':
+          description: >-
+            Neither `name` nor `pinned`, another key, a bad name, or a `pinned` that is not a
+            boolean. Body `{error}`.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Not an IDIR login, or no sub in the token.
+        '404':
+          description: The caller has no saved search with that slug.
+        '409':
+          description: Another of the caller's saved searches already has the new name's slug.
+        '500':
+          description: The saved search could not be written. Body `{error}`.
+    delete:
+      summary: Delete a saved search
+      description: >-
+        Deletes the caller's saved search and clears the default if it named it. Audited as
+        `centre.search.delete` with the slug. Any IDIR login from an allowed client.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The deleted slug.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  slug:
+                    type: string
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Not an IDIR login, or no sub in the token.
+        '404':
+          description: The caller has no saved search with that slug.
+        '500':
+          description: The saved search could not be deleted. Body `{error}`.
+
+  /api/centre/exports:
+    post:
+      summary: Audit one CSV export
+      description: >-
+        The client builds the CSV itself and calls this first; a failed call stops the download.
+        Writes audit action `centre.search.export` with the four numbers and names in the body,
+        never keywords or ids. Any IDIR login from an allowed client.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [kind, rows, columns, scope]
+              additionalProperties: false
+              properties:
+                kind:
+                  type: string
+                  enum: [projects, notifications, documents, updates, comment-periods, organizations, contacts, passages]
+                rows:
+                  type: integer
+                  minimum: 0
+                columns:
+                  type: integer
+                  minimum: 0
+                scope:
+                  type: string
+                  enum: [all, selected]
+      responses:
+        '200':
+          description: The export was audited.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  recorded:
+                    type: boolean
+                    enum: [true]
+        '400':
+          description: >-
+            A key missing or extra, an unknown `kind`, `rows` or `columns` not a whole number of 0
+            or more, or another `scope`. Body `{error}`.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Not an IDIR login, or no sub in the token.
+
   /api/centre/request-catalog:
     get:
       summary: Apps the caller can ask to join, with the state of each
@@ -7576,7 +7907,10 @@ paths:
             enum: ['true']
       responses:
         '200':
-          description: One page of rows.
+          description: >-
+            One page of rows. Signed-in callers at IDIR level or narrower also get `readLevel` on
+            each row, derived from its read list: `public`, `idir`, `staff`, `team`, or `sealed`
+            for a sealed row. The by-id read carries it too. Anonymous callers never get it.
           headers:
             x-total-count:
               description: Rows matching the query. Only with `count=true`.
@@ -7758,10 +8092,7 @@ paths:
             enum: ['true']
       responses:
         '200':
-          description: >-
-            One page of rows. Signed-in callers at IDIR level or narrower also get `readLevel` on
-            each row, derived from its read list: `public`, `idir`, `staff`, `team`, or `sealed`
-            for a sealed row. The by-id read carries it too. Anonymous callers never get it.
+          description: One page of rows.
           headers:
             x-total-count:
               description: Rows matching the query. Only with `count=true`.
@@ -8648,7 +8979,10 @@ paths:
             type: string
       responses:
         '200':
-          description: One page of rows.
+          description: >-
+            One page of rows. Signed-in callers at IDIR level or narrower also get `readLevel` on
+            each row, derived from its read list: `public`, `idir`, `staff`, `team`, or `sealed`
+            for a sealed row. The by-id read carries it too. Anonymous callers never get it.
           headers:
             x-total-count:
               description: Rows matching the query, sent when `count=true`.
@@ -8950,10 +9284,7 @@ paths:
             type: string
       responses:
         '200':
-          description: >-
-            One page of rows. Signed-in callers at IDIR level or narrower also get `readLevel` on
-            each row, derived from its read list: `public`, `idir`, `staff`, `team`, or `sealed`
-            for a sealed row. The by-id read carries it too. Anonymous callers never get it.
+          description: One page of rows.
           headers:
             x-total-count:
               description: Rows matching the query, sent when `count=true`.
@@ -11404,6 +11735,45 @@ components:
                     description: Must equal the `id` in the path, where there is one.
 
   schemas:
+    CentreSearchColumns:
+      type: object
+      required: [order, shown]
+      additionalProperties: false
+      properties:
+        order:
+          type: array
+          maxItems: 40
+          uniqueItems: true
+          description: Column keys in display order.
+          items:
+            type: string
+            pattern: '^[A-Za-z0-9_.-]{1,40}$'
+        shown:
+          type: array
+          maxItems: 40
+          uniqueItems: true
+          description: The keys of `order` that are shown.
+          items:
+            type: string
+            pattern: '^[A-Za-z0-9_.-]{1,40}$'
+
+    CentreSavedSearch:
+      type: object
+      properties:
+        slug:
+          type: string
+          pattern: '^[a-z0-9-]{1,80}$'
+        name:
+          type: string
+        params:
+          type: string
+          description: The search query string, no leading `?`.
+        pinned:
+          type: boolean
+        savedAt:
+          type: string
+          format: date-time
+
     RequestStats:
       type: object
       nullable: true
