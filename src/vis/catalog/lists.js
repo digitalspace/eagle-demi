@@ -43,6 +43,7 @@ module.exports = {
 
   // Never public. Same entries, same reasons, as catalog/projects.js.
   read: { defaultVis: 0, maxVis: 0 },
+  readLevel: { defaultVis: 3, maxVis: 3 },
   sources: { defaultVis: 0, maxVis: 0 },
   vis: { defaultVis: 0, maxVis: 0 },
 

@@ -46,6 +46,7 @@ module.exports = {
   // Never public. Same entries, same reasons, as catalog/projects.js. `read` is the ACL array, not
   // a read flag — the plan's field list names it beside the content fields and it is neither.
   read: { defaultVis: 0, maxVis: 0 },
+  readLevel: { defaultVis: 3, maxVis: 3 },
   sources: { defaultVis: 0, maxVis: 0 },
   vis: { defaultVis: 0, maxVis: 0 },
 

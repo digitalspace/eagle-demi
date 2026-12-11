@@ -7,6 +7,10 @@ const { catalogFor, CATALOGS } = require('./catalog');
 const { LEVELS, levelOf } = require('./level');
 const PREDICATES = require('./predicates');
 const config = require('../config');
+const { levelOfRead, LEVEL_TOKENS } = require('../helpers/access-sql');
+
+// `highlighted` is search markup a reader binds as HTML; `readLevel` is derived from `read[]` per response.
+const ALWAYS_REFUSED = ['vis', 'highlighted', 'readLevel'];
 
 // A `when` naming a predicate that does not exist would widen nothing and say nothing. Throwing at
 // load stops a renamed or half-shipped predicate from silently pinning a field to `defaultVis`.
@@ -48,6 +52,20 @@ function derivePublished(doc) {
   if (Array.isArray(doc.read) && doc.read.length) return doc.read.includes('public');
   return doc.isPublished === true;
 }
+
+/** The row's ladder level by name, or undefined with no ACL to read; level 0 is the sealed compartment. */
+function deriveReadLevel(doc) {
+  if (!Array.isArray(doc.read)) return undefined;
+  const level = levelOfRead(doc.read);
+  return level === 0 ? 'sealed' : LEVEL_TOKENS[level];
+}
+
+/** Fields computed from the row, never copied: a stored value under one of these names is dropped. */
+const DERIVED = {
+  isPublished: derivePublished,
+  pinsPublished: PREDICATES.pinsPublished,
+  readLevel: deriveReadLevel
+};
 
 /** A key's level under its own dial and those of the fields it stands in for (`dialOf`, followed down). */
 function fieldVis(catalog, dials, key, record) {
@@ -94,7 +112,7 @@ function redactForAccess(entity, doc, access) {
 
   const out = {};
   for (const [key, value] of Object.entries(doc)) {
-    if (key === 'isPublished') continue;
+    if (Object.hasOwn(DERIVED, key)) continue;
 
     // Object.hasOwn: a stored key named constructor/toString must not hit Object.prototype.
     const entry = Object.hasOwn(catalog, key) ? catalog[key] : undefined;
@@ -116,11 +134,10 @@ function redactForAccess(entity, doc, access) {
       Object.entries(out.highlighted).filter(([field]) => Object.hasOwn(out, field)));
   }
 
-  if (catalog.isPublished && visible(level, effectiveVis(catalog.isPublished, dials.isPublished, doc))) {
-    out.isPublished = derivePublished(doc);
-  }
-  if (catalog.pinsPublished && visible(level, effectiveVis(catalog.pinsPublished, dials.pinsPublished, doc))) {
-    out.pinsPublished = PREDICATES.pinsPublished(doc);
+  for (const [field, derive] of Object.entries(DERIVED)) {
+    if (!catalog[field] || !visible(level, effectiveVis(catalog[field], dials[field], doc))) continue;
+    const value = derive(doc);
+    if (value !== undefined) out[field] = value;
   }
 
   return out;
@@ -132,14 +149,14 @@ function redactAllForAccess(entity, docs, access) {
 }
 
 /**
- * Refuses `vis` and `highlighted` (search markup read as HTML) at every level, anything uncatalogued, anything
- * the caller cannot see on the existing row (/demi/access/attribute-level-access/ "Registered entities").
+ * Refuses ALWAYS_REFUSED at every level, anything uncatalogued, anything the caller cannot see on the
+ * existing row (/demi/access/attribute-level-access/ "Registered entities").
  */
 function refusedWriteKeys(entity, changes, access, existing) {
   const catalog = catalogFor(entity);
   const dials = existing && existing.vis && typeof existing.vis === 'object' ? existing.vis : {};
   const level = levelOf(access);
-  return Object.keys(changes).filter(key => key === 'vis' || key === 'highlighted' || !Object.hasOwn(catalog, key) ||
+  return Object.keys(changes).filter(key => ALWAYS_REFUSED.includes(key) || !Object.hasOwn(catalog, key) ||
     !visible(level, fieldVis(catalog, dials, key, existing)));
 }
 
