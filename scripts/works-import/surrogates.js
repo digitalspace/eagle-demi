@@ -35,22 +35,27 @@ function heldMessage(lockFile) {
 function lock(file) {
   const lockFile = `${file}.lock`;
   const mine = String(process.pid);
-  try {
-    fs.writeFileSync(lockFile, mine, { flag: 'wx', mode: 0o600 });
-  } catch (err) {
-    throw new Error(err.code === 'EEXIST' ? heldMessage(lockFile) : `${lockFile} cannot be created`, { cause: err });
-  }
   const onSignal = (signal) => {
     release();
     process.kill(process.pid, signal);
   };
-  function release() {
+  function unhook() {
     process.removeListener('SIGINT', onSignal);
     process.removeListener('SIGTERM', onSignal);
+  }
+  function release() {
+    unhook();
     if (readOrNull(lockFile) === mine) fs.rmSync(lockFile, { force: true });
   }
+  // Handlers first: a signal between the write and the hook would kill the process and leave the lock.
   process.once('SIGINT', onSignal);
   process.once('SIGTERM', onSignal);
+  try {
+    fs.writeFileSync(lockFile, mine, { flag: 'wx', mode: 0o600 });
+  } catch (err) {
+    unhook();
+    throw new Error(err.code === 'EEXIST' ? heldMessage(lockFile) : `${lockFile} cannot be created`, { cause: err });
+  }
   return release;
 }
 
