@@ -1,8 +1,8 @@
 'use strict';
 
 /**
- * `comments.author` and `projects.pins` sit on public rows, but their visibility depends on
- * `isAnonymous` and `pinsRead[]`, so only the redactor can withhold them.
+ * `comments.author`, `projects.pins` and `readLevel` depend on `isAnonymous`, `pinsRead[]` and
+ * `read[]` of the row itself, so only the redactor can withhold or derive them.
  */
 
 process.env.NODE_ENV = 'test';
@@ -10,7 +10,7 @@ process.env.NODE_ENV = 'test';
 const test = require('node:test');
 const assert = require('node:assert');
 
-const { redactForAccess } = require('../../src/vis/redact');
+const { redactForAccess, refusedWriteKeys } = require('../../src/vis/redact');
 
 const ANONYMOUS = { level: 4, roles: ['public'] };
 const STAFF = { level: 2, roles: ['staff'] };
@@ -125,5 +125,58 @@ test('project pins are withheld unless pinsRead says public', async (t) => {
   await t.test('pinsRead itself is never returned', () => {
     assert.ok(!('pinsRead' in redactForAccess('projects', project(), ANONYMOUS)));
     assert.ok(!('pinsRead' in redactForAccess('projects', project(), STAFF)));
+  });
+});
+
+test('readLevel names the row level for signed-in callers only', async (t) => {
+  const IDIR = { level: 3, roles: ['public', 'idir'] };
+  const ENTITIES = ['projects', 'documents', 'notifications', 'commentPeriods', 'updates', 'lists', 'users'];
+  const row = (overrides = {}) => ({ id: '207', read: ['staff', 'idir', 'public'], ...overrides });
+
+  await t.test('an anonymous caller never gets it, on any searched entity', () => {
+    for (const entity of ENTITIES) {
+      assert.ok(!('readLevel' in redactForAccess(entity, row(), ANONYMOUS)), entity);
+      assert.strictEqual(redactForAccess(entity, row(), IDIR).readLevel, 'public',
+        `${entity}: an IDIR caller does, so the anonymous check is not vacuous`);
+    }
+  });
+
+  await t.test('each ladder ACL maps to its level name', () => {
+    for (const [read, name] of [
+      [['staff', 'idir', 'public'], 'public'],
+      [['staff', 'idir'], 'idir'],
+      [['staff'], 'staff'],
+      [['team'], 'team']
+    ]) {
+      assert.strictEqual(redactForAccess('projects', row({ read }), IDIR).readLevel, name, read.join());
+    }
+  });
+
+  await t.test('a stored readLevel is never served', () => {
+    const stored = row({ read: ['staff'], readLevel: 'public' });
+    assert.strictEqual(redactForAccess('projects', stored, STAFF).readLevel, 'staff');
+    assert.ok(!('readLevel' in redactForAccess('projects', stored, ANONYMOUS)));
+    assert.ok(!('readLevel' in redactForAccess('projects', row({ read: undefined, readLevel: 'public' }), STAFF)),
+      'nor when there is no ACL to derive one from');
+  });
+
+  await t.test('a row with no read array carries no level', () => {
+    for (const read of [undefined, 'public', null]) {
+      assert.ok(!('readLevel' in redactForAccess('projects', row({ read }), STAFF)), String(read));
+    }
+  });
+
+  await t.test('a compliance caller reads a sealed row as sealed', () => {
+    const out = redactForAccess('documents', row({ read: ['compliance'] }), { level: 2, roles: ['compliance'] });
+    assert.strictEqual(out.readLevel, 'sealed');
+  });
+
+  await t.test('no writer at any level may store it', () => {
+    for (const entity of ENTITIES) {
+      for (const level of [0, 1, 2, 3, 4]) {
+        assert.deepStrictEqual(refusedWriteKeys(entity, { readLevel: 'public' }, { level }, row()),
+          ['readLevel'], `${entity} at level ${level}`);
+      }
+    }
   });
 });

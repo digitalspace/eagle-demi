@@ -144,8 +144,9 @@ const OWNERS = Object.freeze({
 const PUT_IGNORED_FIELDS = [
   // The partition key: changing it in Cosmos is a delete-and-reinsert, not an update.
   'id', 'trackProjectId',
-  // PUT does not move a level; widening is `PUT /projects/:id/level`.
-  'read', 'isPublished',
+  // PUT does not move a level; widening is `PUT /projects/:id/level`. `readLevel` is derived on
+  // the response, so an echoed GET body carries it.
+  'read', 'isPublished', 'readLevel',
   // Only DELETE /projects/:id and the Eagle push move it, together with `read`.
   'isDeleted',
   // Moved only by the CAC routes: `projectCACPublished` publishes cacEmail (/demi/access/attribute-level-access/

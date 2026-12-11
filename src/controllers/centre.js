@@ -11,7 +11,10 @@ const kc = require('../centre/keycloak-admin');
 const model = require('../centre/access-model');
 const appLogins = require('../repositories/app-logins');
 const launchpadPrefs = require('../repositories/launchpad-prefs');
-const { canAdmin } = require('../helpers/access-sql');
+const { SEARCH_GROUPS } = require('./centre-search');
+const audit = require('../utils/audit');
+const { logger } = require('../utils/logger');
+const { canAdmin, resolveAccess } = require('../helpers/access-sql');
 const { serverError } = require('../helpers/response');
 
 // keycloak-admin logs its own failures and gives each a numeric status; anything else is a fault here.
@@ -79,8 +82,12 @@ exports.applications = async (req, res) => {
   }
 };
 
+// Names the client shows for the read ladder; `accessLevel` already means an app group on tiles.
+const SEARCH_LEVELS = { 1: 'admin', 2: 'staff', 3: 'idir', 4: 'public' };
+
 exports.me = async (req, res) => {
   const user = req.user;
+  const searchLevel = SEARCH_LEVELS[resolveAccess(req).level];
   const roles = (user.realm_access && user.realm_access.roles) || [];
   const capabilities = [];
   if (canAdmin(roles)) capabilities.push('ops');
@@ -100,6 +107,31 @@ exports.me = async (req, res) => {
   const username = String(user.preferred_username || '').toLowerCase();
   return res.json({
     username, name: user.name || null, email: user.email || null, capabilities, adminApps,
-    userTypes: model.userTypes(groups)
+    userTypes: model.userTypes(groups), searchLevel
   });
+};
+
+const EXPORT_KINDS = new Set([...SEARCH_GROUPS, 'passages']);
+const EXPORT_KEYS = ['kind', 'rows', 'columns', 'scope'];
+const isCount = value => Number.isSafeInteger(value) && value >= 0;
+
+// Four keys of any names suffice: a missing one fails its own check below.
+function exportProblem(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).length !== EXPORT_KEYS.length) {
+    return 'Send {kind, rows, columns, scope}.';
+  }
+  if (!EXPORT_KINDS.has(body.kind)) return 'kind must be a search group or passages.';
+  if (!isCount(body.rows) || !isCount(body.columns)) return 'rows and columns must be whole numbers of 0 or more.';
+  if (body.scope !== 'all' && body.scope !== 'selected') return 'scope must be all or selected.';
+  return null;
+}
+
+/** Audits one client-side CSV export: counts only, never keywords or ids. */
+exports.recordExport = (req, res) => {
+  const problem = exportProblem(req.body);
+  if (problem) return res.status(400).json({ error: problem });
+  const { kind, rows, columns, scope } = req.body;
+  audit.auditEvent(req, { action: 'centre.search.export', targetType: 'search', detail: { kind, rows, columns, scope } });
+  logger.info(`[demi-api] centre export kind=${kind} rows=${rows} columns=${columns} scope=${scope}`);
+  return res.json({ recorded: true });
 };

@@ -19,8 +19,8 @@ const { SCHEMA, NUMBER_FIELDS, FIELDS, DEFAULTS } = require('./notification-fiel
 /** Create adds `isPublished`, in place of eagle-api's `?publish=` flag (projectNotification.js:84). */
 const CREATE_SCHEMA = Object.freeze({ ...SCHEMA, isPublished: { type: 'boolean' } });
 
-/** Visibility moves only through publish and unpublish, so a body's `read` and `isPublished` are dropped. */
-const IGNORED_ON_UPDATE = ['read', 'isPublished'];
+/** Visibility moves only through publish and unpublish, so a body's `read`, `isPublished` and derived `readLevel` are dropped. */
+const IGNORED_ON_UPDATE = ['read', 'isPublished', 'readLevel'];
 
 const readNotification = (ctx, id) => notifications.getById(ctx.access, id);
 
@@ -109,7 +109,7 @@ async function create(ctx, input) {
  *
  * @param {{access: object, req: object}} ctx
  * @param {string} id
- * @param {object} changes the request body; `read` and `isPublished` are ignored
+ * @param {object} changes the request body; `read`, `isPublished` and `readLevel` are ignored
  */
 async function update(ctx, id, changes) {
   const checked = checkBody(SCHEMA, without(changes, IGNORED_ON_UPDATE));

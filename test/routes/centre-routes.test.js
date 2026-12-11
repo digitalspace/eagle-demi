@@ -11,6 +11,7 @@ const authMiddleware = require('../../src/middleware/auth');
 const { centreSession, centreIngest } = require('../../src/middleware/centre-auth');
 const centre = require('../../src/controllers/centre');
 const launchpad = require('../../src/controllers/centre-launchpad');
+const search = require('../../src/controllers/centre-search');
 const requests = require('../../src/controllers/centre-requests');
 const inventory = require('../../src/controllers/centre-inventory');
 const users = require('../../src/controllers/centre-users');
@@ -27,6 +28,14 @@ const CENTRE_ROUTES = [
   ['get', '/centre/me', '/api/centre/me'],
   ['put', '/centre/launchpad/order', '/api/centre/launchpad/order'],
   ['put', '/centre/launchpad/bookmarks/:app', '/api/centre/launchpad/bookmarks/epic_track'],
+  ['get', '/centre/search-view', '/api/centre/search-view'],
+  ['put', '/centre/search-view/columns/:group', '/api/centre/search-view/columns/projects'],
+  ['put', '/centre/search-view/default', '/api/centre/search-view/default'],
+  ['get', '/centre/searches', '/api/centre/searches'],
+  ['put', '/centre/searches', '/api/centre/searches'],
+  ['put', '/centre/searches/:slug', '/api/centre/searches/my-search'],
+  ['delete', '/centre/searches/:slug', '/api/centre/searches/my-search'],
+  ['post', '/centre/exports', '/api/centre/exports'],
   ['get', '/centre/request-catalog', '/api/centre/request-catalog'],
   ['post', '/centre/applications/:app/access-requests', '/api/centre/applications/epic_track/access-requests'],
   ['get', '/centre/application-urls', '/api/centre/application-urls'],
@@ -103,6 +112,14 @@ test('when enabled each centre route carries its guard and handler', () => {
   assert.equal(find('post', '/centre/applications/:app/access-requests').load(), requests.createAccessRequest);
 
   const handlers = [
+    ['get', '/centre/search-view', search.getSearchView],
+    ['put', '/centre/search-view/columns/:group', search.saveColumns],
+    ['put', '/centre/search-view/default', search.saveDefault],
+    ['get', '/centre/searches', search.listSearches],
+    ['put', '/centre/searches', search.saveSearch],
+    ['put', '/centre/searches/:slug', search.updateSearch],
+    ['delete', '/centre/searches/:slug', search.deleteSearch],
+    ['post', '/centre/exports', centre.recordExport],
     ['get', '/centre/application-urls', inventory.listUrls],
     ['post', '/centre/application-urls', inventory.createUrl],
     ['put', '/centre/application-urls/:id', inventory.updateUrl],

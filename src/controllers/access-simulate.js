@@ -153,6 +153,8 @@ function probeRecord(catalog) {
   for (const key of Object.keys(catalog)) {
     if (!key.includes('.') && !(key in record)) record[key] = 1;
   }
+  // `readLevel` is derived only from an array `read`; the team row publishes nothing.
+  if ('read' in record) record.read = readForLevel(1);
   return record;
 }
 
