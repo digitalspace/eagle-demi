@@ -20,31 +20,8 @@ async function getView(sub) {
   return { columns: (row && row.columns) || {}, defaultSearch: (row && row.defaultSearch) || null };
 }
 
-// A patch per field, so a column save and a default save at once cannot undo each other.
-async function setViewField(sub, path, value, firstRow) {
-  const key = String(sub);
-  const updatedAt = new Date().toISOString();
-  const patch = () => cosmos.patch(CONTAINER, VIEW_ID, key, [
-    { op: 'set', path, value },
-    { op: 'set', path: '/updatedAt', value: updatedAt }
-  ]);
-  try {
-    const saved = await patch();
-    if (!saved) throw new Error('userdata container not configured');
-    return saved;
-  } catch (err) {
-    if (err.code !== 404) throw err;
-  }
-  try {
-    return await cosmos.create(CONTAINER, {
-      id: VIEW_ID, userId: key, type: VIEW_ID, columns: {}, defaultSearch: null, ...firstRow, updatedAt
-    });
-  } catch (err) {
-    // Another first save won the create; the row exists now.
-    if (err.code === 409) return patch();
-    throw err;
-  }
-}
+const setViewField = (sub, path, value, fields) =>
+  userdata.setField(sub, VIEW_ID, path, value, { type: VIEW_ID, columns: {}, defaultSearch: null, ...fields });
 
 /** `group` must be a search group id: it becomes a JSON path segment. */
 const saveColumns = (sub, group, columns) =>
