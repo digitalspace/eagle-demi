@@ -64,6 +64,12 @@ function nameAndSlug(body) {
   return { name, slug };
 }
 
+// For controllers/centre-search.js. Not enumerable: every enumerable export here is a /me handler,
+// and test/controllers/nosql/userdata.test.js calls each one as such.
+for (const [key, value] of Object.entries({ nameAndSlug, bodyProblem, PARAMS, MAX_PARAMS_LENGTH })) {
+  Object.defineProperty(exports, key, { value });
+}
+
 /** GeoJSON order, `[longitude, latitude]` — same as everything else stored here. */
 function ringError(ring) {
   if (!Array.isArray(ring) || ring.length < MIN_RING_POINTS || ring.length > MAX_RING_POINTS) {

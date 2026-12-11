@@ -21,8 +21,8 @@ const { SCHEMA } = require('./organization-fields');
 /** Create adds `isPublished`, which eagle-api did not take: it published every new organization. */
 const CREATE_SCHEMA = Object.freeze({ ...SCHEMA, isPublished: { type: 'boolean' } });
 
-/** Visibility moves only through publish and unpublish, so a body's `read` and `isPublished` are dropped. */
-const IGNORED_ON_UPDATE = ['read', 'isPublished'];
+/** Visibility moves only through publish and unpublish, so a body's `read`, `isPublished` and derived `readLevel` are dropped. */
+const IGNORED_ON_UPDATE = ['read', 'isPublished', 'readLevel'];
 
 const readOrg = (ctx, id) => lists.getById(ctx.access, id, lists.KINDS.ORGANIZATION);
 
@@ -111,7 +111,7 @@ async function create(ctx, input) {
 /**
  * @param {{access: object, req: object}} ctx
  * @param {string} id
- * @param {object} changes the request body, any subset of SCHEMA; `read` and `isPublished` are ignored
+ * @param {object} changes the request body, any subset of SCHEMA; `read`, `isPublished` and `readLevel` are ignored
  */
 async function update(ctx, id, changes) {
   const checked = check(SCHEMA, without(changes, IGNORED_ON_UPDATE), { partial: true });

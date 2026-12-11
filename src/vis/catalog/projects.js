@@ -170,6 +170,9 @@ const catalog = {
   // Never public. `sources` is the raw upstream payload; only the dotted children above publish.
   // `vis` does not exist yet — catalogued so a dial map can never leak which fields are restricted.
   read: { defaultVis: 0, maxVis: 0 },
+  // Derived from `read` per response and never stored (vis/redact.js); maxVis 3 keeps it off
+  // anonymous responses whatever the dial.
+  readLevel: { defaultVis: 3, maxVis: 3 },
   // The pins ACL. Stored because `pinsPublished` reads it, and withheld like every other ACL.
   pinsRead: { defaultVis: 0, maxVis: 0 },
   sources: { defaultVis: 0, maxVis: 0 },

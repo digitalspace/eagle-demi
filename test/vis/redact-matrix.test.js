@@ -162,6 +162,11 @@ test('redactForAccess', async (t) => {
     assert.strictEqual('complianceLead' in out, false, 'defaultVis 2 stays out of reach');
     assert.strictEqual('read' in out, false);
     assert.strictEqual('vis' in out, false);
+    assert.strictEqual('readLevel' in out, false, 'a level-2 grant does not make the holder signed-in staff');
+
+    // Not vacuous: real staff reading the same row get the level the holder was refused.
+    const staff = resolveAccess({ user: { sub: 'staff-sub-1', realm_access: { roles: ['staff'] } } });
+    assert.strictEqual(redactForAccess('projects', row, staff).readLevel, 'staff');
   });
 
   await t.test('the dial map is withheld from everyone below level 0', () => {
