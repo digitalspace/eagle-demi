@@ -168,9 +168,9 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@azure/cosmos@npm:^4.10.2":
-  version: 4.10.2
-  resolution: "@azure/cosmos@npm:4.10.2"
+"@azure/cosmos@npm:^4.10.3":
+  version: 4.10.3
+  resolution: "@azure/cosmos@npm:4.10.3"
   dependencies:
     "@azure/abort-controller": "npm:^2.1.2"
     "@azure/core-auth": "npm:^1.9.0"
@@ -183,7 +183,7 @@ __metadata:
     priorityqueuejs: "npm:^2.0.0"
     semaphore: "npm:^1.1.0"
     tslib: "npm:^2.8.1"
-  checksum: 10c0/01871fa91c640761a33a0a7666f118574d66342917adeaed4304365b65f950d379201fedfef16304bf0e8b60254f1402ca0d35244a2ddd2a89caccf5736e854e
+  checksum: 10c0/2901f18488eb3cc675ce20a323a7bb43cb09ab78cca0c3cd8583483dc01848944f930a7e3321ef6e2fb619771601299d7f1c34d8a3e4a3bf965cc30f480fc708
   languageName: node
   linkType: hard
 
@@ -2330,7 +2330,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "eagle-demi@workspace:."
   dependencies:
-    "@azure/cosmos": "npm:^4.10.2"
+    "@azure/cosmos": "npm:^4.10.3"
     "@azure/functions": "npm:^4.17.1"
     "@azure/identity": "npm:^4.14.1"
     "@azure/monitor-opentelemetry": "npm:^1.21.0"
