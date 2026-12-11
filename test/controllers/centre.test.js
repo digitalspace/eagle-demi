@@ -10,8 +10,9 @@ const kc = require('../../src/centre/keycloak-admin');
 const { APPS } = require('../../src/centre/catalog');
 const { mockRes } = require('../helpers/mock-res');
 const { useEnv } = require('../helpers/sync-out-eagle');
-const { applications, me } = require('../../src/controllers/centre');
+const { applications, me, isCentreUser } = require('../../src/controllers/centre');
 const { recordLogin } = require('../../src/controllers/eao-analytics');
+const { resolveAccess } = require('../../src/helpers/access-sql');
 
 // Two users the eagle-admin-console mapper gives the same preferred_username; only sub differs.
 const A = { preferred_username: 'Automated', sub: 'f8fb05eb-293b-408d-a2eb-b73851cdfcc8', azp: 'eagle-admin-console' };
@@ -99,17 +100,22 @@ test('on test every listed app launches at an https URL', async (t) => {
   }
 });
 
+const meUser = (roles, claims) => ({ sub: A.sub, preferred_username: 'ABC123@idir', name: 'A B', email: 'a@b.ca', realm_access: { roles }, ...claims });
 const callMe = async (roles, claims = {}) => {
   const res = mockRes();
-  await me({ user: { sub: A.sub, preferred_username: 'ABC123@idir', name: 'A B', email: 'a@b.ca', realm_access: { roles }, ...claims } }, res);
+  await me({ user: meUser(roles, claims) }, res);
   assert.strictEqual(res.statusCode, 200);
   return res.body;
 };
 const centreRoles = (...roles) => ({ resource_access: { 'epic-centre': { roles } } });
+const IDIR = { identity_provider: 'idir' };
+// A local Keycloak login: no IDIR claim or name.
+const LOCAL = { preferred_username: 'centre-local' };
 
 test('GET /centre/me without the read client derives capabilities from realm roles only', async () => {
-  assert.deepStrictEqual(await callMe([]),
-    { username: 'abc123@idir', name: 'A B', email: 'a@b.ca', capabilities: [], adminApps: [], userTypes: ['other-idir'] });
+  assert.deepStrictEqual(await callMe([]), {
+    username: 'abc123@idir', name: 'A B', email: 'a@b.ca', capabilities: [], adminApps: [], userTypes: ['other-idir'], searchLevel: 'public'
+  });
   assert.deepStrictEqual((await callMe(['staff'])).capabilities, ['ops']);
   assert.deepStrictEqual((await callMe(['demi-admin'])).capabilities, ['ops']);
   assert.deepStrictEqual((await callMe(['sysadmin'])).capabilities, ['ops', 'eagle-admin']);
@@ -129,6 +135,32 @@ test('GET /centre/me lists every administered app for the DST admin', async (t) 
   const body = await callMe(['ai_search_user']);
   assert.deepStrictEqual(body.capabilities, ['access-admin', 'dst-admin']);
   assert.deepStrictEqual(body.adminApps, APPS.filter(app => app.adminPath).map(app => app.name));
+  assert.strictEqual(body.searchLevel, 'public', 'Keycloak groups never raise the read level');
+});
+
+const LEVEL_NAMES = [undefined, 'admin', 'staff', 'idir', 'public'];
+const expectSearchLevel = async (roles, claims, expected) => {
+  const body = await callMe(roles, claims);
+  assert.strictEqual(body.searchLevel, expected);
+  assert.strictEqual(body.searchLevel, LEVEL_NAMES[resolveAccess({ user: meUser(roles, claims) }).level]);
+  assert.ok(!('accessLevel' in body), 'accessLevel names an app group on tiles, not this');
+};
+
+for (const [label, roles, expected] of [
+  ['sysadmin', ['sysadmin'], 'admin'],
+  ['demi-admin', ['demi-admin'], 'admin'],
+  ['staff', ['staff'], 'staff'],
+  ['compliance', ['compliance'], 'staff'],
+  ['an IDIR login with no role', [], 'idir']
+]) {
+  test(`GET /centre/me gives ${label} the search level ${expected}, the level data reads use`, () => expectSearchLevel(roles, IDIR, expected));
+}
+
+test('GET /centre/me gives a DEMI_CENTRE_LOCAL_USERS user with no recognised role the search level public', async (t) => {
+  config.centreLocalUsers.push(A.sub);
+  t.after(() => config.centreLocalUsers.pop());
+  assert.ok(isCentreUser({ ...meUser([], LOCAL), id: A.sub }), 'centreSession admits this user');
+  await expectSearchLevel(['offline_access'], LOCAL, 'public');
 });
 
 test('GET /centre/me grants ai-search from the epic-centre client role in the token', async (t) => {

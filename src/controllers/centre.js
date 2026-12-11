@@ -11,7 +11,7 @@ const kc = require('../centre/keycloak-admin');
 const model = require('../centre/access-model');
 const appLogins = require('../repositories/app-logins');
 const launchpadPrefs = require('../repositories/launchpad-prefs');
-const { canAdmin } = require('../helpers/access-sql');
+const { canAdmin, resolveAccess } = require('../helpers/access-sql');
 const { serverError } = require('../helpers/response');
 
 // keycloak-admin logs its own failures and gives each a numeric status; anything else is a fault here.
@@ -79,8 +79,12 @@ exports.applications = async (req, res) => {
   }
 };
 
+// Names the client shows for the read ladder; `accessLevel` already means an app group on tiles.
+const SEARCH_LEVELS = { 1: 'admin', 2: 'staff', 3: 'idir', 4: 'public' };
+
 exports.me = async (req, res) => {
   const user = req.user;
+  const searchLevel = SEARCH_LEVELS[resolveAccess(req).level];
   const roles = (user.realm_access && user.realm_access.roles) || [];
   const capabilities = [];
   if (canAdmin(roles)) capabilities.push('ops');
@@ -100,6 +104,6 @@ exports.me = async (req, res) => {
   const username = String(user.preferred_username || '').toLowerCase();
   return res.json({
     username, name: user.name || null, email: user.email || null, capabilities, adminApps,
-    userTypes: model.userTypes(groups)
+    userTypes: model.userTypes(groups), searchLevel
   });
 };
