@@ -42,8 +42,9 @@ const UNGATED = {
   'map-layers.js':
     'Layer descriptors and load records are operator data with no read[]: the map commit reads ' +
     'them with no caller, and the only routes, GET /admin/map/loads and /admin/map/loads/:id, run ' +
-    'requireMapAdmin inside their handlers (test/controllers/map-admin-loads.test.js). Its one read ' +
-    'of the projects container, liveProjectLevels, returns levels to the commit, never to a caller.',
+    'requireMapAdmin inside their handlers (test/controllers/map-admin-loads.test.js). Its reads ' +
+    'of the projects container, liveProjectLevels and trackProjectLinks, feed the commit, the ' +
+    'mapSettle sweeper and link.json, never a caller.',
   '_sql.js':
     'Not a repository. This is the shared query builder where visibilityFor is composed, so it is ' +
     'the thing the others are asserted to route through.',

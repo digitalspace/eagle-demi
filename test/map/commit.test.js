@@ -46,13 +46,20 @@ function world(t, { descriptor = {}, load = {}, built = report(10), rows = [row(
   });
   store.features.set(`${LAYER}:load-1:A`, { ...row('load-1', 'A'), read: ['staff'] });
   const seen = { removed: [], written: {}, enqueued: [], hooks: {} };
-  const files = { 'report.json': built, 'link.json': LINK };
+  // Keyed on the whole blob name, so a read of another layer or load finds nothing and throws.
+  const output = file => `${LAYER}/load-2/${file}`;
+  const files = { [output('report.json')]: built, [output('link.json')]: LINK };
+  const missing = key => new Error(`no build output ${key}`);
   t.mock.method(commit.storage, 'readJson', async (key) => {
+    if (!Object.hasOwn(files, key)) throw missing(key);
     const file = key.split('/').pop();
     if (seen.hooks[file]) await seen.hooks[file]();
-    return structuredClone(files[file]);
+    return structuredClone(files[key]);
   });
-  t.mock.method(commit.storage, 'readRows', async function* () { yield* structuredClone(rows); });
+  t.mock.method(commit.storage, 'readRows', async function* (key) {
+    if (key !== output('features.ndjson')) throw missing(key);
+    yield* structuredClone(rows);
+  });
   t.mock.method(commit.storage, 'writeJson', async (key, value) => { seen.written[key] = value; });
   t.mock.method(commit.storage, 'removeArchive', async (layer, loadId) => { seen.removed.push(`${layer}/${loadId}`); });
   t.mock.method(commit.storage, 'enqueueBuild', async (loadId) => { seen.enqueued.push(loadId); });

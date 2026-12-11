@@ -3,46 +3,15 @@
 // The commit for one `{loadId}` on `map-commit`: rules R1 to R5 in order. Every step is safe to repeat,
 // so a redelivered message finishes what a crashed one left.
 
-const crypto = require('node:crypto');
-const readline = require('node:readline');
-const { Readable } = require('node:stream');
 const mapLayers = require('../repositories/map-layers');
 const mapFeatures = require('../repositories/map-features');
-const { mapBlobs: store, archiveKey } = require('./tile-grants');
-const queueClient = require('../jobs/queue-client');
+const { storage, settleLoad: settle, startRebuild, buildKey, iso, ROW_BATCH } = require('./deliveries');
 const audit = require('../utils/audit');
 const { logger } = require('../utils/logger');
 const settings = require('./settings');
 
-const FINISHED = new Set(['committed', 'refused', 'failed', 'superseded']);
+const FINISHED = new Set(settings.FINISHED);
 const WARNINGS_CAP = 1000;
-const ROW_BATCH = 500;
-
-/** Blob and queue reach, one object so tests can stub it. Keys follow the build job (`map-build/job.py`). */
-const storage = {
-  async readJson(key) {
-    return JSON.parse((await store(settings.BUILDS_CONTAINER).getBuffer(key)).toString('utf8'));
-  },
-  async *readRows(key) {
-    const lines = readline.createInterface({ input: await store(settings.BUILDS_CONTAINER).getObjectStream(key), crlfDelay: Infinity });
-    for await (const line of lines) if (line.trim()) yield JSON.parse(line);
-  },
-  async writeJson(key, value) {
-    await store(settings.BUILDS_CONTAINER).putObjectStream(key, Readable.from([Buffer.from(JSON.stringify(value))]), 'application/json');
-  },
-  removeArchive(layer, loadId) {
-    return store(settings.TILES_CONTAINER).removeObject(archiveKey(layer, loadId));
-  },
-  async enqueueBuild(loadId) {
-    const name = settings.map.storageAccount ? settings.BUILD_QUEUE : '';
-    // Plain JSON text: host.json `messageEncoding: "none"`, and the job reads text.
-    await queueClient.queueClientFor({ name, setting: 'MAP_STORAGE_ACCOUNT', feature: 'map rebuild' })
-      .sendMessage(JSON.stringify({ loadId }));
-  }
-};
-
-const buildKey = (load, file) => `${load.layer}/${load.loadId}/${file}`;
-const iso = ms => new Date(ms).toISOString();
 
 /** The report as kept on the load record, warnings capped. */
 function summaryOf(report) {
@@ -59,15 +28,6 @@ function summaryOf(report) {
     warningCount: warnings.length,
     warnings: warnings.slice(0, WARNINGS_CAP)
   };
-}
-
-function settle(load, status, fields, now) {
-  const operations = [
-    { op: 'set', path: '/status', value: status },
-    { op: 'set', path: '/finishedAt', value: iso(now) },
-    ...Object.entries(fields).map(([key, value]) => ({ op: 'set', path: `/${key}`, value }))
-  ];
-  return mapLayers.patchLoad(load.loadId, operations);
 }
 
 function auditLoad(load, action, detail = {}) {
@@ -102,24 +62,15 @@ async function narrowedProjects(link) {
 }
 
 /** A new load from the same scanned source with today's levels; any failure throws before this load changes. */
-async function startRebuild(load, link, levelOf, now) {
-  const loadId = crypto.randomUUID();
+function rebuildAtLiveLevels(load, link, levelOf, now) {
   const projects = Object.fromEntries(Object.entries(link.projects)
     .map(([trackId, p]) => [trackId, { ...p, level: levelOf(p.projectId) }]));
-  const rebuild = { loadId, layer: load.layer };
-  await storage.writeJson(buildKey(rebuild, 'link.json'), { ...link, projects });
-  await mapLayers.createLoad({
-    ...rebuild, status: 'building', startedAt: iso(now), digest: load.digest ?? null, rebuildOf: load.loadId, attempts: 0,
-    // Same source, same row count: an approved shrink must still pass the guard.
-    allowShrink: load.allowShrink === true, uploadedBy: load.uploadedBy ?? null
-  });
-  await storage.enqueueBuild(loadId);
-  return loadId;
+  return startRebuild(load, { ...link, projects }, now);
 }
 
 async function writeRows(load) {
   let batch = [];
-  for await (const row of storage.readRows(buildKey(load, 'features.ndjson'))) {
+  for await (const row of storage.readRows(buildKey(load.layer, load.loadId, 'features.ndjson'))) {
     batch.push(...mapFeatures.storedRowsOf(row, load.layer, load.loadId));
     if (batch.length >= ROW_BATCH) {
       await mapFeatures.upsertRows(load.layer, batch);
@@ -151,10 +102,10 @@ async function writeAndFlip(load, leased, report, now) {
   const invalidGeometry = await markInvalidGeometry(load);
   await mapLayers.patchLoad(load.loadId, [{ op: 'set', path: '/counts/invalidGeometry', value: invalidGeometry }]);
 
-  const link = await storage.readJson(buildKey(load, 'link.json'));
+  const link = await storage.readJson(buildKey(load.layer, load.loadId, 'link.json'));
   const { live, narrowed } = await narrowedProjects(link);
   if (narrowed.length) {
-    const rebuildId = await startRebuild(load, link, live, now);
+    const rebuildId = await rebuildAtLiveLevels(load, link, live, now);
     await settle(load, 'superseded', { reason: { code: 'project-narrowed', message: `rebuilt as ${rebuildId}` }, rebuiltAs: rebuildId }, now);
     await releaseLease(leased);
     logger.info('[map] load superseded by a rebuild', { loadId: load.loadId, rebuildId, narrowed: narrowed.map(p => p.projectId) });
@@ -184,7 +135,7 @@ async function commitUnderLease(load, descriptor, now) {
   const leased = await mapLayers.replaceDescriptor({
     ...descriptor, commitLoad: load.loadId, commitLeaseUntil: iso(now + settings.COMMIT_LEASE_MS)
   });
-  const report = await storage.readJson(buildKey(load, 'report.json'));
+  const report = await storage.readJson(buildKey(load.layer, load.loadId, 'report.json'));
   await mapLayers.patchLoad(load.loadId, [
     { op: 'set', path: '/status', value: 'committing' },
     { op: 'set', path: '/attempts', value: (load.attempts || 0) + 1 },

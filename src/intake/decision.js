@@ -39,6 +39,16 @@ function decide(result) {
   return { status: 'rejected', reason: match ? match[1] : 'unknown-result' };
 }
 
+/**
+ * The UTC calendar month holding `now`, as `{ from, to }` date-only bounds for the scanned-bytes sums.
+ * Date-only: Defender writes 7 fraction digits, which sort below a `.000Z` bound.
+ */
+function monthBounds(now) {
+  const at = new Date(now);
+  const start = offset => new Date(Date.UTC(at.getUTCFullYear(), at.getUTCMonth() + offset, 1)).toISOString().slice(0, 10);
+  return { from: start(0), to: start(1) };
+}
+
 /** `photo.JPG` -> `jpg`; empty for no name or no extension. */
 const extensionOf = name => path.extname(String(name || '')).slice(1).toLowerCase();
 
@@ -54,5 +64,6 @@ function isUpdateImage({ head, size, contentType, extensions }) {
 }
 
 module.exports = {
-  decide, extensionOf, isUpdateImage, UPLOAD_LINK_SECONDS, MAX_SCAN_BYTES, UPDATE_IMAGE_MAX_BYTES, IMAGE_HEAD_BYTES
+  decide, monthBounds, extensionOf, isUpdateImage, UPLOAD_LINK_SECONDS, MAX_SCAN_BYTES, UPDATE_IMAGE_MAX_BYTES,
+  IMAGE_HEAD_BYTES
 };

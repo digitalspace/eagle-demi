@@ -74,6 +74,22 @@ async function markInvalid(layer, ids) {
   if (result.failed > 0) throw new Error(`[map] ${result.failed} validity marks failed for ${layer}`);
 }
 
+/** Up to `max` row ids of one load, for the sweeper's row cleanup (split rows included). */
+async function rowIdsOfLoad(layer, loadId, max) {
+  const spec = {
+    query: 'SELECT VALUE c.id FROM c WHERE c.layer = @layer AND c.loadId = @loadId',
+    parameters: [{ name: '@layer', value: layer }, { name: '@loadId', value: loadId }]
+  };
+  return (await cosmos.query(CONTAINER, spec, { partitionKey: layer, maxItemCount: max })).items;
+}
+
+/** Deletes the rows; throws when any delete failed, so the next sweep tick tries again. */
+async function deleteRows(layer, ids) {
+  const operations = ids.map(id => ({ operationType: 'Delete', partitionKey: layer, id }));
+  const result = await cosmos.bulkVerified(CONTAINER, operations);
+  if (result.failed > 0) throw new Error(`[map] ${result.failed} of ${ids.length} row deletes failed for ${layer}`);
+}
+
 /** Does the caller hold the map entitlement (`requiredMapLevel`) this layer descriptor asks for? */
 function mayReadLayer(descriptor, mapAccess) {
   const required = descriptor.requiredMapLevel || 0;
@@ -235,6 +251,8 @@ module.exports = {
   upsertRows,
   invalidGeometries,
   markInvalid,
+  rowIdsOfLoad,
+  deleteRows,
   featureBySourceId,
   projectFeatures,
   intersecting

@@ -7,9 +7,9 @@
 
 const config = require('../config');
 const { logger } = require('../utils/logger');
-const { moveToQuarantine } = require('./blobs');
+const { moveToQuarantine, readScan } = require('./blobs');
 const { applyScanResult, rejectUnscannable, objectKeyFor } = require('./handler');
-const { UPLOAD_LINK_SECONDS, MAX_SCAN_BYTES } = require('./decision');
+const { UPLOAD_LINK_SECONDS, monthBounds } = require('./decision');
 
 const HOUR_MS = 60 * 60 * 1000;
 const GIB = 1073741824;
@@ -21,19 +21,12 @@ const UPLOAD_GRACE_MS = (UPLOAD_LINK_SECONDS + 5 * 60) * 1000;
 // An abandoned row's link stays valid; the extra hour covers ticks that ran late or failed.
 const LATE_UPLOAD_WINDOW_MS = UPLOAD_GRACE_MS + HOUR_MS;
 const NO_UPLOAD = 'no-upload';
-const RESULT_TAG = 'Malware Scanning scan result';
-const TIME_TAG = 'Malware Scanning scan time UTC';
 
 let resultKeyLogged = false;
 
 /** Log the current UTC calendar month's scanned bytes. Plain text: the alerts parse the message only. */
 async function logMonthToDate(store, now) {
-  const at = new Date(now);
-  // Date-only bounds: Defender writes 7 fraction digits, which sort below a `.000Z` bound.
-  const monthStart = (offset) =>
-    new Date(Date.UTC(at.getUTCFullYear(), at.getUTCMonth() + offset, 1)).toISOString().slice(0, 10);
-  const from = monthStart(0);
-  const to = monthStart(1);
+  const { from, to } = monthBounds(now);
   const scannedBytes = await store.scannedBytesBetween(from, to);
   const capBytes = config.intake.capGBPerMonth * GIB;
   logger.info(`[intake] month-to-date scannedBytes=${scannedBytes} capBytes=${capBytes}`);
@@ -110,55 +103,41 @@ async function quarantineLateUploads({ store, blobs }, now) {
   return summary;
 }
 
-/** The tag named `name`, matched case-insensitively, as `{ key, value }`, or null. */
-function findTag(tags, name) {
-  const key = Object.keys(tags).find(k => k.toLowerCase() === name.toLowerCase());
-  return key === undefined ? null : { key, value: tags[key] };
-}
-
 /** Read one pending row's scan result and apply it. Anything that throws leaves the row pending. */
 async function pollRow(row, deps, summary, now) {
   try {
     // The quarantine identity: the app identity cannot even stat a blob not yet tagged clean.
-    const client = deps.blobs.quarantine();
-    const stat = await client.statObject(row.id);
-    if (!stat) {
+    const scan = await readScan(deps.blobs.quarantine(), row.id);
+    if (scan.state === 'missing') {
       // An unparsable createdAt waits for the timeout pass rather than rejecting early.
       const linkExpired = now - Date.parse(row.createdAt) >= UPLOAD_GRACE_MS;
       if (linkExpired) await sweepRow(row, deps, summary);
       else summary.notUploaded += 1;
       return;
     }
-    if (stat.size > MAX_SCAN_BYTES) {
+    if (scan.state === 'too-large') {
       summary[await rejectUnscannable(row, 'too-large', deps)] += 1;
       return;
     }
-    const tags = await client.getTags(row.id);
-    const result = tags && findTag(tags, RESULT_TAG);
-    if (!result) {
+    if (scan.state === 'awaiting') {
       summary.awaiting += 1;
       return;
     }
     if (!resultKeyLogged) {
       resultKeyLogged = true;
       // Names only, never values: shows the exact keys Defender writes, which its docs do not give.
-      logger.info('[intake] scan result tag key', { key: result.key, keys: Object.keys(tags) });
+      logger.info('[intake] scan result tag key', { key: scan.result.key, keys: Object.keys(scan.tags) });
     }
-
-    const time = findTag(tags, TIME_TAG);
-    const scannedAt = Date.parse(time ? time.value : '');
-    const blobAt = stat.lastModified ? new Date(stat.lastModified).getTime() : NaN;
-    // A clean tag older than the bytes is for an overwritten upload; the new bytes get their own scan.
-    if (!(scannedAt >= blobAt)) {
+    if (scan.state === 'stale') {
       summary.awaiting += 1;
-      logger.warn(Number.isNaN(scannedAt) ? '[intake] scan time unreadable' : '[intake] scan older than blob', {
-        documentId: row.id, scanTime: time ? time.value : null, lastModified: stat.lastModified || null
+      logger.warn(scan.unreadable ? '[intake] scan time unreadable' : '[intake] scan older than blob', {
+        documentId: row.id, scanTime: scan.scanTime, lastModified: scan.stat.lastModified || null
       });
       return;
     }
 
     const outcome = await applyScanResult(row, {
-      result: result.value, scannedAt: new Date(now).toISOString(), eTag: stat.etag, malwareNames: []
+      result: scan.result.value, scannedAt: new Date(now).toISOString(), eTag: scan.stat.etag, malwareNames: []
     }, deps);
     summary[outcome] += 1;
   } catch (err) {

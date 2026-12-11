@@ -4,15 +4,13 @@
 // registered with authMiddleware alone still refuses a caller who is not a map admin.
 
 const mapLayers = require('../../repositories/map-layers');
-const { requireMapAdmin } = require('../../map/access');
+const { mapAdminOnly } = require('../../map/access');
 const { LAYERS, LOAD_ID } = require('../../map/settings');
 const { serverError } = require('../../helpers/response');
 
 const LIST_PARAMS = new Set(['layer', 'pageSize', 'continuationToken']);
 const DEFAULT_PAGE_SIZE = 50;
 const MAX_PAGE_SIZE = 100;
-
-const mapAdminOnly = handler => (req, res) => requireMapAdmin(req, res, () => handler(req, res));
 
 function listQuery(query) {
   const unknown = Object.keys(query).find(key => !LIST_PARAMS.has(key));

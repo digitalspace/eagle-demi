@@ -3,7 +3,6 @@
 // GET /map/layers (the manifest) and GET /map/features/:layer/:id. A layer missing from
 // ENRICHMENT_SOURCES answers as if it did not exist.
 
-const config = require('../../config');
 const mapLayers = require('../../repositories/map-layers');
 const mapFeatures = require('../../repositories/map-features');
 const { hiddenProjectIdsFor } = require('../../repositories/parent-gate');
@@ -11,14 +10,13 @@ const { resolveAccess, TIER } = require('../../helpers/access-sql');
 const { redactForAccess } = require('../../vis/redact');
 const { serverError } = require('../../helpers/response');
 const { mapAccessOf } = require('../../map/access');
-const { LAYERS } = require('../../map/settings');
+const { LAYERS, isListed } = require('../../map/settings');
 const { archiveLink } = require('../../map/tile-grants');
 const audit = require('../../utils/audit');
 
 const NO_STORE = 'private, no-store';
 const NO_MAP_ENTITLEMENT = Object.freeze({ level: 0, consultation: false, admin: false });
 
-const isListed = layer => Object.hasOwn(LAYERS, layer) && config.enrichmentSources.includes(layer);
 const refusedParam = req => Object.keys(req.query || {})[0];
 
 /** Staff archives go to unscoped callers at level 2 or narrower; a project-scoped key or an IDIR-only login gets none. */

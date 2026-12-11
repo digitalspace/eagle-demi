@@ -9,7 +9,7 @@ Checks that every function an app setting turns on is registered on
 demi-api-fc-<env>. Read only: it lists setting NAMES (never values) and the
 registered functions, and changes nothing.
 
-api/index.js registers these functions only when their setting is not empty, and
+api/index.js and api/map.js register these functions only when their setting is not empty, and
 the host reads that at startup. A setting added by an infra deploy shows up
 only after the next API code deploy, so this check names the re-run to do.
 
@@ -33,7 +33,7 @@ if ! demi_azure_env "$ENVIRONMENT"; then
 fi
 APP="demi-api-fc-${ENVIRONMENT}"
 
-# Setting=function, one row per guarded registration in api/index.js.
+# Setting=function, one row per guarded registration in api/index.js and api/map.js.
 # test/scripts/check-api-functions.test.js compares this table with the code.
 GUARDED=(
   RECONCILE_SCHEDULE=reconcileEagle
@@ -54,6 +54,8 @@ GUARDED=(
   STORE_SYNC_SCHEDULE=storeSync
   STORE_SYNC_FULL_SCHEDULE=storeSyncFull
   CENTRE_SSL_CHECK_SCHEDULE=centreSslRun
+  MAP_SETTLE_SCHEDULE=mapSettle
+  MAP_COMMIT_QUEUE=mapCommitWorker
 )
 
 # The settings change restarts the host; wait until it serves again before reading what it registered.
