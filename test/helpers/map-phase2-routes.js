@@ -1,0 +1,17 @@
+'use strict';
+
+// Map routes served only on dev and test: [method, route path, a URL that path matches].
+module.exports = [
+  ['get', '/map/layers', '/api/map/layers'],
+  ['get', '/map/features/:layer/:id', '/api/map/features/eao-project-features/src-1'],
+  ['post', '/map/whats-here', '/api/map/whats-here'],
+  ['get', '/map/catalogue/:objectName/min-zoom', '/api/map/catalogue/WHSE_TEST.SAMPLE_LAYER/min-zoom'],
+  ['get', '/map/catalogue/:objectName/nearest', '/api/map/catalogue/WHSE_TEST.SAMPLE_LAYER/nearest?lon=-123&lat=49'],
+  ['get', '/map/catalogue/:objectName/features/:featureId/bounds', '/api/map/catalogue/WHSE_TEST.SAMPLE_LAYER/features/7/bounds'],
+  ['post', '/map/catalogue/identify', '/api/map/catalogue/identify'],
+  ['get', '/projects/:id/map-features', '/api/projects/1001/map-features'],
+  ['post', '/admin/map/layers/:key/deliveries', '/api/admin/map/layers/eao-project-features/deliveries'],
+  ['post', '/admin/map/layers/:key/rebuild', '/api/admin/map/layers/eao-project-features/rebuild'],
+  ['get', '/admin/map/loads', '/api/admin/map/loads'],
+  ['get', '/admin/map/loads/:id', '/api/admin/map/loads/load-1']
+];

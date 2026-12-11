@@ -11357,6 +11357,507 @@ paths:
         '403':
           description: Forbidden. The caller holds no staff or admin role.
 
+  /api/map/layers:
+    get:
+      summary: Hosted map layers and their tile links
+      description: >-
+        Routed only when `ENVIRONMENT` is `dev` or `test`; elsewhere every caller gets the router's 404.
+        Signed-in staff (`authMiddleware`). One entry per layer in `ENRICHMENT_SOURCES` with a committed
+        version whose map entitlement the caller holds; consultation areas are left out, not marked, for a
+        caller without consultation access. A project-scoped key or a caller above level 2 gets an empty
+        list. A staff caller gets a read-only archive link valid for 60 minutes. Each call that hands out a
+        link writes one `map.tiles.grant` audit event. No query parameters.
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      responses:
+        '200':
+          description: The manifest. `Cache-Control` is `private, no-store`.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  layers:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        layer: { type: string, enum: [eao-project-features, pip-consultation-areas] }
+                        version: { type: string, description: The load id of the current version. }
+                        status:
+                          type: string
+                          enum: [ready, empty, rebuilding]
+                          description: >-
+                            `empty`: the version holds no row the archive may show. `rebuilding`: the
+                            archive holds a project now hidden from the caller, so no link until it is rebuilt.
+                        url: { type: string, nullable: true, description: Read-only PMTiles link; only when `ready`. }
+                        expiresAt: { type: string, format: date-time, nullable: true }
+                        bounds: { type: array, nullable: true, items: { type: number } }
+                        minZoom: { type: integer, nullable: true }
+                        maxZoom: { type: integer, nullable: true }
+                        sourceLayers: { type: array, items: { type: string } }
+                        sourceUpdatedAt: { type: string, format: date-time, nullable: true }
+                        loadedAt: { type: string, format: date-time, nullable: true }
+        '400':
+          description: A query parameter was sent.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Forbidden. The caller holds no staff or admin role.
+        '404':
+          description: Not routed in this environment.
+
+  /api/map/features/{layer}/{id}:
+    get:
+      summary: One hosted map feature
+      description: >-
+        Routed only when `ENVIRONMENT` is `dev` or `test`. Signed-in staff (`authMiddleware`). The row's
+        `read[]` and its project's live access both apply, then the field redactor. A consultation area
+        needs consultation access; a read that returns `contacts` writes one `map.contacts.read` audit
+        event. No query parameters.
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: layer
+          in: path
+          required: true
+          schema: { type: string, enum: [eao-project-features, pip-consultation-areas] }
+        - name: id
+          in: path
+          required: true
+          description: The feature's source id, the archive's feature `id` property.
+          schema: { type: string }
+      responses:
+        '200':
+          description: The feature, redacted for the caller. `Cache-Control` is `private, no-store`.
+          content:
+            application/json:
+              schema: { type: object }
+        '400':
+          description: A query parameter was sent.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Forbidden. The caller holds no staff or admin role.
+        '404':
+          description: >-
+            Unknown or unlisted layer, no such feature, a row the caller cannot read, a consultation area
+            without consultation access, or not routed in this environment.
+
+  /api/map/whats-here:
+    post:
+      summary: Features at a selection
+      description: >-
+        Routed only when `ENVIRONMENT` is `dev` or `test`. Signed-in staff (`authMiddleware`); a
+        project-scoped key or a caller above level 2 gets 403 before any read. A read sent as POST because
+        the body holds geometry; it writes nothing. Each target answers on its own, so one failure never
+        fails the others. Matches carry no geometry and no contacts; the detail is
+        `GET /api/map/features/{layer}/{id}`. No query parameters.
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [selections]
+              properties:
+                selections:
+                  type: array
+                  minItems: 1
+                  maxItems: 50
+                  description: >-
+                    Each is exactly `{layer, id}` (a hosted feature by source id) or exactly `{geometry}` (a
+                    Polygon lasso, one ring, 3 to 500 vertices, `[lon, lat]`). A clockwise ring is turned
+                    counter-clockwise.
+                  items: { type: object }
+                layers:
+                  type: array
+                  description: Hosted layer keys to search.
+                  items: { type: string, enum: [eao-project-features, pip-consultation-areas] }
+                catalogue:
+                  type: array
+                  maxItems: 5
+                  description: BC Geographic Warehouse `SCHEMA.OBJECT` names to search.
+                  items: { type: string }
+      responses:
+        '200':
+          description: Matches per target. `Cache-Control` is `private, no-store`.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  layers:
+                    type: array
+                    description: A hosted target the caller may not use is left out, not marked.
+                    items:
+                      type: object
+                      properties:
+                        layer: { type: string }
+                        status: { type: string, enum: [ok, too-many, timeout, error] }
+                        features: { type: array, items: { type: object } }
+                  catalogue:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        objectName: { type: string }
+                        status: { type: string, enum: [ok, too-many, timeout, error] }
+                        features: { type: array, items: { type: object } }
+                  unavailableSelections:
+                    type: array
+                    description: >-
+                      Indexes of `{layer, id}` selections that are missing, on a layer the caller may not
+                      use, or hidden from the caller. All four look the same.
+                    items: { type: integer }
+        '400':
+          description: A query parameter was sent, or the body is invalid (more than 50 selections, no target, an unknown key).
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Forbidden. Not a staff caller, a project-scoped key, or a caller above level 2.
+        '404':
+          description: Not routed in this environment.
+
+  /api/map/catalogue/{objectName}/min-zoom:
+    get:
+      summary: Lowest zoom a BC Geographic Warehouse layer draws at
+      description: >-
+        Routed only when `ENVIRONMENT` is `dev` or `test`. Signed-in staff (`authMiddleware`). The browser
+        cannot ask the warehouse itself, which sends no CORS headers. No query parameters.
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: objectName
+          in: path
+          required: true
+          description: A warehouse `SCHEMA.OBJECT` name.
+          schema: { type: string }
+      responses:
+        '200':
+          description: '`{ minZoom }`. `Cache-Control` is `private, max-age=604800`.'
+        '400':
+          description: A query parameter was sent, or the object name is invalid.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Forbidden. The caller holds no staff or admin role.
+        '404':
+          description: Not routed in this environment.
+        '502':
+          description: The warehouse did not answer.
+        '504':
+          description: The warehouse timed out.
+
+  /api/map/catalogue/{objectName}/nearest:
+    get:
+      summary: Bounds of the warehouse feature nearest a point
+      description: >-
+        Routed only when `ENVIRONMENT` is `dev` or `test`. Signed-in staff (`authMiddleware`).
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: objectName
+          in: path
+          required: true
+          schema: { type: string }
+        - name: lon
+          in: query
+          required: true
+          schema: { type: number, minimum: -180, maximum: 180 }
+        - name: lat
+          in: query
+          required: true
+          schema: { type: number, minimum: -90, maximum: 90 }
+      responses:
+        '200':
+          description: '`{ bounds }`. `Cache-Control` is `private, max-age=86400`.'
+        '400':
+          description: An unknown parameter, `lon` or `lat` missing or out of range, or an invalid object name.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Forbidden. The caller holds no staff or admin role.
+        '404':
+          description: No feature near the point, or not routed in this environment.
+        '502':
+          description: The warehouse did not answer.
+        '504':
+          description: The warehouse timed out.
+
+  /api/map/catalogue/{objectName}/features/{featureId}/bounds:
+    get:
+      summary: Bounds of one warehouse feature
+      description: >-
+        Routed only when `ENVIRONMENT` is `dev` or `test`. Signed-in staff (`authMiddleware`). No query
+        parameters.
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: objectName
+          in: path
+          required: true
+          schema: { type: string }
+        - name: featureId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: '`{ bounds }`. `Cache-Control` is `private, max-age=86400`.'
+        '400':
+          description: A query parameter was sent, or an invalid object name or feature id.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Forbidden. The caller holds no staff or admin role.
+        '404':
+          description: No such feature, or not routed in this environment.
+        '502':
+          description: The warehouse did not answer.
+        '504':
+          description: The warehouse timed out.
+
+  /api/map/catalogue/identify:
+    post:
+      summary: Warehouse features under a click
+      description: >-
+        Routed only when `ENVIRONMENT` is `dev` or `test`. Signed-in staff (`authMiddleware`). A read sent
+        as POST because the body holds the layer list and box; it writes nothing. One result per layer, so
+        a slow layer does not fail the others.
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [objectNames, bbox]
+              properties:
+                objectNames:
+                  type: array
+                  minItems: 1
+                  maxItems: 10
+                  items: { type: string, description: A warehouse `SCHEMA.OBJECT` name. }
+                bbox:
+                  type: array
+                  minItems: 4
+                  maxItems: 4
+                  description: '`[west, south, east, north]` in degrees, at most 1 degree each way.'
+                  items: { type: number }
+      responses:
+        '200':
+          description: One result per layer. `Cache-Control` is `private, no-store`.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  results:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        objectName: { type: string }
+                        status: { type: string, enum: [ok, timeout, error] }
+                        feature: { type: object, nullable: true }
+        '400':
+          description: An unknown body key, a bad layer list, or a box that is invalid or too wide.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Forbidden. The caller holds no staff or admin role.
+        '404':
+          description: Not routed in this environment.
+
+  /api/projects/{id}/map-features:
+    get:
+      summary: One project's map footprints and components
+      description: >-
+        Routed only when `ENVIRONMENT` is `dev` or `test`. Signed-in staff (`authMiddleware`). The current
+        version's `eao-project-features` rows for the project, each with its bbox; geometry only with
+        `geometry=true`. Rows of a project the caller cannot read are never returned.
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: DEMI project id, or an Eagle ObjectId as `GET /api/projects/{id}` takes it.
+          schema: { type: string }
+        - name: geometry
+          in: query
+          required: false
+          schema: { type: string, enum: ['true', 'false'] }
+      responses:
+        '200':
+          description: '`{ projectId, features }`, redacted for the caller. `Cache-Control` is `private, no-store`.'
+        '400':
+          description: An unknown parameter, or `geometry` other than `true` or `false`.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Forbidden. The caller holds no staff or admin role.
+        '404':
+          description: >-
+            `ENRICHMENT_SOURCES` does not list `eao-project-features`, the project is missing or not
+            readable, or not routed in this environment.
+
+  /api/admin/map/layers/{key}/deliveries:
+    post:
+      summary: Start a map layer delivery
+      description: >-
+        Routed only when `ENVIRONMENT` is `dev` or `test`. Map admins only (`MAP/ADMIN`,
+        `CENTRE/SUPER_USER` or `sysadmin`); the handler checks this itself. Creates a load in `scanning`
+        and returns a 15-minute write-only link the browser PUTs the GeoPackage to (`x-ms-blob-type:
+        BlockBlob`). The upload is virus scanned and settled on a timer. Writes one `map.delivery.create`
+        audit event.
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: key
+          in: path
+          required: true
+          schema: { type: string, enum: [eao-project-features, pip-consultation-areas] }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [fileName, size]
+              properties:
+                fileName: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,199}\.gpkg$' }
+                size: { type: integer, minimum: 1, maximum: 2147483648 }
+                allowShrink: { type: boolean, description: "Let this load commit with under 90 percent of the current version's rows; without it such a load is refused." }
+      responses:
+        '201':
+          description: '`{ loadId, uploadUrl, expiresAt }`. `Cache-Control` is `private, no-store`.'
+        '400':
+          description: The body is invalid.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Forbidden. Not a map admin.
+        '404':
+          description: Unknown layer, a layer missing from `ENRICHMENT_SOURCES` (no load is created), or not routed in this environment.
+        '503':
+          description: '`MAP_STORAGE_ACCOUNT` is not set.'
+
+  /api/admin/map/layers/{key}/rebuild:
+    post:
+      summary: Rebuild a map layer from a kept delivery
+      description: >-
+        Routed only when `ENVIRONMENT` is `dev` or `test`. Map admins only; the handler checks this itself.
+        Starts a new load built from the kept delivery of `loadId`, by default the current version. A
+        rollback is a rebuild from an older load. Writes one `map.layer.rebuild` audit event.
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: key
+          in: path
+          required: true
+          schema: { type: string, enum: [eao-project-features, pip-consultation-areas] }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                loadId: { type: string, pattern: '^[A-Za-z0-9-]{1,64}$' }
+                allowShrink: { type: boolean, default: false }
+      responses:
+        '202':
+          description: '`{ loadId, rebuildOf }`. `Cache-Control` is `private, no-store`.'
+        '400':
+          description: The body is invalid.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Forbidden. Not a map admin.
+        '404':
+          description: Unknown or unlisted layer, a load that is unknown or of another layer, or not routed in this environment.
+        '409':
+          description: A load of the layer is `scanning`, `building` or `committing`, the layer has no current version, or the load has no kept delivery.
+        '503':
+          description: '`MAP_STORAGE_ACCOUNT` is not set.'
+
+  /api/admin/map/loads:
+    get:
+      summary: List map loads
+      description: >-
+        Routed only when `ENVIRONMENT` is `dev` or `test`. Map admins only; the handler checks this itself.
+        Newest first.
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: layer
+          in: query
+          required: false
+          schema: { type: string, enum: [eao-project-features, pip-consultation-areas] }
+        - name: pageSize
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+        - name: continuationToken
+          in: query
+          required: false
+          schema: { type: string }
+      responses:
+        '200':
+          description: '`{ items, continuationToken }`. `Cache-Control` is `private, no-store`.'
+        '400':
+          description: An unknown parameter, an unknown layer, or `pageSize` out of range.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Forbidden. Not a map admin.
+        '404':
+          description: Not routed in this environment.
+
+  /api/admin/map/loads/{id}:
+    get:
+      summary: One map load with its build report
+      description: >-
+        Routed only when `ENVIRONMENT` is `dev` or `test`. Map admins only; the handler checks this itself.
+        The load record with its report summary (warnings capped at 1,000).
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: The load. `Cache-Control` is `private, no-store`.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Forbidden. Not a map admin.
+        '404':
+          description: A bad or unknown load id, or not routed in this environment.
+
 components:
   securitySchemes:
     ApiKeyAuth:
