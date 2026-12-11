@@ -8,7 +8,7 @@ const assert = require('node:assert');
 const fs = require('fs');
 const path = require('path');
 const { resourceBlock, withoutLineComments } = require('../helpers/bicep-resource');
-const { moduleBlock, settingValue, boolParam } = require('../helpers/bicep-module');
+const { moduleBlock, settingValue, stringParam, boolParam } = require('../helpers/bicep-module');
 const { cosmosContainer } = require('../helpers/cosmos-bicep');
 
 const ROOT = path.join(__dirname, '..', '..');
@@ -79,6 +79,15 @@ test('deployMap, not deployEnrichment, gates the map store, containers and job',
     assert.match(cosmosContainer(name), /= if \(deployMap\) \{/, `${name} is gated on deployMap`);
   }
   assert.match(MAIN, /^var deployMapBuildJob = deployMap && !empty\(apiFlexSubnetId\) && !empty\(mapBuildJobImage\)$/m);
+});
+
+// On test the shared subnet and the intake one are both full, so the map endpoint has its own.
+test('the map endpoint reads its own subnet param, which test sets to snet-demi-pe-test', () => {
+  assert.match(moduleBlock(MAIN, './modules/map-store.bicep'),
+    /^\s+peSubnetId: empty\(mapPrivateEndpointSubnetId\) \? privateEndpointSubnetId : mapPrivateEndpointSubnetId$/m);
+  const subnet = stringParam(TEST_PARAMS, 'mapPrivateEndpointSubnetId', '');
+  assert.match(subnet, /\/subnets\/snet-demi-pe-test$/);
+  assert.strictEqual(subnet, stringParam(TEST_PARAMS, 'documentPrivateEndpointSubnetId', ''));
 });
 
 // The job reads only local vars and the composed account name, so an application-only run writes

@@ -245,6 +245,8 @@ param centreSslRecipients = ''
 // apply stops at the job identity's grants until scripts/bootstrap-infra.sh is rerun.
 param deployMap = true
 param mapScanCapGBPerMonth = 5
+// The privateEndpoint subnet the intake endpoint uses is full too.
+param mapPrivateEndpointSubnetId = '/subscriptions/7897ceb1-9a86-4639-87d7-7f9ff67142b3/resourceGroups/c4b0a8-test-networking/providers/Microsoft.Network/virtualNetworks/c4b0a8-test-vwan-spoke/subnets/snet-demi-pe-test'
 param mapFrontendOrigins = [
   centreTestSite
 ]

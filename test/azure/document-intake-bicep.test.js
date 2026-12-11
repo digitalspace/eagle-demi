@@ -143,7 +143,7 @@ const subnet = (name) => '/subscriptions/7897ceb1-9a86-4639-87d7-7f9ff67142b3/re
   `/providers/Microsoft.Network/virtualNetworks/c4b0a8-test-vwan-spoke/subnets/${name}`;
 
 // The shared endpoint subnet on test is full; moving the shared param would move four live endpoints.
-test('the intake and documents endpoints have their own subnets and no other endpoint moves', async (t) => {
+test('the intake, documents and map endpoints have their own subnets and no other endpoint moves', async (t) => {
   await t.test('test puts the intake endpoint on the privateEndpoint subnet', () => {
     assert.ok(TEST_PARAMS.includes(`param intakePrivateEndpointSubnetId = '${subnet('privateEndpoint')}'\n`));
     assert.ok(TEST_PARAMS.includes(`param privateEndpointSubnetId = '${subnet('c4b0a8-test-cond-ext-pe-subnet')}'\n`));
@@ -167,9 +167,13 @@ test('the intake and documents endpoints have their own subnets and no other end
     assert.doesNotMatch(PROD_PARAMS, /^param documentPrivateEndpointSubnetId\b/m);
   });
 
+  // Exempt by module, not by param name, so a new module that borrows an own-subnet param lands here.
   await t.test('every other endpoint still reads privateEndpointSubnetId', () => {
-    const others = [...MAIN.matchAll(/^\s+peSubnetId: (.+)$/gm)].map((m) => m[1])
-      .filter((v) => !/intakePrivateEndpointSubnetId|documentPrivateEndpointSubnetId/.test(v));
+    const ownSubnet = ['documentIntake', 'documentStorage', 'mapStore'];
+    const others = [...MAIN.matchAll(/^module (\w+) /gm)].map((m) => m[1])
+      .filter((symbol) => !ownSubnet.includes(symbol))
+      .map((symbol) => /^\s+peSubnetId: (.+)$/m.exec(moduleCall(MAIN, symbol))?.[1])
+      .filter(Boolean);
     assert.deepStrictEqual(others, [
       'privateEndpointSubnetId', 'privateEndpointSubnetId', 'privateEndpointSubnetId',
       "deployFoundryPrivateEndpoint ? privateEndpointSubnetId : ''"

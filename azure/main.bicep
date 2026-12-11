@@ -259,13 +259,16 @@ param deployDocumentIntake bool = false
 @minValue(1)
 param intakeCapGBPerMonth int = 5
 
-// Intake and documents have their own params because four other modules put their endpoints on
-// privateEndpointSubnetId, and changing that would move them all.
-@description('Subnet for the intake and map account private endpoints. Empty uses privateEndpointSubnetId.')
+// Intake, documents and map have their own params because four other modules put their endpoints
+// on privateEndpointSubnetId, and changing that would move them all.
+@description('Subnet for the intake account private endpoint. Empty uses privateEndpointSubnetId.')
 param intakePrivateEndpointSubnetId string = ''
 
 @description('Subnet for the documents account private endpoint. Empty uses privateEndpointSubnetId.')
 param documentPrivateEndpointSubnetId string = ''
+
+@description('Subnet for the map account private endpoint. Empty uses privateEndpointSubnetId.')
+param mapPrivateEndpointSubnetId string = ''
 
 @description('Hostnames (no scheme), besides frontendHostNames, whose browsers PUT uploads straight to the intake account, e.g. the eagle-admin host.')
 param intakeUploadOrigins array = []
@@ -841,7 +844,7 @@ module mapStore './modules/map-store.bicep' = if (deployFoundation && deployMap)
     apiPrincipalId: identityPrincipalId
     capGBPerMonth: mapScanCapGBPerMonth
     allowedOrigins: mapFrontendOrigins
-    peSubnetId: empty(intakePrivateEndpointSubnetId) ? privateEndpointSubnetId : intakePrivateEndpointSubnetId
+    peSubnetId: empty(mapPrivateEndpointSubnetId) ? privateEndpointSubnetId : mapPrivateEndpointSubnetId
     tagReaderRoleId: intakeTagReaderRoleId
     logsWorkspaceId: appLogsWorkspaceId
     actionGroupId: actionGroupId
