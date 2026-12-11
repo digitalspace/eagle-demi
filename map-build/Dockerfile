@@ -1,9 +1,9 @@
 # Map build job for Azure Container Apps. Build from map-build/; the default target runs the tests,
 # `--target runtime` is the image the job runs.
-ARG GDAL_IMAGE=ghcr.io/osgeo/gdal:ubuntu-small-3.13.4@sha256:8e046b5a136714258d371e3b6b56a231832654ed05bf101a116d92db1effa1bf
+# Both FROM lines name the base image literally, because Dependabot does not read ARG substitutions.
 
 # tippecanoe ships no binaries, so it is built from a tag whose commit is checked.
-FROM ${GDAL_IMAGE} AS tippecanoe
+FROM ghcr.io/osgeo/gdal:ubuntu-small-3.13.4@sha256:8e046b5a136714258d371e3b6b56a231832654ed05bf101a116d92db1effa1bf AS tippecanoe
 ARG TIPPECANOE_TAG=2.79.0
 ARG TIPPECANOE_COMMIT=68ab8dcc229f95b8b25877697d5e8d66783af503
 RUN apt-get update \
@@ -13,7 +13,7 @@ RUN apt-get update \
  && make -C /src -j"$(nproc)" \
  && make -C /src install PREFIX=/opt/tippecanoe
 
-FROM ${GDAL_IMAGE} AS runtime
+FROM ghcr.io/osgeo/gdal:ubuntu-small-3.13.4@sha256:8e046b5a136714258d371e3b6b56a231832654ed05bf101a116d92db1effa1bf AS runtime
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PATH=/opt/venv/bin:$PATH
 RUN apt-get update \
  && apt-get install -y --no-install-recommends python3-venv \

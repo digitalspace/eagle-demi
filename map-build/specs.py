@@ -138,7 +138,8 @@ SPECS = {
         ),
         linked=True,
         row_fields=eao_fields,
-        tile_fields=("projectId", "kind", "label"),
+        # `sensitive` lets the map hide those features by default.
+        tile_fields=("projectId", "kind", "label", "sensitive"),
     ),
     "pip-consultation-areas": Spec(
         key="pip-consultation-areas",

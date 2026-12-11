@@ -33,7 +33,7 @@ def test_row_id_carries_layer_load_and_source_id(built):
 def test_sensitive_row_is_in_the_archive_at_level_2(built):
     _, rows, tiles = built
     assert rows["P2"]["level"] == 2
-    assert "P2" in {t["id"] for t in tiles}
+    assert {t.get("sensitive") for t in tiles if t["id"] == "P2"} == {True}
 
 
 def test_level_1_rows_are_in_no_archive(built):
