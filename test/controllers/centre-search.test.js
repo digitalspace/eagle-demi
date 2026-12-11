@@ -203,6 +203,18 @@ test('deleting the default search clears the default', async (t) => {
   assert.strictEqual((await view(A)).defaultSearch, null);
 });
 
+test('renaming or deleting another search leaves the default alone', async (t) => {
+  fakeUserdata(t);
+  await save(A, 'Kept');
+  await save(A, 'Other');
+  await save(A, 'Gone');
+  await call(saveDefault, A, { defaultSearch: 'kept' });
+
+  assert.strictEqual((await call(updateSearch, A, { name: 'Moved' }, { slug: 'other' })).statusCode, 200);
+  assert.strictEqual((await call(deleteSearch, A, undefined, { slug: 'gone' })).statusCode, 200);
+  assert.strictEqual((await view(A)).defaultSearch, 'kept');
+});
+
 test('no audit row carries the saved query string', async (t) => {
   fakeUserdata(t);
   const audits = [];
