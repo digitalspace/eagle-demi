@@ -19,9 +19,9 @@ const config = require('../config');
 const { logger } = require('../utils/logger');
 const { contentDisposition } = require('./content-disposition');
 
-/** Cached well short of the 7-day maximum: an expired key yields SAS URLs that fail auth quietly.
- *  ponytail: fixed 30 min; tune only if delegation-key calls show up in latency. */
-const DELEGATION_KEY_TTL_MS = 30 * 60 * 1000;
+// A SAS stops working when its delegation key expires, so each key must outlive the link it signs.
+const DELEGATION_KEY_TTL_MS = 2 * 60 * 60 * 1000;
+const KEY_MARGIN_MS = 5 * 60 * 1000;
 const CLOCK_SKEW_MS = 5 * 60 * 1000;
 const BLOCK_SIZE = 4 * 1024 * 1024;
 const BLOCKS_IN_FLIGHT = 5;
@@ -124,12 +124,36 @@ function uploadHeaders() {
 }
 
 /**
+ * One account's user delegation key, requested for 2 hours and reused only while it expires at least
+ * 5 minutes after the link about to be signed. A failed request is not cached.
+ */
+function delegationKeyCache(requestKey) {
+  let cached = null; // { key: Promise, expiresAt }
+  return {
+    get(linkExpiresAt, now) {
+      if (cached && cached.expiresAt - KEY_MARGIN_MS >= linkExpiresAt) return cached.key;
+      if (linkExpiresAt > now + DELEGATION_KEY_TTL_MS - KEY_MARGIN_MS) {
+        throw new Error('[storage] a link must expire within 115 minutes, before its delegation key');
+      }
+      // Start slightly in the past: clock skew between this host and the service would otherwise
+      // reject a key that is valid from "now".
+      const entry = { expiresAt: now + DELEGATION_KEY_TTL_MS };
+      entry.key = requestKey(new Date(now - CLOCK_SKEW_MS), new Date(entry.expiresAt));
+      entry.key.catch(() => { if (cached === entry) cached = null; });
+      cached = entry;
+      return entry.key;
+    },
+    reset() { cached = null; }
+  };
+}
+
+/**
  * The blob helpers for one account and container. `account` and `container` are read on use, so
  * the default store follows config edits after `_resetCache`; `check` runs before the first client.
  */
 function makeBlobStore({ account, container, credential, check }) {
   let serviceClient;
-  let cachedKey = null; // { key, expiresAt }
+  const keys = delegationKeyCache((startsOn, expiresOn) => getServiceClient().getUserDelegationKey(startsOn, expiresOn));
 
   function getServiceClient() {
     if (!serviceClient) {
@@ -173,35 +197,23 @@ function makeBlobStore({ account, container, credential, check }) {
     return res.readableStreamBody;
   }
 
-  /**
-   * A time-limited user delegation key, cached.
-   *
-   * `now` is injectable so the cache expiry is testable without waiting 30 minutes.
-   */
-  async function getDelegationKey(now = Date.now()) {
-    if (cachedKey && cachedKey.expiresAt > now) return cachedKey.key;
-
-    // Start slightly in the past: a few seconds of clock skew between this host and the storage
-    // service would otherwise reject a key that is valid from "now".
-    const startsOn = new Date(now - CLOCK_SKEW_MS);
-    const expiresOn = new Date(now + DELEGATION_KEY_TTL_MS + CLOCK_SKEW_MS);
-
-    const key = await getServiceClient().getUserDelegationKey(startsOn, expiresOn);
-    cachedKey = { key, expiresAt: now + DELEGATION_KEY_TTL_MS };
-    return key;
+  /** A user delegation key that outlives a link expiring at `linkExpiresAt` (ms) by 5 minutes. */
+  async function getDelegationKey(linkExpiresAt, now = Date.now()) {
+    return keys.get(linkExpiresAt, now);
   }
 
   /** A user delegation SAS URL for one blob, https only, backdated for clock skew. */
   async function signedUrl(key, permissions, expirySeconds, now, extra = {}) {
     const blobClient = getBlobClient(key);
-    const delegationKey = await getDelegationKey(now);
+    const expiresOn = new Date(now + expirySeconds * 1000);
+    const delegationKey = await getDelegationKey(expiresOn.getTime(), now);
     const sas = generateBlobSASQueryParameters({
       containerName: container(),
       blobName: key,
       permissions: BlobSASPermissions.parse(permissions),
       protocol: SASProtocol.Https,
       startsOn: new Date(now - CLOCK_SKEW_MS),
-      expiresOn: new Date(now + expirySeconds * 1000),
+      expiresOn,
       ...extra
     }, delegationKey, account()).toString();
     return `${blobClient.url}?${sas}`;
@@ -301,7 +313,7 @@ function makeBlobStore({ account, container, credential, check }) {
   /** Test seam — the delegation-key cache is module state. */
   function _resetCache() {
     serviceClient = undefined;
-    cachedKey = null;
+    keys.reset();
   }
 
   return {
@@ -351,5 +363,6 @@ module.exports = {
   uploadHeaders,
   createBlobClientFor,
   blockId,
-  DELEGATION_KEY_TTL_MS
+  DELEGATION_KEY_TTL_MS,
+  KEY_MARGIN_MS
 };

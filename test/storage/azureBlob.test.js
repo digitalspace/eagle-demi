@@ -6,6 +6,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 
 const config = require('../../src/config');
+const { fakeDelegationKey, stubDelegationKeys } = require('../helpers/delegation-key');
 
 test('azure blob backend', async (t) => {
   const azure = require('../../src/storage/azureBlob');
@@ -14,18 +15,6 @@ test('azure blob backend', async (t) => {
   const prev = {
     account: config.azureStorageAccount,
     container: config.azureStorageContainer
-  };
-
-  // `value` is base64 because the SAS is a real HMAC over it; the dates are Date objects because
-  // generateBlobSASQueryParameters calls toISOString() on them.
-  const fakeKey = {
-    signedObjectId: '00000000-0000-0000-0000-000000000001',
-    signedTenantId: '00000000-0000-0000-0000-000000000002',
-    signedStartsOn: new Date('2026-07-30T00:00:00Z'),
-    signedExpiresOn: new Date('2026-07-30T01:00:00Z'),
-    signedService: 'b',
-    signedVersion: '2024-11-04',
-    value: Buffer.from('not-a-real-key').toString('base64')
   };
 
   t.beforeEach(() => {
@@ -71,7 +60,7 @@ test('azure blob backend', async (t) => {
   });
 
   await t.test('a download URL is a read-only, time-limited https SAS', async () => {
-    t.mock.method(BlobServiceClient.prototype, 'getUserDelegationKey', async () => fakeKey);
+    stubDelegationKeys(t);
 
     const now = Date.parse('2026-07-30T12:00:00Z');
     const url = await azure.getDownloadUrl('etl/abc.pdf', { expirySeconds: 300, now });
@@ -89,7 +78,7 @@ test('azure blob backend', async (t) => {
   });
 
   await t.test('the filename is carried as a content-disposition override', async () => {
-    t.mock.method(BlobServiceClient.prototype, 'getUserDelegationKey', async () => fakeKey);
+    stubDelegationKeys(t);
 
     const url = await azure.getDownloadUrl('etl/abc.pdf', {
       fileName: 'Site C Report.pdf', now: Date.parse('2026-07-30T12:00:00Z')
@@ -101,7 +90,7 @@ test('azure blob backend', async (t) => {
   });
 
   await t.test('an inline type signs inline and that Content-Type', async () => {
-    t.mock.method(BlobServiceClient.prototype, 'getUserDelegationKey', async () => fakeKey);
+    stubDelegationKeys(t);
 
     const url = new URL(await azure.getDownloadUrl('etl/abc.pdf', {
       fileName: 'Site C Report.pdf', inlineType: 'application/pdf',
@@ -113,7 +102,7 @@ test('azure blob backend', async (t) => {
   });
 
   await t.test('an upload URL is a write-only, time-limited https SAS for that blob', async () => {
-    t.mock.method(BlobServiceClient.prototype, 'getUserDelegationKey', async () => fakeKey);
+    stubDelegationKeys(t);
 
     const url = new URL(await azure.getUploadUrl('etl/abc.pdf', {
       expirySeconds: 300, now: Date.parse('2026-07-30T12:00:00Z')
@@ -126,13 +115,13 @@ test('azure blob backend', async (t) => {
   });
 
   await t.test('an upload URL is never issued without an expiry', async () => {
-    t.mock.method(BlobServiceClient.prototype, 'getUserDelegationKey', async () => fakeKey);
+    stubDelegationKeys(t);
     await assert.rejects(azure.getUploadUrl('etl/abc.pdf'), /needs an expiry/);
   });
 
   await t.test('an upload URL with a contentMd5 is the same write-only SAS', async () => {
     // A SAS signs no request headers; the service checks the Content-MD5 the worker sends.
-    t.mock.method(BlobServiceClient.prototype, 'getUserDelegationKey', async () => fakeKey);
+    stubDelegationKeys(t);
     const url = new URL(await azure.getUploadUrl('etl/abc.pdf',
       { expirySeconds: 300, contentMd5: '1B2M2Y8AsgTpgAmY7PhCfg==', now: Date.parse('2026-07-30T12:00:00Z') }));
     assert.strictEqual(url.searchParams.get('sp'), 'w');
@@ -140,7 +129,7 @@ test('azure blob backend', async (t) => {
   });
 
   await t.test('a copy reads the source through a read SAS, only at the given etag', async () => {
-    t.mock.method(BlobServiceClient.prototype, 'getUserDelegationKey', async () => fakeKey);
+    stubDelegationKeys(t);
     let dest, source, opts;
     t.mock.method(BlockBlobClient.prototype, 'beginCopyFromURL', async function (url, o) {
       dest = this.name; source = new URL(url); opts = o;
@@ -158,7 +147,7 @@ test('azure blob backend', async (t) => {
   });
 
   await t.test('a copy that does not end in success is an error', async () => {
-    t.mock.method(BlobServiceClient.prototype, 'getUserDelegationKey', async () => fakeKey);
+    stubDelegationKeys(t);
     t.mock.method(BlockBlobClient.prototype, 'beginCopyFromURL', async () => ({
       pollUntilDone: async () => ({ copyStatus: 'failed' })
     }));
@@ -167,35 +156,45 @@ test('azure blob backend', async (t) => {
       { ifSourceEtag: '"0x8DCA"' }), /ended failed/);
   });
 
-  await t.test('the delegation key is cached, then refetched after it expires', async () => {
-    // Without caching, every download adds a round trip; cached too long, it produces SAS URLs
-    // that fail authentication rather than an obvious error.
-    let fetches = 0;
-    t.mock.method(BlobServiceClient.prototype, 'getUserDelegationKey', async () => {
-      fetches++;
-      return fakeKey;
-    });
-
+  /** The smallest gap between a link's expiry (`se`) and its key's (`ske`), over links signed each minute 0 to 120. */
+  async function smallestKeyMargin(expirySeconds) {
     const t0 = Date.parse('2026-07-30T12:00:00Z');
-    await azure.getDelegationKey(t0);
-    await azure.getDelegationKey(t0 + 1000);
-    assert.strictEqual(fetches, 1, 'second call served from cache');
+    let smallest = Infinity;
+    for (let minute = 0; minute <= 120; minute++) {
+      const url = new URL(await azure.getDownloadUrl('tiles/a.pmtiles', { expirySeconds, now: t0 + minute * 60000 }));
+      smallest = Math.min(smallest, Date.parse(url.searchParams.get('ske')) - Date.parse(url.searchParams.get('se')));
+    }
+    return smallest;
+  }
 
-    await azure.getDelegationKey(t0 + azure.DELEGATION_KEY_TTL_MS + 1);
-    assert.strictEqual(fetches, 2, 'expired key refetched');
+  // A 60-minute map link signed late in a short-lived key's life would stop working early.
+  for (const seconds of [300, 900, 3600]) {
+    await t.test(`a ${seconds}-second link expires at least 5 minutes before the key that signs it`, async () => {
+      stubDelegationKeys(t);
+      assert.ok(await smallestKeyMargin(seconds) >= azure.KEY_MARGIN_MS);
+    });
+  }
+
+  await t.test('links a second apart share one key, requested for 2 hours and backdated for clock skew', async () => {
+    const seen = stubDelegationKeys(t);
+    const t0 = Date.parse('2026-07-30T12:00:00Z');
+    const first = new URL(await azure.getDownloadUrl('etl/a.pdf', { expirySeconds: 300, now: t0 }));
+    await azure.getDownloadUrl('etl/b.pdf', { expirySeconds: 300, now: t0 + 1000 });
+    assert.strictEqual(seen.fetches, 1);
+    assert.ok(seen.startsOn[0].getTime() < t0, 'a key valid from exactly now loses to clock skew');
+    assert.strictEqual(Date.parse(first.searchParams.get('ske')), t0 + azure.DELEGATION_KEY_TTL_MS);
   });
 
-  await t.test('the delegation key is requested with backdated validity for clock skew', async () => {
-    let startsOn, expiresOn;
-    t.mock.method(BlobServiceClient.prototype, 'getUserDelegationKey', async (s, e) => {
-      startsOn = s; expiresOn = e;
-      return fakeKey;
+  await t.test('a failed key request is not cached', async () => {
+    let calls = 0;
+    t.mock.method(BlobServiceClient.prototype, 'getUserDelegationKey', async () => {
+      if (calls++ === 0) throw new Error('throttled');
+      return fakeDelegationKey();
     });
-
     const now = Date.parse('2026-07-30T12:00:00Z');
-    await azure.getDelegationKey(now);
-    assert.ok(startsOn.getTime() < now, 'a key valid from exactly now loses to clock skew');
-    assert.ok(expiresOn.getTime() > now + azure.DELEGATION_KEY_TTL_MS);
+    await assert.rejects(azure.getDownloadUrl('etl/a.pdf', { expirySeconds: 300, now }), /throttled/);
+    await azure.getDownloadUrl('etl/a.pdf', { expirySeconds: 300, now });
+    assert.strictEqual(calls, 2);
   });
 
   /** Records staged blocks and the commit; staging waits a tick so the in-flight count is real. */

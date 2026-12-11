@@ -8,7 +8,7 @@ const readline = require('node:readline');
 const { Readable } = require('node:stream');
 const mapLayers = require('../repositories/map-layers');
 const mapFeatures = require('../repositories/map-features');
-const { createBlobClientFor } = require('../storage/azureBlob');
+const { mapBlobs: store, archiveKey } = require('./tile-grants');
 const queueClient = require('../jobs/queue-client');
 const audit = require('../utils/audit');
 const { logger } = require('../utils/logger');
@@ -17,15 +17,6 @@ const settings = require('./settings');
 const FINISHED = new Set(['committed', 'refused', 'failed', 'superseded']);
 const WARNINGS_CAP = 1000;
 const ROW_BATCH = 500;
-
-const stores = new Map();
-function store(container) {
-  const account = settings.map.storageAccount;
-  if (!account) throw new Error('[map] MAP_STORAGE_ACCOUNT is not set');
-  const key = `${account}/${container}`;
-  if (!stores.has(key)) stores.set(key, createBlobClientFor(account, { container }));
-  return stores.get(key);
-}
 
 /** Blob and queue reach, one object so tests can stub it. Keys follow the build job (`map-build/job.py`). */
 const storage = {
@@ -40,7 +31,7 @@ const storage = {
     await store(settings.BUILDS_CONTAINER).putObjectStream(key, Readable.from([Buffer.from(JSON.stringify(value))]), 'application/json');
   },
   removeArchive(layer, loadId) {
-    return store(settings.TILES_CONTAINER).removeObject(`${layer}/${loadId}/staff.pmtiles`);
+    return store(settings.TILES_CONTAINER).removeObject(archiveKey(layer, loadId));
   },
   async enqueueBuild(loadId) {
     const name = settings.map.storageAccount ? settings.BUILD_QUEUE : '';
