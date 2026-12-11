@@ -56,6 +56,7 @@ GUARDED=(
   CENTRE_SSL_CHECK_SCHEDULE=centreSslRun
   MAP_SETTLE_SCHEDULE=mapSettle
   MAP_COMMIT_QUEUE=mapCommitWorker
+  MAP_IMPORT_DONE_QUEUE=mapImportDone
 )
 
 # The settings change restarts the host; wait until it serves again before reading what it registered.

@@ -26,7 +26,7 @@ exports.postWhatsHere = async (req, res) => {
     // Keycloak groups are read only when a named layer needs a map entitlement.
     const mapAccess = named.some(layer => LAYERS[layer].requiredMapLevel > 0) ? await mapAccessOf(req) : NO_MAP_ENTITLEMENT;
     const allowed = layer => isListed(layer) && mapFeatures.mayReadLayer(LAYERS[layer], mapAccess);
-    const answer = await whatsHere(input, { access, mapAccess, allowed });
+    const answer = await whatsHere(input, { access, mapAccess, allowed, userId: req.user && req.user.sub });
     const layers = answer.layers.map(result => ({
       ...result, features: result.features.map(feature => redactForAccess('mapFeatures', feature, access))
     }));

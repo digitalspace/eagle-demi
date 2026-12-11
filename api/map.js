@@ -5,7 +5,7 @@
 
 const { app } = require('@azure/functions');
 
-module.exports = { mapSettle, mapCommitWorker };
+module.exports = { mapSettle, mapCommitWorker, mapImportDone };
 
 if (process.env.MAP_SETTLE_SCHEDULE) {
   app.timer('mapSettle', { schedule: '%MAP_SETTLE_SCHEDULE%', runOnStartup: false, handler: mapSettle });
@@ -19,11 +19,20 @@ if (process.env.MAP_COMMIT_QUEUE) {
   });
 }
 
+if (process.env.MAP_IMPORT_DONE_QUEUE) {
+  app.storageQueue('mapImportDone', {
+    queueName: '%MAP_IMPORT_DONE_QUEUE%',
+    connection: 'AzureWebJobsStorage',
+    handler: mapImportDone
+  });
+}
+
 // Swallows the failure: the next tick is the retry.
 async function mapSettle() {
   const { logger } = require('../src/utils/logger');
   try {
     await require('../src/map/deliveries').settleTick();
+    await require('../src/map/imports').settleTick();
   } catch (err) {
     logger.error('[map-settle] tick failed', { error: err.message, stack: err.stack });
   }
@@ -33,4 +42,10 @@ async function mapSettle() {
 async function mapCommitWorker(message) {
   const body = Buffer.isBuffer(message) ? message.toString('utf8') : message;
   await require('../src/map/commit').commitMessage(body);
+}
+
+// Rethrows a Cosmos failure, so the queue redelivers; a repeat for a finished import changes nothing.
+async function mapImportDone(message) {
+  const body = Buffer.isBuffer(message) ? message.toString('utf8') : message;
+  await require('../src/map/import-complete').completeImport(body);
 }

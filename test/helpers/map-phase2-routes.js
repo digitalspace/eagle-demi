@@ -13,5 +13,9 @@ module.exports = [
   ['post', '/admin/map/layers/:key/deliveries', '/api/admin/map/layers/eao-project-features/deliveries'],
   ['post', '/admin/map/layers/:key/rebuild', '/api/admin/map/layers/eao-project-features/rebuild'],
   ['get', '/admin/map/loads', '/api/admin/map/loads'],
-  ['get', '/admin/map/loads/:id', '/api/admin/map/loads/load-1']
+  ['get', '/admin/map/loads/:id', '/api/admin/map/loads/load-1'],
+  ['get', '/map/imports', '/api/map/imports'],
+  ['post', '/map/imports', '/api/map/imports'],
+  ['put', '/map/imports/:id', '/api/map/imports/00000000-0000-4000-8000-000000000001'],
+  ['delete', '/map/imports/:id', '/api/map/imports/00000000-0000-4000-8000-000000000001']
 ];

@@ -11472,9 +11472,11 @@ paths:
                   minItems: 1
                   maxItems: 50
                   description: >-
-                    Each is exactly `{layer, id}` (a hosted feature by source id) or exactly `{geometry}` (a
-                    Polygon lasso, one ring, 3 to 500 vertices, `[lon, lat]`). A clockwise ring is turned
-                    counter-clockwise.
+                    Each is exactly `{layer, id}` (a hosted feature by source id), exactly `{importId,
+                    featureIndex}` (a feature of one of the caller's own ready imports, by the `featureIndex`
+                    property its archive carries) or exactly `{geometry}` (a Polygon lasso, one ring, 3 to 500
+                    vertices, `[lon, lat]`). A clockwise ring is turned counter-clockwise. Imports are
+                    selections only, never targets.
                   items: { type: object }
                 layers:
                   type: array
@@ -11514,7 +11516,8 @@ paths:
                     type: array
                     description: >-
                       Indexes of `{layer, id}` selections that are missing, on a layer the caller may not
-                      use, or hidden from the caller. All four look the same.
+                      use, or hidden from the caller, and of `{importId, featureIndex}` selections whose import
+                      is missing, not ready or another user's, or holds no such feature. All look the same.
                     items: { type: integer }
         '400':
           description: A query parameter was sent, or the body is invalid (more than 50 selections, no target, an unknown key).
@@ -11715,6 +11718,149 @@ paths:
           description: >-
             `ENRICHMENT_SOURCES` does not list `eao-project-features`, the project is missing or not
             readable, or not routed in this environment.
+
+  /api/map/imports:
+    get:
+      summary: The caller's imported map layers
+      description: >-
+        Routed only when `ENVIRONMENT` is `dev` or `test`. Signed-in staff users (`authMiddleware`); a
+        project-scoped key, a caller above level 2 or a token with no `sub` gets 403. Lists only the
+        caller's own imports, newest first. A `ready` import carries a read-only link to its PMTiles
+        archive (one tile layer `import`, each feature with a `featureIndex` property), valid for 60
+        minutes. Feature attributes are the uploader's text: render them as text, never as markup. No
+        query parameters.
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      responses:
+        '200':
+          description: '`{ imports }`. `Cache-Control` is `private, no-store`.'
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  imports:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/MapImport'
+        '400':
+          description: A query parameter was sent.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Forbidden. Not a staff user, a project-scoped key, a caller above level 2, or no `sub`.
+        '404':
+          description: Not routed in this environment.
+    post:
+      summary: Start a map import
+      description: >-
+        Routed only when `ENVIRONMENT` is `dev` or `test`. Same callers as the list. Creates an import in
+        `scanning` with a server-made id and returns a 15-minute write-only link the browser PUTs the file
+        to (`x-ms-blob-type: BlockBlob`). The file is virus scanned before anything reads it, then built on
+        its own; poll the list for the result. At most 20 imports per user. Writes one `map.import.create`
+        audit event.
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [fileName, size]
+              properties:
+                fileName:
+                  type: string
+                  pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,199}\.(geojson|json|kml|gpkg|zip)$'
+                  description: The extension picks the reader; `.zip` holds one Shapefile set with its `.prj`.
+                size: { type: integer, minimum: 1, maximum: 52428800 }
+                name: { type: string, minLength: 1, maxLength: 120, description: Display name; defaults to `fileName`. }
+      responses:
+        '201':
+          description: '`{ id, uploadUrl, expiresAt }`. `Cache-Control` is `private, no-store`.'
+        '400':
+          description: The body is invalid, or a query parameter was sent.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Forbidden. Not a staff user, a project-scoped key, a caller above level 2, or no `sub`.
+        '404':
+          description: Not routed in this environment.
+        '409':
+          description: The caller already has 20 imports.
+        '503':
+          description: '`MAP_STORAGE_ACCOUNT` or `MAP_IMPORT_QUEUE` is not set.'
+
+  /api/map/imports/{id}:
+    put:
+      summary: Rename a map import
+      description: >-
+        Routed only when `ENVIRONMENT` is `dev` or `test`. Same callers as the list; only the owner's
+        imports. Writes one `map.import.update` audit event.
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name]
+              properties:
+                name: { type: string, minLength: 1, maxLength: 120 }
+      responses:
+        '200':
+          description: The import. `Cache-Control` is `private, no-store`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MapImport'
+        '400':
+          description: The body is not exactly `{name}`, or a query parameter was sent.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Forbidden. Not a staff user, a project-scoped key, a caller above level 2, or no `sub`.
+        '404':
+          description: No such import of the caller's (another user's import looks the same), or not routed in this environment.
+    delete:
+      summary: Delete a map import
+      description: >-
+        Routed only when `ENVIRONMENT` is `dev` or `test`. Same callers as the list; only the owner's
+        imports. Removes the uploaded file, the built archive and features, and drops the import from the
+        list at once. Anything written later (a late upload, a build still running) is removed by the
+        settle timer. Writes one `map.import.delete` audit event.
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '204':
+          description: Deleted. `Cache-Control` is `private, no-store`.
+        '400':
+          description: A query parameter was sent.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Forbidden. Not a staff user, a project-scoped key, a caller above level 2, or no `sub`.
+        '404':
+          description: No such import of the caller's (another user's import looks the same), or not routed in this environment.
+        '503':
+          description: '`MAP_STORAGE_ACCOUNT` is not set.'
 
   /api/admin/map/layers/{key}/deliveries:
     post:
@@ -12236,6 +12382,41 @@ components:
                     description: Must equal the `id` in the path, where there is one.
 
   schemas:
+    MapImport:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        fileName: { type: string }
+        size: { type: integer, description: Declared size in bytes. }
+        status:
+          type: string
+          enum: [scanning, building, ready, failed, refused]
+          description: >-
+            `scanning`: waiting for the upload and its virus scan. `building`: the import job has it.
+            `refused`: the scan did not pass the file (it is quarantined). `failed`: see `reason`.
+        createdAt: { type: string, format: date-time }
+        finishedAt: { type: string, format: date-time, nullable: true }
+        reason:
+          type: string
+          nullable: true
+          description: >-
+            Set when `failed` or `refused`. From the import job: `unsupported-type`, `too-large`,
+            `bad-zip`, `unsafe-zip-member`, `zip-too-large`, `not-one-shapefile`, `unreadable-file`,
+            `bad-layer-name`, `too-many-features` (over 50,000), `outside-bc`, `no-features`,
+            `bad-source`. From the API: `scan-timeout`, `build-timeout`, `too-large` (over 50 MB), and
+            on `refused` the scan reason (`malicious`, `not-scanned`, `scan-error`, `unknown-result`).
+        message: { type: string, nullable: true, description: Short text for the owner. }
+        counts:
+          type: object
+          nullable: true
+          properties:
+            features: { type: integer }
+            dropped: { type: integer }
+            repaired: { type: integer }
+        bounds: { type: array, nullable: true, items: { type: number }, description: '`[minLon, minLat, maxLon, maxLat]`' }
+        url: { type: string, nullable: true, description: Read-only PMTiles link; only when `ready`. }
+        expiresAt: { type: string, format: date-time, nullable: true }
     CentreSearchColumns:
       type: object
       required: [order, shown]

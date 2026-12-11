@@ -1,6 +1,6 @@
 'use strict';
 
-// Defender verdicts on map deliveries in the map account's `incoming`, read as the quarantine identity
+// Defender verdicts on map uploads (deliveries and imports) in the map account's `incoming`, read as the quarantine identity
 // (`demi-intake-<env>`): the API identity cannot even stat a blob there before it is tagged clean.
 
 const { createBlobClientFor } = require('../storage/azureBlob');
@@ -20,12 +20,12 @@ const scan = {
     return clients.get(account);
   },
 
-  /** `readScan` for one delivery blob. */
-  readDelivery(blob) {
+  /** `readScan` for one upload. */
+  read(blob) {
     return readScan(scan.incoming(), blob);
   },
 
-  /** Moves one delivery to the map account's `quarantine`; null when nothing was there. */
+  /** Moves one upload to the map account's `quarantine`; null when nothing was there. */
   quarantine(blob) {
     return moveToQuarantine(scan.incoming(), blob, { destContainer: settings.QUARANTINE_CONTAINER });
   }

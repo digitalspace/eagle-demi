@@ -11,6 +11,8 @@ const kc = require('../../src/centre/keycloak-admin');
 const audit = require('../../src/utils/audit');
 const mapFeatures = require('../../src/repositories/map-features');
 const bcgw = require('../../src/map/bcgw');
+const imports = require('../../src/map/imports');
+const userdata = require('../../src/repositories/userdata');
 const { mockRes } = require('../helpers/mock-res');
 const { useEnv } = require('../helpers/sync-out-eagle');
 const { mapStore } = require('../helpers/map-store');
@@ -199,4 +201,36 @@ test('one failed catalogue target does not fail the others', async (t) => {
   assert.deepStrictEqual(res.body.catalogue.map(r => [r.objectName, r.status, r.features.length]), [
     ['WHSE_W.BAD', 'error', 0], ['WHSE_W.GOOD', 'ok', 1]
   ]);
+});
+
+test('a feature of the caller\'s own ready import selects the hosted features it overlaps; an unready or another user\'s does not', async (t) => {
+  const { store } = world(t);
+  const importId = '11111111-2222-4333-8444-555555555555';
+  const { serialize } = require('flatgeobuf/geojson');
+  // Two features, so the lookup must go by featureIndex, not position.
+  const fgb = serialize({
+    type: 'FeatureCollection',
+    features: [
+      { type: 'Feature', properties: { featureIndex: 1, name: 'Overlap' }, geometry: SQUARE },
+      { type: 'Feature', properties: { featureIndex: 0, name: 'Elsewhere' }, geometry: { type: 'Point', coordinates: [-120, 55] } }
+    ]
+  });
+  let status = 'building';
+  t.mock.method(userdata, 'getItem', async (userId, id) =>
+    (userId === SUB && id === `mapImport:${importId}` ? { id, userId, importId, status } : null));
+  t.mock.method(imports.storage, 'featureStream', async () => new Blob([fgb]).stream());
+
+  const selection = { importId, featureIndex: 1 };
+  assert.deepStrictEqual((await ask(staff({ selections: [selection], layers: [FOOTPRINTS] }))).body.unavailableSelections, [0]);
+  status = 'ready';
+  const own = await ask(staff({ selections: [selection], layers: [FOOTPRINTS] }));
+  assert.strictEqual(own.statusCode, 200);
+  assert.deepStrictEqual(own.body.unavailableSelections, []);
+  assert.deepStrictEqual(sourceIds(own, FOOTPRINTS), ['F1']);
+  const queried = store.specs.filter(({ spec }) => spec.query.includes('ST_INTERSECTS'))
+    .map(({ spec }) => spec.parameters.find(p => p.name === '@geometry').value);
+  assert.deepStrictEqual(queried, [SQUARE]);
+
+  const other = await ask({ ...staff({ selections: [selection], layers: [FOOTPRINTS] }), user: { sub: 'someone-else', realm_access: { roles: ['staff'] } } });
+  assert.deepStrictEqual(other.body.unavailableSelections, [0]);
 });

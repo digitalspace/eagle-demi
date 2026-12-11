@@ -1,17 +1,21 @@
 'use strict';
 
 // What is here: hosted and catalogue features touching up to 50 selections. Each target answers on its
-// own, so one slow or failing layer leaves the others whole.
+// own, so one slow or failing layer leaves the others whole. A selection may be a feature of the caller's
+// own import; imports are never targets.
 
 const mapFeatures = require('../repositories/map-features');
 const bcgw = require('./bcgw');
-const { LAYERS } = require('./settings');
+const imports = require('./imports');
+const { LAYERS, IMPORT_ID } = require('./settings');
 const { logger } = require('../utils/logger');
 
 const MAX_SELECTIONS = 50;
 const MAX_CATALOGUE_TARGETS = 5;
 const MAX_LASSO_VERTICES = 500;
 const MAX_ID_LENGTH = 200;
+// The import job keeps at most 50,000 features, numbered from 0.
+const MAX_FEATURE_INDEX = 49999;
 // The spatial index takes no multi-part line or point, so such a selection is queried part by part.
 const QUERY_PART = Object.freeze({ MultiLineString: 'LineString', MultiPoint: 'Point' });
 
@@ -46,7 +50,14 @@ function lasso(geometry) {
 function parseSelection(selection) {
   const keys = isObject(selection) ? Object.keys(selection).sort().join(',') : '';
   if (keys === 'geometry') return lasso(selection.geometry);
-  if (keys !== 'id,layer') return { error: 'must be {layer, id} or {geometry}' };
+  if (keys === 'featureIndex,importId') {
+    const { importId, featureIndex } = selection;
+    if (typeof importId !== 'string' || !IMPORT_ID.test(importId) || !Number.isInteger(featureIndex) || featureIndex < 0 || featureIndex > MAX_FEATURE_INDEX) {
+      return { error: 'needs an import id and a featureIndex' };
+    }
+    return { importId, featureIndex };
+  }
+  if (keys !== 'id,layer') return { error: 'must be {layer, id}, {importId, featureIndex} or {geometry}' };
   const { layer, id } = selection;
   if (!isLayer(layer) || typeof id !== 'string' || id === '' || id.length > MAX_ID_LENGTH) {
     return { error: 'needs a hosted layer key and a feature id' };
@@ -73,9 +84,30 @@ function parseInput(body) {
   return { selections: parsed, layers: [...new Set(layers)], catalogue: [...new Set(catalogue)] };
 }
 
+const importKey = (importId, featureIndex) => `${importId}:${featureIndex}`;
+
+/** Geometry of every own-import selection, one file read per import. Another user's import gives nothing. */
+async function importShapes(selections, userId) {
+  const wanted = new Map();
+  for (const { importId, featureIndex } of selections) {
+    if (importId) wanted.set(importId, [...(wanted.get(importId) || []), featureIndex]);
+  }
+  const shapes = new Map();
+  if (!userId) return shapes;
+  await Promise.all([...wanted].map(async ([importId, indexes]) => {
+    try {
+      for (const [index, geometry] of await imports.importShapes(userId, importId, indexes)) shapes.set(importKey(importId, index), geometry);
+    } catch (err) {
+      logger.error('[map] what is here import read failed', { importId, error: err.message, stack: err.stack });
+    }
+  }));
+  return shapes;
+}
+
 /** A hosted selection's geometry through the repository read, so the row ACL, parent gate and entitlement apply. */
 async function selectionShape(selection, ctx) {
   if (selection.geometry) return selection.geometry;
+  if (selection.importId) return ctx.importShapes.get(importKey(selection.importId, selection.featureIndex)) || null;
   if (!ctx.allowed(selection.layer)) return null;
   const row = await mapFeatures.featureBySourceId({
     layer: selection.layer, sourceId: selection.sourceId, access: ctx.access, mapAccess: ctx.mapAccess
@@ -128,9 +160,11 @@ async function catalogueTarget(objectName, shapes, ctx) {
 /**
  * Answers `input` (from parseInput). `allowed(layer)` says whether the caller may use a hosted layer;
  * a target it refuses is left out, and a selection on it is reported unavailable like an unknown id.
+ * `userId` owns the imports a selection may name.
  */
-async function whatsHere(input, { access, mapAccess, allowed }) {
+async function whatsHere(input, { access, mapAccess, allowed, userId }) {
   const ctx = { access, mapAccess, allowed, deadline: Date.now() + bcgw.BUDGET_MS };
+  ctx.importShapes = await importShapes(input.selections, userId);
   const shapes = await Promise.all(input.selections.map(selection => selectionShape(selection, ctx)));
   const usable = shapes.filter(Boolean);
   const unavailableSelections = shapes.flatMap((shape, i) => (shape ? [] : [i]));

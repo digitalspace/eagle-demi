@@ -8,7 +8,7 @@ const readline = require('node:readline');
 const { Readable } = require('node:stream');
 const mapLayers = require('../repositories/map-layers');
 const mapFeatures = require('../repositories/map-features');
-const { mapBlobs: store, archiveKey } = require('./tile-grants');
+const { mapBlobs: store, archiveKey, uploadUrl: signUpload } = require('./tile-grants');
 const queueClient = require('../jobs/queue-client');
 const { decide, monthBounds, UPLOAD_LINK_SECONDS } = require('../intake/decision');
 const { changedSinceScan } = require('../intake/blobs');
@@ -53,9 +53,7 @@ const storage = {
     await queueClient.queueClientFor({ name: settings.map.commitQueue, setting: 'MAP_COMMIT_QUEUE', feature: 'map commit retry' })
       .sendMessage(JSON.stringify({ loadId }));
   },
-  uploadUrl(blob, now) {
-    return store(settings.INCOMING_CONTAINER).getUploadUrl(blob, { expirySeconds: UPLOAD_LINK_SECONDS, now });
-  },
+  uploadUrl: signUpload,
   /** SHA-256 of a clean delivery, read as the API identity and pinned to the scanned etag. */
   async digestOf(blob, stat) {
     const hash = crypto.createHash('sha256');
@@ -199,7 +197,7 @@ async function release(load, verdict, now) {
 
 /** One `scanning` load: its verdict applied, or failed `scan-timeout` after 6 hours without one. */
 async function settleDelivery(load, now) {
-  const verdict = await scan.readDelivery(load.blob);
+  const verdict = await scan.read(load.blob);
   if (verdict.state === 'scanned') {
     const decision = decide(verdict.result.value);
     return decision.status === 'clean' ? release(load, verdict, now) : refuse(load, decision.reason, verdict, now);
@@ -335,5 +333,5 @@ async function settleTick(now = Date.now()) {
 }
 
 module.exports = {
-  storage, iso, buildKey, ROW_BATCH, settleLoad, startRebuild, createDelivery, rebuild, settleTick
+  storage, iso, buildKey, ROW_BATCH, SCAN_TIMEOUT_MS, guarded, settleLoad, startRebuild, createDelivery, rebuild, settleTick
 };

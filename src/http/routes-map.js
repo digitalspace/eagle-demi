@@ -12,6 +12,7 @@ const mapCatalogueController = () => require('../controllers/map/catalogue');
 const mapProjectFeaturesController = () => require('../controllers/map/project-features');
 const mapAdminDeliveriesController = () => require('../controllers/map/admin-deliveries');
 const mapAdminLoadsController = () => require('../controllers/map/admin-loads');
+const mapImportsController = () => require('../controllers/map/imports');
 
 // The staff map. The eagle-centre host reaches these through its same-origin `/api` route.
 const routes = [
@@ -19,8 +20,8 @@ const routes = [
   { method: 'get', path: '/map/reference', guards: [authMiddleware], load: () => mapProjectsController().getMapReference }
 ];
 
-// Off prod until the map is signed off on test. The handlers run their own staff-level, consultation
-// and map-admin checks, so these guards only authenticate.
+// Off prod until the map is signed off on test. The handlers run their own staff-level, consultation,
+// map-admin and import-owner checks, so these guards only authenticate.
 if (isDevOrTest(config.environmentName)) {
   routes.push(
     { method: 'get', path: '/map/layers', guards: [authMiddleware], load: () => mapLayersController().getMapLayers },
@@ -34,7 +35,11 @@ if (isDevOrTest(config.environmentName)) {
     { method: 'post', path: '/admin/map/layers/:key/deliveries', guards: [authMiddleware], load: () => mapAdminDeliveriesController().createDelivery },
     { method: 'post', path: '/admin/map/layers/:key/rebuild', guards: [authMiddleware], load: () => mapAdminDeliveriesController().rebuildLayer },
     { method: 'get', path: '/admin/map/loads', guards: [authMiddleware], load: () => mapAdminLoadsController().listLoads },
-    { method: 'get', path: '/admin/map/loads/:id', guards: [authMiddleware], load: () => mapAdminLoadsController().getLoad }
+    { method: 'get', path: '/admin/map/loads/:id', guards: [authMiddleware], load: () => mapAdminLoadsController().getLoad },
+    { method: 'get', path: '/map/imports', guards: [authMiddleware], load: () => mapImportsController().listImports },
+    { method: 'post', path: '/map/imports', guards: [authMiddleware], load: () => mapImportsController().createImport },
+    { method: 'put', path: '/map/imports/:id', guards: [authMiddleware], load: () => mapImportsController().updateImport },
+    { method: 'delete', path: '/map/imports/:id', guards: [authMiddleware], load: () => mapImportsController().deleteImport }
   );
 }
 

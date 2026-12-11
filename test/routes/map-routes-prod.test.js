@@ -26,7 +26,7 @@ test('every dev and test map route is declared in the route source', () => {
 for (const [method, , url] of PHASE2_ROUTES) {
   test(`in prod ${method.toUpperCase()} ${url} answers the router's 404`, async () => {
     await withServer(async (call) => {
-      const res = await call(url, { method: method.toUpperCase(), headers: { 'content-type': 'application/json' }, body: method === 'get' ? undefined : '{}' });
+      const res = await call(url, { method: method.toUpperCase(), headers: { 'content-type': 'application/json' }, body: ['get', 'delete'].includes(method) ? undefined : '{}' });
       assert.equal(res.status, 404);
       assert.deepEqual(await res.json(), { error: 'Endpoint not found.' });
     });
