@@ -47,15 +47,14 @@ def check_fields(spec, contents):
                 raise BuildError("missing-field", f"{source.name} has no field {field}")
 
 
-def read_features(gpkg, source, workdir):
-    """Features of one layer in EPSG:4326, read by GDAL's GeoPackage driver only."""
-    out = Path(workdir) / f"{source.name}.geojsonl"
+def read_features(path, layer, out, driver="GPKG"):
+    """Features of one layer in EPSG:4326, read by the named GDAL driver only, staged in `out`."""
     run = subprocess.run(
-        ["ogr2ogr", "-if", "GPKG", "-f", "GeoJSONSeq", "-t_srs", "EPSG:4326", "-dim", "XY",
-         str(out), str(gpkg), source.name],
+        ["ogr2ogr", "-if", driver, "-f", "GeoJSONSeq", "-t_srs", "EPSG:4326", "-dim", "XY",
+         str(out), str(path), layer],
         capture_output=True, text=True, check=False)
     if run.returncode != 0:
-        raise BuildError("unreadable-layer", f"{source.name}: {run.stderr.strip()[-500:]}")
+        raise BuildError("unreadable-layer", f"{layer}: {run.stderr.strip()[-500:]}")
     with out.open() as f:
         for line in f:
             if line.strip():
@@ -77,7 +76,7 @@ def grouped(spec, gpkg, workdir):
     and contact, so they fold to one row per area carrying the first row's shape."""
     rows = {}
     for source in spec.sources:
-        for f in read_features(gpkg, source, workdir):
+        for f in read_features(gpkg, source.name, workdir / f"{source.name}.geojsonl"):
             props = f.get("properties") or {}
             sid = text(props.get(source.id_field))
             if sid is None:
@@ -184,13 +183,13 @@ def build(layer, load_id, gpkg, link, workdir):
     }
 
 
-def write_tiles(layer, features, workdir):
+def write_tiles(layer, features, workdir, name="staff.pmtiles"):
     src = workdir / "tiles.geojsonl"
     with src.open("w") as f:
         for feat in features:
             f.write(json.dumps(feat, separators=(",", ":")) + "\n")
     run = subprocess.run(
-        ["tippecanoe", "-o", str(workdir / "staff.pmtiles"), "-l", layer, "-Z", str(TILE_MIN_ZOOM),
+        ["tippecanoe", "-o", str(workdir / name), "-l", layer, "-Z", str(TILE_MIN_ZOOM),
          "-z", str(TILE_MAX_ZOOM), "--no-feature-limit", "--no-tile-size-limit", "--force", "--quiet",
          str(src)],
         capture_output=True, text=True, check=False)
