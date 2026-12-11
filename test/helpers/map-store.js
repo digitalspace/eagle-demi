@@ -78,7 +78,9 @@ function mapStore(t, { projects = [], invalid = [] } = {}) {
       return { items: invalid.filter(id => state.features.get(id)?.loadId === bound['@loadId']).map(id => ({ id, reason: 'self-intersection' })) };
     }
     const hidden = bound['@hiddenProjects'] || [];
+    const validOnly = spec.query.includes('c.geometryValid = false');
     const items = [...state.features.values()].filter(row => row.layer === bound['@layer'] &&
+      !(validOnly && row.geometryValid === false) &&
       (bound['@currentVersion'] === undefined || row.loadId === bound['@currentVersion']) &&
       !hidden.includes(row.projectId) &&
       (bound['@sourceId'] === undefined || row.sourceId === bound['@sourceId']) &&
