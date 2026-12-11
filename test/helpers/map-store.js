@@ -22,7 +22,7 @@ function setPath(item, path, value) {
 function mapStore(t, { projects = [], invalid = [] } = {}) {
   forgetParents();
   t.after(() => forgetParents());
-  const state = { layers: new Map(), features: new Map(), bulkCalls: 0, specs: [] };
+  const state = { layers: new Map(), features: new Map(), bulkCalls: 0, specs: [], pages: 0 };
   let etag = 0;
   const stamp = item => { item._etag = `"e${++etag}"`; return structuredClone(item); };
   const bump = id => stamp(state.layers.get(id));
@@ -59,7 +59,7 @@ function mapStore(t, { projects = [], invalid = [] } = {}) {
     }
     return { succeeded: operations.length, failed: 0 };
   });
-  t.mock.method(cosmos, 'query', async (container, spec) => {
+  t.mock.method(cosmos, 'query', async (container, spec, options = {}) => {
     state.specs.push({ container, spec });
     const bound = Object.fromEntries(spec.parameters.map(p => [p.name, p.value]));
     if (container === 'projects') {
@@ -76,7 +76,11 @@ function mapStore(t, { projects = [], invalid = [] } = {}) {
       !hidden.includes(row.projectId) &&
       (bound['@sourceId'] === undefined || row.sourceId === bound['@sourceId']) &&
       (bound['@projectId'] === undefined || row.projectId === bound['@projectId']));
-    return { items: structuredClone(items) };
+    if (!options.maxItemCount) return { items: structuredClone(items) };
+    const from = Number(options.continuationToken || 0);
+    const to = from + options.maxItemCount;
+    state.pages += 1;
+    return { items: structuredClone(items.slice(from, to)), continuationToken: to < items.length ? String(to) : undefined };
   });
   return state;
 }

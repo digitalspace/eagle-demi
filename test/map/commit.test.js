@@ -123,6 +123,16 @@ test('T6: a project narrowed since the build enqueues a rebuild at the live leve
   assert.strictEqual(w.descriptor().commitLoad, null);
 });
 
+test('a rebuild of an approved shrinking load keeps its allowShrink and uploader', async (t) => {
+  const w = world(t, {
+    built: report(8), projects: [{ id: 'p1', read: ['team'] }], load: { allowShrink: true, uploadedBy: 'admin-1' }
+  });
+  await commit.commitLoad('load-2', NOW);
+  const rebuild = w.load(w.seen.enqueued[0]);
+  assert.strictEqual(rebuild.allowShrink, true);
+  assert.strictEqual(rebuild.uploadedBy, 'admin-1');
+});
+
 test('T6: when the rebuild enqueue throws, the load stays committing and the message throws', async (t) => {
   const w = world(t, { projects: [{ id: 'p1', read: ['team'] }] });
   commit.storage.enqueueBuild.mock.mockImplementation(async () => { throw new Error('queue down'); });

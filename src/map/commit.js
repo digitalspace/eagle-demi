@@ -118,7 +118,9 @@ async function startRebuild(load, link, levelOf, now) {
   const rebuild = { loadId, layer: load.layer };
   await storage.writeJson(buildKey(rebuild, 'link.json'), { ...link, projects });
   await mapLayers.createLoad({
-    ...rebuild, status: 'building', startedAt: iso(now), digest: load.digest ?? null, rebuildOf: load.loadId, attempts: 0
+    ...rebuild, status: 'building', startedAt: iso(now), digest: load.digest ?? null, rebuildOf: load.loadId, attempts: 0,
+    // Same source, same row count: an approved shrink must still pass the guard.
+    allowShrink: load.allowShrink === true, uploadedBy: load.uploadedBy ?? null
   });
   await storage.enqueueBuild(loadId);
   return loadId;

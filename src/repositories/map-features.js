@@ -8,12 +8,17 @@ const { selectWhere, selectFor, eq } = require('./_sql');
 const { readForLevel } = require('../helpers/access-sql');
 const { hiddenProjectIdsFor } = require('./parent-gate');
 const mapLayers = require('./map-layers');
+const { logger } = require('../utils/logger');
 
 const CONTAINER = 'mapFeatures';
 const ENTITY = 'mapFeatures';
 const PARTITION_FIELD = 'projectId';
 const MAX_QUERY_POINTS = 4096;
 const MAX_MATCHES = 100;
+const PAGE_ROWS = 200;
+// A read stops after this many rows even short of 101 features; a 4,096-point line splits into at most
+// 2,048 rows, so 100 ordinary features fit well inside it.
+const MAX_ROWS_READ = 5000;
 
 // The spatial index covers Point, LineString, Polygon and MultiPolygon only, so multi-part lines and
 // points are stored one part per row (`<id>~<n>`) and merged again on read.
@@ -95,7 +100,7 @@ async function versionCriteria(layer, version, access) {
   return [eq('layer', layer, '@layer'), eq('loadId', version, '@currentVersion'), await parentCriterion(access)];
 }
 
-const slimSelect = top => `TOP ${top} VALUE { ${SLIM.map(f => `${JSON.stringify(f)}: c[${JSON.stringify(f)}]`).join(', ')} }`;
+const SLIM_SELECT = `VALUE { ${SLIM.map(f => `${JSON.stringify(f)}: c[${JSON.stringify(f)}]`).join(', ')} }`;
 
 /** One row per source id; split parts join back into their multi-part geometry, in part order. */
 function mergeParts(rows) {
@@ -125,21 +130,42 @@ async function featureBySourceId({ layer, sourceId, access, mapAccess }) {
   return items.length ? mergeParts(items)[0] : null;
 }
 
+/**
+ * At most 100 features from a slim row query, counted after parts merge: pages until 101 distinct
+ * features, the rows run out, or MAX_ROWS_READ rows (then `tooMany`, since the count is unknown).
+ */
+async function distinctFeatures(layer, criteria, access) {
+  const spec = selectWhere({ access, partitionField: PARTITION_FIELD, criteria, select: SLIM_SELECT });
+  const rows = [];
+  const sources = new Set();
+  let continuationToken;
+  do {
+    const page = await cosmos.query(CONTAINER, spec, { partitionKey: layer, maxItemCount: PAGE_ROWS, continuationToken });
+    for (const row of page.items) {
+      rows.push(row);
+      sources.add(row.sourceId);
+    }
+    continuationToken = page.continuationToken;
+  } while (continuationToken && sources.size <= MAX_MATCHES && rows.length < MAX_ROWS_READ);
+  if (continuationToken && sources.size <= MAX_MATCHES) {
+    logger.warn('[map] feature read stopped at the row bound', { layer, rows: rows.length, features: sources.size });
+  }
+  return { features: mergeParts(rows).slice(0, MAX_MATCHES), tooMany: sources.size > MAX_MATCHES || Boolean(continuationToken) };
+}
+
 /** Slim rows of one project in the current version, at most 100 features. */
 async function projectFeatures({ layer, projectId, access, mapAccess }) {
   const version = await readableVersion(layer, mapAccess);
   if (!version) return [];
   const criteria = [...await versionCriteria(layer, version, access), eq('projectId', projectId, '@projectId')];
-  const spec = selectWhere({ access, partitionField: PARTITION_FIELD, criteria, select: slimSelect(MAX_MATCHES + 1) });
-  const { items } = await cosmos.query(CONTAINER, spec, { partitionKey: layer });
-  return mergeParts(items).slice(0, MAX_MATCHES);
+  return (await distinctFeatures(layer, criteria, access)).features;
 }
 
 function geometryError(code, message) {
   return Object.assign(new Error(message), { code, status: 400 });
 }
 
-/** Number of positions in a query geometry; throws a 400-coded error for anything else. */
+/** Positions in a query geometry, a ring's closing one included (as the build job's shapely count); throws a 400-coded error for anything else. */
 function pointCount(geometry) {
   if (!geometry || !QUERY_TYPES.has(geometry.type) || !Array.isArray(geometry.coordinates)) {
     throw geometryError('bad-geometry', `query geometry must be one of ${[...QUERY_TYPES].join(', ')}`);
@@ -158,7 +184,7 @@ function pointCount(geometry) {
 
 /**
  * Features of the current version that intersect `geometry`, valid geometry only. `tooMany` is true
- * when more than 100 rows match; the geometry is refused, never truncated, above 4,096 points.
+ * when more than 100 features match; the geometry is refused, never truncated, above 4,096 positions.
  */
 async function intersecting({ layer, geometry, access, mapAccess }) {
   const points = pointCount(geometry);
@@ -172,9 +198,7 @@ async function intersecting({ layer, geometry, access, mapAccess }) {
     { clause: 'NOT (IS_BOOL(c.geometryValid) AND c.geometryValid = false)', params: [] },
     { clause: 'ST_INTERSECTS(c.geometry, @geometry)', params: [{ name: '@geometry', value: geometry }] }
   ];
-  const spec = selectWhere({ access, partitionField: PARTITION_FIELD, criteria, select: slimSelect(MAX_MATCHES + 1) });
-  const { items } = await cosmos.query(CONTAINER, spec, { partitionKey: layer });
-  return { features: mergeParts(items.slice(0, MAX_MATCHES)), tooMany: items.length > MAX_MATCHES };
+  return distinctFeatures(layer, criteria, access);
 }
 
 module.exports = {

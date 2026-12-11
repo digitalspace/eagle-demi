@@ -58,15 +58,54 @@ test('a spatial query carries the layer filter and leaves out invalid geometry',
   assert.match(spec.query, /c\.geometryValid = false/);
 });
 
-test('a query geometry over 4,096 points is refused before any query', async (t) => {
+// The cap counts positions as the build job does (shapely `get_num_coordinates`): a ring's closing
+// position is one of them.
+const closedRing = positions => {
+  const ring = Array.from({ length: positions - 1 }, (_, i) => [-123 + i * 1e-5, 49 + (i % 2) * 1e-5]);
+  return { type: 'Polygon', coordinates: [[...ring, ring[0]]] };
+};
+const intersect = geometry => mapFeatures.intersecting({ layer: FOOTPRINTS, geometry, access: staff(), mapAccess: { level: 0 } });
+
+test('a query geometry of exactly 4,096 positions, closing one included, is accepted', async (t) => {
   const store = stored(t, FOOTPRINTS, []);
-  const ring = Array.from({ length: 4096 }, (_, i) => [-123 + i * 1e-5, 49 + (i % 2) * 1e-5]);
-  const polygon = { type: 'Polygon', coordinates: [[...ring, ring[0]]] };
-  await assert.rejects(
-    mapFeatures.intersecting({ layer: FOOTPRINTS, geometry: polygon, access: staff(), mapAccess: { level: 0 } }),
-    err => err.code === 'geometry-too-large' && err.status === 400
-  );
+  await intersect(closedRing(4096));
+  assert.strictEqual(store.specs.length > 0, true);
+});
+
+test('a query geometry of 4,097 positions is refused before any query', async (t) => {
+  const store = stored(t, FOOTPRINTS, []);
+  await assert.rejects(intersect(closedRing(4097)), err => err.code === 'geometry-too-large' && err.status === 400);
   assert.strictEqual(store.specs.length, 0);
+});
+
+/** Stored rows of a line `sourceId` split into `parts` LineStrings. */
+const splitLine = (sourceId, parts) => mapFeatures.storedRowsOf({
+  id: `${FOOTPRINTS}:load-1:${sourceId}`, layer: FOOTPRINTS, loadId: 'load-1', sourceId, level: 2,
+  geometry: { type: 'MultiLineString', coordinates: Array.from({ length: parts }, (_, i) => [[-123, 49 + i * 1e-4], [-122.9, 49 + i * 1e-4]]) }
+}, FOOTPRINTS, 'load-1');
+/** Part 0 of every line first, then part 1, so one feature's parts land on different pages. */
+const interleaved = lines => lines.flat().sort((a, b) => a.part - b.part);
+const ids = n => Array.from({ length: n }, (_, i) => `L${i}`);
+
+test('one matching line of 101 parts is one feature, not too many', async (t) => {
+  stored(t, FOOTPRINTS, splitLine('L1', 101));
+  const { features, tooMany } = await intersect({ type: 'Polygon', coordinates: square });
+  assert.strictEqual(features.length, 1);
+  assert.strictEqual(tooMany, false);
+});
+
+test('100 split lines across pages are all returned once and not too many', async (t) => {
+  stored(t, FOOTPRINTS, interleaved(ids(100).map(id => splitLine(id, 3))));
+  const { features, tooMany } = await intersect({ type: 'Polygon', coordinates: square });
+  assert.strictEqual(new Set(features.map(f => f.id)).size, 100);
+  assert.strictEqual(tooMany, false);
+});
+
+test('101 split lines are too many, with 100 distinct features returned', async (t) => {
+  stored(t, FOOTPRINTS, interleaved(ids(101).map(id => splitLine(id, 2))));
+  const { features, tooMany } = await intersect({ type: 'Polygon', coordinates: square });
+  assert.strictEqual(new Set(features.map(f => f.id)).size, 100);
+  assert.strictEqual(tooMany, true);
 });
 
 test('no map repository query puts an ST_ function inside an aggregate', () => {
