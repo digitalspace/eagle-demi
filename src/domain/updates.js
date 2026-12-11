@@ -382,10 +382,10 @@ async function create(ctx, input) {
  *
  * @param {{access: object, req: object}} ctx
  * @param {string} id
- * @param {object} changes any subset of UPDATE_SCHEMA plus the nested fields
+ * @param {object} changes any subset of UPDATE_SCHEMA plus the nested fields; an echoed `readLevel` is dropped
  */
 async function update(ctx, id, changes) {
-  const checked = checkBody(UPDATE_SCHEMA, without(changes, IGNORED), { partial: true });
+  const checked = checkBody(UPDATE_SCHEMA, without(changes, [...IGNORED, 'readLevel']), { partial: true });
   if (checked.status !== 'ok') return checked;
   const { _etag: loaded, ...given } = checked.value;
   const fields = Object.keys(given);
