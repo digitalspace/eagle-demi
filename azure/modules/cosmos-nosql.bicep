@@ -30,6 +30,9 @@ param deployEnrichment bool = true
 @description('Declare the centre containers `appLogins`, `accessRequests` and `serviceInventory`. False leaves the environment without them.')
 param deployCentreData bool = false
 
+@description('Declare the map containers `mapLayers` and `mapFeatures`. False leaves the environment without them.')
+param deployMap bool = false
+
 var accountName = 'demi-cosmos-${environmentName}'
 var databaseName = 'demi'
 var privateEndpointName = 'pe-cosmos-nosql-${environmentName}'
@@ -872,6 +875,78 @@ resource boundariesContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases
           }
           {
             path: '/_etag/?'
+          }
+        ]
+      }
+    }
+  }
+}
+
+// Layer descriptors and load records, a few rows per layer. No TTL: load records are kept with their
+// deliveries.
+resource mapLayersContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers@2024-11-15' = if (deployMap) {
+  parent: database
+  name: 'mapLayers'
+  properties: {
+    resource: {
+      id: 'mapLayers'
+      conflictResolutionPolicy: lastWriterWins
+      partitionKey: {
+        paths: [
+          '/id'
+        ]
+        kind: 'Hash'
+      }
+      indexingPolicy: defaultIndexing
+    }
+  }
+}
+
+// One row per feature per load. Index paths are fixed at create (a later change is billed in RU);
+// Cosmos takes no MultiPoint or MultiLineString spatial type, so those rows are not indexed.
+resource mapFeaturesContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers@2024-11-15' = if (deployMap) {
+  parent: database
+  name: 'mapFeatures'
+  properties: {
+    resource: {
+      id: 'mapFeatures'
+      conflictResolutionPolicy: lastWriterWins
+      partitionKey: {
+        paths: [
+          '/layer'
+        ]
+        kind: 'Hash'
+      }
+      indexingPolicy: {
+        indexingMode: 'consistent'
+        automatic: true
+        includedPaths: [
+          {
+            path: '/layer/?'
+          }
+          {
+            path: '/projectId/?'
+          }
+          {
+            path: '/kind/?'
+          }
+          {
+            path: '/loadId/?'
+          }
+          {
+            path: '/read/[]/?'
+          }
+        ]
+        excludedPaths: noIndex
+        spatialIndexes: [
+          {
+            path: '/geometry/*'
+            types: [
+              'Point'
+              'LineString'
+              'Polygon'
+              'MultiPolygon'
+            ]
           }
         ]
       }

@@ -1589,6 +1589,7 @@ const FOUNDATION_MODULES = [
   ['apim', './modules/apim.bicep'],
   ['staticSite', './modules/static-site.bicep'],
   ['documentStorage', './modules/document-storage.bicep'],
+  ['mapStore', './modules/map-store.bicep'],
   ['costBudget', './modules/cost-budget.bicep']
 ];
 
@@ -1608,8 +1609,7 @@ test('main.bicep builds the same budget name cost-budget.bicep creates', () => {
   const COST_BUDGET = readCode('azure/modules/cost-budget.bicep');
   const literal = (src) => (/^var budgetName = ('[^']+')$/m.exec(src) || [])[1];
   assert.ok(literal(COST_BUDGET), 'cost-budget.bicep must name its budget with a budgetName var');
-  assert.strictEqual(literal(MAIN), literal(COST_BUDGET),
-    'the app reads the budget by the name main.bicep passes it as BUDGET_NAME');
+  assert.strictEqual(literal(MAIN), literal(COST_BUDGET), 'the app reads the budget by the name main.bicep passes it as BUDGET_NAME');
   assert.match(moduleBlock('./modules/cost-budget.bicep'), /^\s+environmentName: environmentName$/m,
     'both literals interpolate environmentName, so the module must get the same value');
 });

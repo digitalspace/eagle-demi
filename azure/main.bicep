@@ -5,6 +5,8 @@ targetScope = 'resourceGroup'
 
 import { intakeContainers } from './modules/document-intake.bicep'
 import { documentStorageNames } from './modules/document-storage.bicep'
+import { mapContainers } from './modules/map-store.bicep'
+import { mapQueues } from './modules/api-function-flex.bicep'
 
 @description('Target Azure region')
 param location string = 'canadacentral'
@@ -259,7 +261,7 @@ param intakeCapGBPerMonth int = 5
 
 // Intake and documents have their own params because four other modules put their endpoints on
 // privateEndpointSubnetId, and changing that would move them all.
-@description('Subnet for the intake account private endpoint. Empty uses privateEndpointSubnetId.')
+@description('Subnet for the intake and map account private endpoints. Empty uses privateEndpointSubnetId.')
 param intakePrivateEndpointSubnetId string = ''
 
 @description('Subnet for the documents account private endpoint. Empty uses privateEndpointSubnetId.')
@@ -292,6 +294,20 @@ param extractionBudgetAmount int = 35
 
 @description('Pinned first day of the extraction budget period; same rule as budgetStartDate.')
 param extractionBudgetStartDate string = ''
+
+// ── Map ──
+@description('Deploy the map: blob account, Cosmos containers, queues, build job and every MAP_* app setting.')
+param deployMap bool = false
+
+@description('Defender malware scanning cap on the map account, GB per month. Only `incoming` counts.')
+@minValue(1)
+param mapScanCapGBPerMonth int = 5
+
+@description('Full origins with scheme of the map front end (the eagle-centre host), allowed to range-read tiles and PUT uploads.')
+param mapFrontendOrigins array = []
+
+@description('Map build job image pinned by digest (ghcr.io/...@sha256:...). Empty deploys no job.')
+param mapBuildJobImage string = ''
 
 @description('Comma-separated `sources` keys a project may publish over HTTP. Empty publishes none.')
 param enrichmentSources string = ''
@@ -694,6 +710,7 @@ var foundryDeployment = deployFoundry ? foundryModelName : ''
 var searchEndpoint = deploySearch ? 'https://demi-search-${environmentName}.search.windows.net' : existingSearchEndpoint
 var budgetName = 'demi-budget-${environmentName}'
 var intakeStorageAccountName = take('demiin${environmentName}${uniqueString(resourceGroup().id)}', 24)
+var mapStorageAccountName = take('eaglemap${environmentName}${uniqueString(resourceGroup().id)}', 24)
 var intakeIdentityId = !deployDocumentIntake ? '' : (deployFoundation ? documentIntake!.outputs.intakeIdentityId : intakeIdentityExisting!.id)
 var intakeIdentityClientId = !deployDocumentIntake ? '' : (deployFoundation ? documentIntake!.outputs.intakeIdentityClientId : intakeIdentityExisting!.properties.clientId)
 var backupSweepIdentityId = empty(backupSweepSchedule) ? '' : backupSweepIdentityExisting!.id
@@ -741,6 +758,7 @@ module cosmos './modules/cosmos-nosql.bicep' = if (deployFoundation) {
     readerPrincipalId: readerPrincipalId
     deployEnrichment: deployEnrichment
     deployCentreData: deployCentreData
+    deployMap: deployMap
     // Bicep orders on output references, not declaration, and auditLogs depends only on identity
     // and observability, so there is no cycle.
     auditWorkspaceId: auditWorkspaceId
@@ -809,6 +827,28 @@ module documentIntake './modules/document-intake.bicep' = if (deployFoundation &
     logsWorkspaceId: observability!.outputs.workspaceId
     actionGroupId: actionGroupId
   }
+}
+
+// 4c. Map blob account, scanned by Defender on upload into `incoming`. The demi-intake identity
+// document intake creates moves unclean files here too.
+module mapStore './modules/map-store.bicep' = if (deployFoundation && deployMap) {
+  name: 'deploy-map-store'
+  params: {
+    location: location
+    environmentName: environmentName
+    tags: defaultTags
+    storageAccountName: mapStorageAccountName
+    apiPrincipalId: identityPrincipalId
+    capGBPerMonth: mapScanCapGBPerMonth
+    allowedOrigins: mapFrontendOrigins
+    peSubnetId: empty(intakePrivateEndpointSubnetId) ? privateEndpointSubnetId : intakePrivateEndpointSubnetId
+    tagReaderRoleId: intakeTagReaderRoleId
+    logsWorkspaceId: appLogsWorkspaceId
+    actionGroupId: actionGroupId
+  }
+  dependsOn: [
+    documentIntake
+  ]
 }
 
 // 5. Azure Monitor — Log Analytics workspace plus workspace-based Application Insights. Deployed
@@ -1023,6 +1063,7 @@ module apiFunctionFlex './modules/api-function-flex.bicep' = if (!empty(apiFlexS
     intakeIdentityId: intakeIdentityId
     intakeIdentityClientId: intakeIdentityClientId
     intakeCapGBPerMonth: intakeCapGBPerMonth
+    mapStorageAccount: deployMap ? mapStorageAccountName : ''
     // VaultName/SecretName: the secret is created out of band, so no module outputs its URI. Empty
     // until APIM is deployed, which turns off the app's gateway trust branch.
     apimGatewaySecretRef: deployApim ? '@Microsoft.KeyVault(VaultName=${vaultName};SecretName=${apimGatewaySecretName})' : ''
@@ -1095,6 +1136,35 @@ module extractionJob './modules/extraction-job.bicep' = if (deployExtractionJobA
     actionGroupId: actionGroupId
     appInsightsConnectionString: appInsightsConnectionString
   }
+}
+
+// 7h. The map build job. Its queues come from the API module above; its containers from mapStore,
+// which a foundation run deploys first.
+var deployMapBuildJob = deployMap && !empty(apiFlexSubnetId) && !empty(mapBuildJobImage)
+
+module mapBuildJob './modules/map-build-job.bicep' = if (deployMapBuildJob) {
+  name: 'deploy-map-build-job'
+  params: {
+    location: location
+    environmentName: environmentName
+    tags: defaultTags
+    name: 'eagle-map-build-${environmentName}'
+    image: mapBuildJobImage
+    queueAccountName: apiFunctionFlex!.outputs.storageAccountName
+    queueName: mapQueues.build
+    poisonQueueName: '${mapQueues.build}-poison'
+    sendQueueName: mapQueues.commit
+    storageAccountName: mapStorageAccountName
+    readContainers: [mapContainers.sources]
+    writeContainers: [mapContainers.builds, mapContainers.tiles]
+    poisonLogText: '[map-build] poison'
+    logsWorkspaceId: appLogsWorkspaceId
+    actionGroupId: actionGroupId
+    appInsightsConnectionString: appInsightsConnectionString
+  }
+  dependsOn: [
+    mapStore
+  ]
 }
 
 // 7f. The Key Vault secret rotator. Its own Flex app and identity on the API's subnet, so it reaches
@@ -1252,6 +1322,8 @@ output secretSyncAppName string = (deploySecretSync && !empty(syncNamespaces) &&
 output pdfTitleWorkerAppName string = deployPdfTitleWorkerApp ? pdfTitleWorker!.outputs.pdfTitleWorkerAppName : ''
 // The host eagle-edge lists in the eagle-admin CSP connect-src for the browser upload PUT.
 output intakeBlobHost string = deployDocumentIntake ? '${intakeStorageAccountName}.blob.${environment().suffixes.storage}' : ''
+// The host eagle-edge adds to the eagle-centre CSP for tile reads and upload PUTs.
+output mapBlobHost string = deployMap ? '${mapStorageAccountName}.blob.${environment().suffixes.storage}' : ''
 // eagle-edge grants this principal write on its stampedgesecret rule sets.
 output secretRotatorPrincipalId string = !empty(apiFlexSubnetId) ? secretRotator!.outputs.principalId : ''
 // The VM every `az vm run-command invoke` addresses. Empty when the devbox is not deployed.

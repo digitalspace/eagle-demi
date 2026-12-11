@@ -463,6 +463,19 @@ param intakeIdentityClientId string = ''
 @description('Defender scan cap in GB per month. The sweep reports usage against it.')
 param intakeCapGBPerMonth int = 0
 
+// ── Map ──────────────────────────────────────────────────────────────────────
+@description('Map blob account name. Empty leaves the map queues and every MAP_* setting off.')
+param mapStorageAccount string = ''
+
+// Exported so main.bicep hands the build job the same names. The job fixes them too (map-build/job.py).
+@export()
+var mapQueues = {
+  build: 'map-build'
+  commit: 'map-commit'
+  importDone: 'map-import-done'
+}
+var mapQueueNames = empty(mapStorageAccount) ? [] : flatten(map(items(mapQueues), q => [q.value, '${q.value}-poison']))
+
 // eagle-notify wired means the announce on: eagle-api never pushes again when a scheduled Update
 // goes live, so without the timer it would never reach subscribers. An explicit schedule wins.
 var updatesAnnounceSchedule = empty(announceUpdatesSchedule) && !empty(notifyApiBase)
@@ -585,7 +598,7 @@ resource storageLifecycle 'Microsoft.Storage/storageAccounts/managementPolicies@
 
 // Shared by every queue below, so its condition is the OR of theirs — an environment that runs
 // only one of the features still needs the service.
-resource queueService 'Microsoft.Storage/storageAccounts/queueServices@2023-05-01' = if (!empty(bulkDownloadsQueue) || !empty(chunkRestampQueue) || !empty(searchDefinitionsQueue) || !empty(syncOutQueue) || !empty(extractionQueue)) {
+resource queueService 'Microsoft.Storage/storageAccounts/queueServices@2023-05-01' = if (!empty(bulkDownloadsQueue) || !empty(chunkRestampQueue) || !empty(searchDefinitionsQueue) || !empty(syncOutQueue) || !empty(mapStorageAccount) || !empty(extractionQueue)) {
   parent: apiStorage
   name: 'default'
 }
@@ -655,6 +668,12 @@ resource extractionPoison 'Microsoft.Storage/storageAccounts/queueServices/queue
   parent: queueService
   name: '${extractionQueue}-poison'
 }
+
+// map-build feeds the build job; map-commit and map-import-done carry job results back to the API.
+resource mapQueueResources 'Microsoft.Storage/storageAccounts/queueServices/queues@2023-05-01' = [for q in mapQueueNames: {
+  parent: queueService
+  name: q
+}]
 
 resource blobDataOwner 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
   scope: apiStorage
@@ -1355,6 +1374,24 @@ resource apiFunctionApp 'Microsoft.Web/sites@2023-12-01' = {
         {
           name: 'INTAKE_PENDING_TIMEOUT_HOURS'
           value: empty(intakeStorageAccount) ? '' : '6'
+        }
+        // Each MAP_* value derives from mapStorageAccount, never a map-store.bicep output, so an
+        // application-only run writes what a full run writes.
+        {
+          name: 'MAP_STORAGE_ACCOUNT'
+          value: mapStorageAccount
+        }
+        {
+          name: 'MAP_SETTLE_SCHEDULE'
+          value: empty(mapStorageAccount) ? '' : '0 */5 * * * *'
+        }
+        {
+          name: 'MAP_COMMIT_QUEUE'
+          value: empty(mapStorageAccount) ? '' : mapQueues.commit
+        }
+        {
+          name: 'MAP_IMPORT_DONE_QUEUE'
+          value: empty(mapStorageAccount) ? '' : mapQueues.importDone
         }
         // Empty: intake release, Eagle pushes and src/scripts/extraction-backlog.js queue no extraction.
         {
