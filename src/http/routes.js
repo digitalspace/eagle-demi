@@ -6,14 +6,16 @@ const path = require('path');
 const config = require('../config');
 const authMiddleware = require('../middleware/auth');
 const passiveAuthMiddleware = require('../middleware/passiveAuth');
-const { requireWrite, requireAdmin, requireRole, requireEagleMirror, requireEngageWriter, requirePdfTitleWorker } = require('../middleware/require-roles');
+const {
+  requireWrite, requireAdmin, requireRole, requireEagleMirror, requireEngageWriter, requirePdfTitleWorker
+} = require('../middleware/require-roles');
 const { credentialsMiddleware } = require('../middleware/credentials');
-const { centreSession, centreIngest } = require('../middleware/centre-auth');
 const { isDevOrTest } = require('../domain/track-work-staff');
 // The sealed compartment's own verifier. NOT authMiddleware — see middleware/sealed-auth.js.
 const sealedAuth = require('../middleware/sealed-auth');
 
-// Required lazily: the table loads on every cold start, and /health must not pay for Cosmos or the search index definitions.
+// Required lazily: the table loads on every cold start, and /health must not pay for the Cosmos
+// client or the search index definitions.
 const healthController = () => require('../controllers/health');
 const configController = () => require('../controllers/config');
 const gateController = () => require('../controllers/gate');
@@ -47,8 +49,6 @@ const groupController = () => require('../controllers/nosql/group');
 const inspectionController = () => require('../controllers/nosql/inspection');
 const commentExportController = () => require('../controllers/nosql/comment-export');
 const reportController = () => require('../controllers/report');
-const eaoAnalyticsController = () => require('../controllers/eao-analytics');
-const centreController = () => require('../controllers/centre');
 
 // Liveness only: says nothing about the database, and stays inline so the probe requires nothing.
 const liveness = (req, res) => res.json({ status: 'ok' });
@@ -57,7 +57,8 @@ const liveness = (req, res) => res.json({ status: 'ok' });
 const openApiSpec = (req, res) =>
   res.type('yaml').send(fs.readFileSync(path.join(__dirname, '..', 'swagger', 'swagger.yaml'), 'utf8'));
 
-// Tried in order. One leading `/api` is stripped before matching, so each line serves both forms.
+// Tried in order. One leading `/api` is stripped before matching, so each line serves both the
+// `/api`-prefixed and the root form.
 const routes = [
   { method: 'get', path: '/health', guards: [], load: () => liveness },
   { method: 'get', path: '/health/db', guards: [], load: () => healthController().db },
@@ -80,7 +81,8 @@ const routes = [
   // Anonymous gets the public tier. `strict`: a rejected Bearer must 401 so the DEMI frontend
   // refreshes instead of reading itself as public.
   { method: 'get', path: '/me', guards: [passiveAuthMiddleware.strict, credentialsMiddleware], load: () => meController().getMe },
-  // Authenticated though it reads no container: the answer discloses the field catalog and what each role may see.
+  // Authenticated though it reads no container: the answer discloses the whole field catalog and
+  // what each role may see.
   { method: 'post', path: '/access/simulate', guards: [authMiddleware], load: () => accessSimulateController().simulate },
 
   { method: 'get', path: '/db/stats', guards: [authMiddleware], load: () => dbController().getDbStats },
@@ -362,40 +364,7 @@ if (isDevOrTest(config.environmentName)) {
 
 // Not mounted unless DEMI_CENTRE_ENABLED is true, so these paths 404 like any unknown path.
 if (config.centreEnabled) {
-  routes.push(
-    { method: 'post', path: '/eao-analytics', guards: [centreIngest], load: () => eaoAnalyticsController().recordLogin },
-    // Every user's login times, so sysadmin only.
-    { method: 'get', path: '/eao-analytics', guards: [authMiddleware, requireRole('sysadmin')], load: () => eaoAnalyticsController().listLogins },
-    { method: 'get', path: '/centre/applications', guards: [centreSession], load: () => centreController().applications },
-    { method: 'get', path: '/centre/me', guards: [centreSession], load: () => centreController().me },
-    { method: 'put', path: '/centre/launchpad/order', guards: [centreSession], load: () => require('../controllers/centre-launchpad').saveOrder },
-    { method: 'put', path: '/centre/launchpad/bookmarks/:app', guards: [centreSession], load: () => require('../controllers/centre-launchpad').saveBookmarks },
-    { method: 'get', path: '/centre/search-view', guards: [centreSession], load: () => require('../controllers/centre-search').getSearchView },
-    { method: 'put', path: '/centre/search-view/columns/:group', guards: [centreSession], load: () => require('../controllers/centre-search').saveColumns },
-    { method: 'put', path: '/centre/search-view/default', guards: [centreSession], load: () => require('../controllers/centre-search').saveDefault },
-    { method: 'get', path: '/centre/searches', guards: [centreSession], load: () => require('../controllers/centre-search').listSearches },
-    { method: 'put', path: '/centre/searches', guards: [centreSession], load: () => require('../controllers/centre-search').saveSearch },
-    { method: 'put', path: '/centre/searches/:slug', guards: [centreSession], load: () => require('../controllers/centre-search').updateSearch },
-    { method: 'delete', path: '/centre/searches/:slug', guards: [centreSession], load: () => require('../controllers/centre-search').deleteSearch },
-    { method: 'post', path: '/centre/exports', guards: [centreSession], load: () => centreController().recordExport },
-    { method: 'get', path: '/centre/request-catalog', guards: [centreSession], load: () => require('../controllers/centre-requests').requestCatalog },
-    { method: 'post', path: '/centre/applications/:app/access-requests', guards: [centreSession], load: () => require('../controllers/centre-requests').createAccessRequest },
-    { method: 'get', path: '/centre/application-urls', guards: [centreSession], load: () => require('../controllers/centre-inventory').listUrls },
-    { method: 'post', path: '/centre/application-urls', guards: [centreSession], load: () => require('../controllers/centre-inventory').createUrl },
-    { method: 'put', path: '/centre/application-urls/:id', guards: [centreSession], load: () => require('../controllers/centre-inventory').updateUrl },
-    { method: 'delete', path: '/centre/application-urls/:id', guards: [centreSession], load: () => require('../controllers/centre-inventory').deleteUrl },
-    { method: 'get', path: '/centre/ssl-certificates', guards: [centreSession], load: () => require('../controllers/centre-inventory').listCertificates },
-    { method: 'patch', path: '/centre/ssl-certificates/:id', guards: [centreSession], load: () => require('../controllers/centre-inventory').updateRenewal },
-    { method: 'post', path: '/centre/ssl-certificates/:id/check', guards: [centreSession], load: () => require('../controllers/centre-inventory').checkCertificate },
-    { method: 'get', path: '/centre/users', guards: [centreSession], load: () => require('../controllers/centre-users').listUsers },
-    { method: 'get', path: '/centre/users/:userId', guards: [centreSession], load: () => require('../controllers/centre-users').getUser },
-    { method: 'patch', path: '/centre/users/:userId', guards: [centreSession], load: () => require('../controllers/centre-users').setUserEnabled },
-    { method: 'put', path: '/centre/users/:userId/access', guards: [centreSession], load: () => require('../controllers/centre-grants').grantAccess },
-    { method: 'delete', path: '/centre/users/:userId/access/:appName', guards: [centreSession], load: () => require('../controllers/centre-grants').revokeAccess },
-    { method: 'get', path: '/centre/access-requests', guards: [centreSession], load: () => require('../controllers/centre-grants').listAccessRequests },
-    { method: 'post', path: '/centre/access-requests/:id/reject', guards: [centreSession], load: () => require('../controllers/centre-grants').rejectAccessRequest },
-    { method: 'get', path: '/centre/applications/:app/access-levels', guards: [centreSession], load: () => require('../controllers/centre-users').accessLevels }
-  );
+  routes.push(...require('./routes-centre'));
 }
 
 module.exports = routes;
