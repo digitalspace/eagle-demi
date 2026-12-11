@@ -30,7 +30,7 @@ const API_PROJECT = {
   ea_certificate: 'Withdrawn',
   eac_expires: null,
   eac_signed: null,
-  region_env: 'Thompson-Okanagan',
+  region_env: { name: 'Thompson-Okanagan' },
   region_flnro: 'Thompson / Okanagan',
   created_at: '2019-11-04T20:23:41.664000'
 };
@@ -43,7 +43,7 @@ const FLAT = trackApiToExtract(API_PROJECT);
  */
 function storedProject(overrides = {}) {
   return {
-    ...mergeTrackProject(FLAT, null, { now: '2026-08-01T00:00:00.000Z' }),
+    ...mergeTrackProject(structuredClone(FLAT), null, { now: '2026-08-01T00:00:00.000Z' }),
     read: readForLevel(4),
     isPublished: true,
     // Already minted from the name: a row without one, or on a pre-slug random code, is the

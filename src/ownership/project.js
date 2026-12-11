@@ -24,7 +24,8 @@ const TRACK_PRECEDENCE = [
   ['eaCertificate', 'ea_certificate', null],
   // `eacExpires` is also the substantial-start deadline.
   ['eacSigned', 'eac_signed', null],
-  ['eacExpires', 'eac_expires', null]
+  ['eacExpires', 'eac_expires', null],
+  ['environmentalRegion', 'region_env_name', null]
 ];
 
 /** Which source wins each `TRACK_PRECEDENCE` field both feed: Eagle for the phase name, Track for the rest. */

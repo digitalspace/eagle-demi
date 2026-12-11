@@ -16,8 +16,7 @@ const {
   phaseEventsOf
 } = require('./track-mappers');
 
-const EAGLE_API_BASE = process.env.EAGLE_API_BASE ||
-  'https://eagle-dev.apps.silver.devops.gov.bc.ca/api/public';
+const EAGLE_API_BASE = process.env.EAGLE_API_BASE || 'https://eagle-dev.apps.silver.devops.gov.bc.ca/api/public';
 
 /** The API caps pageSize at 100: asking for more silently returns 100 rows a page. */
 const PAGE_SIZE = 100;
@@ -277,7 +276,8 @@ function trackApiToExtract(project) {
     project_state_name: nameOf(project.project_state),
     ea_certificate: project.ea_certificate,
     eac_signed: project.eac_signed,
-    eac_expires: project.eac_expires
+    eac_expires: project.eac_expires,
+    region_env_name: nameOf(project.region_env)
   };
 }
 

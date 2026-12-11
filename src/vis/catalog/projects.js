@@ -41,6 +41,8 @@ const catalog = {
   works: { defaultVis: 4, maxVis: 4 },
   eacSigned: { defaultVis: 4, maxVis: 4 },
   eacExpires: { defaultVis: 4, maxVis: 4 },
+  // Track's `region_env` name. Staff only: Eagle's `region` is the public one.
+  environmentalRegion: { defaultVis: 2, maxVis: 2 },
   // Derived by the merge from `legislationYearList` and a Track milestone date.
   legislationTransitions: { defaultVis: 4, maxVis: 4 },
   // Built from the anonymous view of this row (merge/assessments.js), so they hold only public data.
