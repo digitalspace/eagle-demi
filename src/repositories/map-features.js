@@ -74,15 +74,16 @@ async function markInvalid(layer, ids) {
   if (result.failed > 0) throw new Error(`[map] ${result.failed} validity marks failed for ${layer}`);
 }
 
-/**
- * The layer's current version, or null when the caller may read nothing in it: no committed version,
- * or a layer needing a map entitlement (`requiredMapLevel`) the caller lacks.
- */
+/** Does the caller hold the map entitlement (`requiredMapLevel`) this layer descriptor asks for? */
+function mayReadLayer(descriptor, mapAccess) {
+  const required = descriptor.requiredMapLevel || 0;
+  return required === 0 || Boolean(mapAccess && (mapAccess.admin || mapAccess.level >= required));
+}
+
+/** The layer's current version, or null when there is none or the caller lacks the layer's entitlement. */
 async function readableVersion(layer, mapAccess) {
   const descriptor = await mapLayers.readDescriptor(layer);
-  if (!descriptor || !descriptor.currentVersion) return null;
-  const required = descriptor.requiredMapLevel || 0;
-  if (required > 0 && !(mapAccess && (mapAccess.admin || mapAccess.level >= required))) return null;
+  if (!descriptor || !descriptor.currentVersion || !mayReadLayer(descriptor, mapAccess)) return null;
   return descriptor.currentVersion;
 }
 
@@ -100,7 +101,9 @@ async function versionCriteria(layer, version, access) {
   return [eq('layer', layer, '@layer'), eq('loadId', version, '@currentVersion'), await parentCriterion(access)];
 }
 
-const SLIM_SELECT = `VALUE { ${SLIM.map(f => `${JSON.stringify(f)}: c[${JSON.stringify(f)}]`).join(', ')} }`;
+const valueOf = fields => `VALUE { ${fields.map(f => `${JSON.stringify(f)}: c[${JSON.stringify(f)}]`).join(', ')} }`;
+const SLIM_SELECT = valueOf(SLIM);
+const GEOMETRY_SELECT = valueOf(['id', 'sourceId', 'part', 'geometry']);
 
 /** One row per source id; split parts join back into their multi-part geometry, in part order. */
 function mergeParts(rows) {
@@ -131,11 +134,11 @@ async function featureBySourceId({ layer, sourceId, access, mapAccess }) {
 }
 
 /**
- * At most 100 features from a slim row query, counted after parts merge: pages until 101 distinct
- * features, the rows run out, or MAX_ROWS_READ rows (then `tooMany`, since the count is unknown).
+ * At most 100 features from a row query without geometry, counted after parts merge: pages until 101
+ * distinct features, the rows run out, or MAX_ROWS_READ rows (then `tooMany`, since the count is unknown).
  */
-async function distinctFeatures(layer, criteria, access) {
-  const spec = selectWhere({ access, partitionField: PARTITION_FIELD, criteria, select: SLIM_SELECT });
+async function distinctFeatures(layer, criteria, access, select = SLIM_SELECT) {
+  const spec = selectWhere({ access, partitionField: PARTITION_FIELD, criteria, select });
   const rows = [];
   const sources = new Set();
   let continuationToken;
@@ -153,12 +156,34 @@ async function distinctFeatures(layer, criteria, access) {
   return { features: mergeParts(rows).slice(0, MAX_MATCHES), tooMany: sources.size > MAX_MATCHES || Boolean(continuationToken) };
 }
 
-/** Slim rows of one project in the current version, at most 100 features. */
-async function projectFeatures({ layer, projectId, access, mapAccess }) {
+/** Every part's geometry of the named features, merged, by source id. Pages to the end, so no part is missed. */
+async function geometriesOf(layer, criteria, access, sourceIds) {
+  const bySource = { clause: 'ARRAY_CONTAINS(@sourceIds, c.sourceId)', params: [{ name: '@sourceIds', value: sourceIds }] };
+  const spec = selectWhere({ access, partitionField: PARTITION_FIELD, criteria: [...criteria, bySource], select: GEOMETRY_SELECT });
+  const rows = [];
+  let continuationToken;
+  do {
+    const page = await cosmos.query(CONTAINER, spec, { partitionKey: layer, maxItemCount: PAGE_ROWS, continuationToken });
+    rows.push(...page.items);
+    continuationToken = page.continuationToken;
+  } while (continuationToken);
+  return new Map(mergeParts(rows).map(row => [row.sourceId, row.geometry]));
+}
+
+/**
+ * Features of one project in the current version, at most 100, with every field the caller's level may
+ * see except geometry; `geometry: true` adds each feature's whole geometry from a second read.
+ */
+async function projectFeatures({ layer, projectId, access, mapAccess, geometry = false }) {
   const version = await readableVersion(layer, mapAccess);
   if (!version) return [];
   const criteria = [...await versionCriteria(layer, version, access), eq('projectId', projectId, '@projectId')];
-  return (await distinctFeatures(layer, criteria, access)).features;
+  // Geometry is most of a row's size, so the paged read leaves it out.
+  const select = selectFor(ENTITY, access, PARTITION_FIELD).replace('"geometry": c["geometry"], ', '');
+  const { features } = await distinctFeatures(layer, criteria, access, select);
+  if (!geometry || features.length === 0) return features;
+  const geometries = await geometriesOf(layer, criteria, access, features.map(f => f.sourceId));
+  return features.map(f => ({ ...f, geometry: geometries.get(f.sourceId) }));
 }
 
 function geometryError(code, message) {
@@ -205,6 +230,7 @@ module.exports = {
   CONTAINER,
   MAX_QUERY_POINTS,
   MAX_MATCHES,
+  mayReadLayer,
   storedRowsOf,
   upsertRows,
   invalidGeometries,

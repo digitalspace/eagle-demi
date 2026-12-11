@@ -42,6 +42,31 @@ test('every feature read composes the row ACL', async (t) => {
   assert.match(spec.query, /ARRAY_CONTAINS\(c\.read/);
 });
 
+test("a project's features carry bbox, and no geometry is read unless asked", async (t) => {
+  const store = stored(t, FOOTPRINTS, [{
+    id: `${FOOTPRINTS}:load-1:A`, sourceId: 'A', projectId: 'p1', bbox: [-123, 49, -122.99, 49.01], geometry: { type: 'Polygon', coordinates: square }
+  }]);
+  const [feature] = await mapFeatures.projectFeatures({ layer: FOOTPRINTS, projectId: 'p1', access: staff(), mapAccess: { level: 0 } });
+  assert.deepStrictEqual([feature.bbox, feature.geometry], [[-123, 49, -122.99, 49.01], undefined]);
+  assert.ok(store.specs.every(({ spec }) => !spec.query.includes('c["geometry"]')));
+});
+
+test("a project's feature cut off by the 101-feature stop still comes back with every part", async (t) => {
+  const line = n => ({ type: 'LineString', coordinates: [[-123 + n, 49], [-122.9 + n, 49]] });
+  const part = (n, extra) => ({ id: `${FOOTPRINTS}:load-1:A~${n}`, sourceId: 'A', projectId: 'p1', part: n, geometry: line(n), ...extra });
+  const others = Array.from({ length: 199 }, (_, i) => ({
+    id: `${FOOTPRINTS}:load-1:B${i}`, sourceId: `B${i}`, projectId: 'p1', geometry: line(0)
+  }));
+  const later = Array.from({ length: 150 }, (_, i) => part(i + 1));
+  // A's later parts sit past the first page, which the 101-feature stop never reads, and fill more
+  // than one page of the geometry read.
+  stored(t, FOOTPRINTS, [part(0), ...others, ...later]);
+  const features = await mapFeatures.projectFeatures({ layer: FOOTPRINTS, projectId: 'p1', access: staff(), mapAccess: { level: 0 }, geometry: true });
+  const a = features.find(f => f.sourceId === 'A');
+  assert.strictEqual(features.length, 100);
+  assert.deepStrictEqual(a.geometry.coordinates, [part(0), ...later].map(p => p.geometry.coordinates));
+});
+
 test('consultation areas need the map consultation entitlement', async (t) => {
   stored(t, AREAS, [{ id: `${AREAS}:load-1:G1`, sourceId: 'G1', contacts: [{ contactName: 'Test Contact' }] }], { requiredMapLevel: 1 });
   const read = mapAccess => mapFeatures.featureBySourceId({ layer: AREAS, sourceId: 'G1', access: staff(), mapAccess });

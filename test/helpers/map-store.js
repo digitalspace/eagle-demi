@@ -15,6 +15,13 @@ function setPath(item, path, value) {
   target[keys.at(-1)] = value;
 }
 
+/** A `VALUE { "f": c["f"], ... }` projection keeps only the named fields Cosmos would return. */
+function projected(query, row) {
+  const fields = [...query.matchAll(/"([^"]+)": c\["[^"]+"\]/g)].map(m => m[1]);
+  if (!/^SELECT (TOP \d+ )?VALUE \{/.test(query) || fields.length === 0) return row;
+  return Object.fromEntries(fields.filter(f => row[f] !== undefined).map(f => [f, row[f]]));
+}
+
 /**
  * `projects` are project rows (`{id, read}`); `invalid` names feature ids Cosmos would call invalid.
  * Returns the store: `layers` and `features` maps by id, and `bulkCalls` counting row writes.
@@ -75,7 +82,9 @@ function mapStore(t, { projects = [], invalid = [] } = {}) {
       (bound['@currentVersion'] === undefined || row.loadId === bound['@currentVersion']) &&
       !hidden.includes(row.projectId) &&
       (bound['@sourceId'] === undefined || row.sourceId === bound['@sourceId']) &&
-      (bound['@projectId'] === undefined || row.projectId === bound['@projectId']));
+      (bound['@projectId'] === undefined || row.projectId === bound['@projectId']) &&
+      (bound['@sourceIds'] === undefined || bound['@sourceIds'].includes(row.sourceId)))
+      .map(row => projected(spec.query, row));
     if (!options.maxItemCount) return { items: structuredClone(items) };
     const from = Number(options.continuationToken || 0);
     const to = from + options.maxItemCount;
