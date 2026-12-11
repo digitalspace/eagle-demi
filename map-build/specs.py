@@ -1,5 +1,6 @@
 """What each hosted layer reads from its GeoPackage and how a delivered row becomes a map row."""
 import datetime as dt
+import math
 from dataclasses import dataclass
 
 # Every staff map user is level 2 or narrower, so no row is wider than staff.
@@ -37,7 +38,6 @@ class SourceLayer:
 
 @dataclass(frozen=True)
 class Spec:
-    key: str
     sources: tuple
     linked: bool
     row_fields: object
@@ -59,9 +59,10 @@ def yes_no(v):
 
 def number(v):
     try:
-        return float(v) if text(v) is not None else None
-    except ValueError:
+        n = float(text(v))
+    except (TypeError, ValueError):
         return None
+    return n if math.isfinite(n) else None
 
 
 def date(v, earliest=dt.date(1990, 1, 1)):
@@ -105,12 +106,12 @@ def eao_fields(props, source):
 
 
 def pip_fields(props, _source):
-    label = props.get("CNSLTN_AREA_LABEL")
+    label = number(props.get("CNSLTN_AREA_LABEL"))
     return {
         "kind": "consultation_area",
         # The source name keeps meaningful trailing spaces, so it is not trimmed.
         "label": props.get("CNSLTN_AREA_NAME"),
-        "areaLabel": int(number(label)) if number(label) is not None else None,
+        "areaLabel": None if label is None else int(label),
         "mapSource": text(props.get("CNSLTN_AREA_MAPSOURCE")),
         "verified": yes_no(props.get("CNSLTN_AREA_VERIFIED_IND")),
         "lowConfidence": yes_no(props.get("CNSLTN_AREA_LOW_CONFIDENCE_IND")),
@@ -130,7 +131,6 @@ def pip_contact(props):
 
 SPECS = {
     "eao-project-features": Spec(
-        key="eao-project-features",
         sources=(
             SourceLayer("EAOPoly", "GlobalID", EAO_FIELDS + ("Footprint",), "poly"),
             SourceLayer("EAOLine", "GlobalID_1", EAO_FIELDS, "line"),
@@ -142,7 +142,6 @@ SPECS = {
         tile_fields=("projectId", "kind", "label", "sensitive"),
     ),
     "pip-consultation-areas": Spec(
-        key="pip-consultation-areas",
         sources=(SourceLayer("FirstNationsOutlines", "CNSLTN_AREA_GUID",
                              PIP_FIELDS + tuple(PIP_CONTACT_FIELDS)),),
         linked=False,

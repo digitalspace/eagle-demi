@@ -15,7 +15,7 @@ from specs import SPECS
 log = logging.getLogger("map-build")
 
 POISON_AT = 3
-VISIBILITY_SECONDS = int(os.environ.get("MAP_BUILD_VISIBILITY_SECONDS", "3600"))
+VISIBILITY_SECONDS = 3600
 LOAD_ID = re.compile(r"^[A-Za-z0-9-]{1,64}$")
 
 
@@ -122,10 +122,8 @@ def clients_from_env():
 
     credential = ManagedIdentityCredential(client_id=os.environ.get("AZURE_CLIENT_ID"))
     url = f"https://{os.environ['MAP_QUEUE_ACCOUNT']}.queue.core.windows.net"
-    name = os.environ.get("MAP_BUILD_QUEUE", "map-build")
-    return (QueueClient(url, name, credential=credential),
-            QueueClient(url, os.environ.get("MAP_BUILD_POISON_QUEUE", f"{name}-poison"), credential=credential),
-            QueueClient(url, os.environ.get("MAP_COMMIT_QUEUE", "map-commit"), credential=credential),
+    return (*(QueueClient(url, name, credential=credential)
+              for name in ("map-build", "map-build-poison", "map-commit")),
             Blobs(os.environ["MAP_STORAGE_ACCOUNT"], credential))
 
 

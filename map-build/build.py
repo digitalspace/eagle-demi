@@ -8,6 +8,7 @@ import subprocess
 from pathlib import Path
 
 import geometry
+from shapely.geometry import mapping
 from specs import SPECS, STAFF_LEVEL, pip_contact, text
 
 TILE_MIN_ZOOM = 0
@@ -135,7 +136,7 @@ def build(layer, load_id, gpkg, link, workdir):
             warnings.append({"code": "sensitive-and-adjusted", "sourceId": sid})
         if not spec.linked:
             row["contacts"] = contacts
-        row.update(geometry=geometry.to_geojson(query), geometryTolerance=tolerance,
+        row.update(geometry=mapping(query), geometryTolerance=tolerance,
                    bbox=[round(v, 7) for v in full.bounds])
         row["contentHash"] = content_hash(row)
         rows.append(row)
@@ -143,7 +144,7 @@ def build(layer, load_id, gpkg, link, workdir):
         if row.get("projectId"):
             per_project[row["projectId"]] += 1
         if level >= STAFF_LEVEL:
-            tiles.append({"type": "Feature", "geometry": geometry.to_geojson(full),
+            tiles.append({"type": "Feature", "geometry": mapping(full),
                           "properties": {"id": sid, **{k: row.get(k) for k in spec.tile_fields}}})
 
     if not rows:

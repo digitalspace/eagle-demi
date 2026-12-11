@@ -1,9 +1,9 @@
-"""Geometry rules for map rows. Input and output are GeoJSON-shaped dicts in EPSG:4326, [lon, lat]."""
+"""Geometry rules for map rows. Input is a GeoJSON geometry in EPSG:4326, [lon, lat]; output is shapely."""
 import math
 
 import shapely
 from shapely.errors import ShapelyError
-from shapely.geometry import mapping, shape
+from shapely.geometry import shape
 from shapely.geometry.polygon import orient
 
 MAX_POINTS = 4096
@@ -86,13 +86,3 @@ def query_geometry(full):
         tolerance = 1 if tolerance == 0 else tolerance * 2
         if tolerance > MAX_TOLERANCE_M:
             raise GeometryError(f"cannot fit {MAX_POINTS} points within {MAX_TOLERANCE_M} m")
-
-
-def haversine_m(a, b):
-    lon1, lat1, lon2, lat2 = map(math.radians, (*a, *b))
-    h = math.sin((lat2 - lat1) / 2) ** 2 + math.cos(lat1) * math.cos(lat2) * math.sin((lon2 - lon1) / 2) ** 2
-    return 2 * EARTH_RADIUS_M * math.asin(math.sqrt(h))
-
-
-def to_geojson(geom):
-    return mapping(geom)

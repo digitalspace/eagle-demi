@@ -76,6 +76,15 @@ def test_duplicate_footprint_id_fails_the_load(tmp_path, eao_link):
     assert e.value.code == "duplicate-id"
 
 
+def test_non_finite_area_numbers_load_as_null(tmp_path):
+    feat = pip("G1", "Area one", "C1", square(-123.0, 49.0))
+    feat["properties"].update(CNSLTN_AREA_LABEL="inf", FEATURE_AREA_SQM="nan")
+    build("pip-consultation-areas", LOAD, write_gpkg(tmp_path / "pip.gpkg", {"FirstNationsOutlines": [feat]}),
+          {}, tmp_path)
+    row = json.loads((tmp_path / "features.ndjson").read_text())
+    assert (row["areaLabel"], row["areaSqm"]) == (None, None)
+
+
 def test_consultation_area_contacts_stay_out_of_the_archive(tmp_path):
     area = square(-123.0, 49.0)
     gpkg = write_gpkg(tmp_path / "pip.gpkg", {"FirstNationsOutlines": [
