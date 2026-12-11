@@ -109,7 +109,7 @@ def test_vrt_saved_as_geojson_is_refused_and_fetches_nothing(tmp_path, server):
     </OGRVRTLayer></OGRVRTDataSource>""")
     r = run(upload)
     assert server.hits == []
-    assert (r.message["status"], r.message["reason"]) == ("failed", "unreadable_file")
+    assert (r.message["status"], r.message["reason"]) == ("failed", "unreadable-file")
 
 
 def test_kml_network_link_makes_no_request(tmp_path, server):
@@ -133,16 +133,16 @@ def test_zip_member_that_climbs_out_or_links_is_refused(tmp_path, member, mode):
     with zipfile.ZipFile(upload, "w") as zf:
         zf.writestr(info, "/etc/passwd")
     r = run(upload)
-    assert (r.message["status"], r.message["reason"]) == ("failed", "unsafe_zip_member")
+    assert (r.message["status"], r.message["reason"]) == ("failed", "unsafe-zip-member")
 
 
 def test_one_feature_over_the_cap_fails_with_a_named_reason(tmp_path):
     features = [point(-123.0 + i * 1e-5, 49.0) for i in range(imports.MAX_FEATURES + 1)]
     r = run(geojson(tmp_path / "many.geojson", features))
-    assert (r.message["status"], r.message["reason"]) == ("failed", "too_many_features")
+    assert (r.message["status"], r.message["reason"]) == ("failed", "too-many-features")
     assert (("imports", f"{IMPORT_ID}/tiles.pmtiles") in r.blobs.files) is False
 
 
 def test_file_outside_bc_fails_with_a_named_reason(tmp_path):
     r = run(geojson(tmp_path / "far.geojson", [point(10.0, 50.0)]))
-    assert (r.message["status"], r.message["reason"]) == ("failed", "outside_bc")
+    assert (r.message["status"], r.message["reason"]) == ("failed", "outside-bc")

@@ -62,15 +62,15 @@ def unpack_shapefile(zpath, work):
                 name = info.filename
                 if name.startswith(("/", "\\")) or re.match(r"^[A-Za-z]:", name) \
                         or ".." in re.split(r"[/\\]", name):
-                    raise BuildError("unsafe_zip_member", f"zip member {name!r} leaves the archive")
+                    raise BuildError("unsafe-zip-member", f"zip member {name!r} leaves the archive")
                 if stat.S_ISLNK(info.external_attr >> 16):
-                    raise BuildError("unsafe_zip_member", f"zip member {name!r} is a link")
+                    raise BuildError("unsafe-zip-member", f"zip member {name!r} is a link")
             if sum(i.file_size for i in infos) > MAX_UNPACKED_BYTES:
-                raise BuildError("zip_too_large", f"unpacked size is over {MAX_UNPACKED_BYTES} bytes")
+                raise BuildError("zip-too-large", f"unpacked size is over {MAX_UNPACKED_BYTES} bytes")
             files = [i for i in infos if not i.is_dir()]
             shps = [i for i in files if i.filename.lower().endswith(".shp")]
             if len(shps) != 1:
-                raise BuildError("not_one_shapefile", f"the zip holds {len(shps)} .shp files, not 1")
+                raise BuildError("not-one-shapefile", f"the zip holds {len(shps)} .shp files, not 1")
             stem = shps[0].filename[:-4]
             for info in files:
                 ext = info.filename[len(stem):].lower()
@@ -78,7 +78,7 @@ def unpack_shapefile(zpath, work):
                     with zf.open(info) as src, open(work / f"source{ext}", "wb") as dst:
                         shutil.copyfileobj(src, dst)
     except (zipfile.BadZipFile, RuntimeError, NotImplementedError, EOFError) as e:
-        raise BuildError("bad_zip", f"the zip cannot be read: {e}") from e
+        raise BuildError("bad-zip", f"the zip cannot be read: {e}") from e
     return work / "source.shp"
 
 
@@ -87,11 +87,11 @@ def layer_names(path, driver):
                          capture_output=True, text=True, check=False)
     if run.returncode != 0:
         log.info("ogrinfo refused the file: %s", run.stderr.strip()[-500:])
-        raise BuildError("unreadable_file", f"the file cannot be read as {driver}")
+        raise BuildError("unreadable-file", f"the file cannot be read as {driver}")
     names = [layer["name"] for layer in json.loads(run.stdout).get("layers", [])]
     # Layer names come from the file and go to ogr2ogr as arguments; a leading dash would read as an option.
     if any(n.startswith("-") for n in names):
-        raise BuildError("bad_layer_name", "a layer name starts with '-'")
+        raise BuildError("bad-layer-name", "a layer name starts with '-'")
     return names
 
 
@@ -100,7 +100,7 @@ def features_of(path, layer, out, driver):
         yield from read_features(path, layer, out, driver)
     except BuildError as e:
         log.info("ogr2ogr refused layer: %s", e.message)
-        raise BuildError("unreadable_file", f"layer {layer!r} cannot be read as {driver}") from e
+        raise BuildError("unreadable-file", f"layer {layer!r} cannot be read as {driver}") from e
 
 
 def convert(path, driver, work):
@@ -109,7 +109,7 @@ def convert(path, driver, work):
     for n, layer in enumerate(layer_names(path, driver)):
         for f in features_of(path, layer, work / f"layer-{n}.geojsonl", driver):
             if len(tiles) + dropped >= MAX_FEATURES:
-                raise BuildError("too_many_features", f"the file has more than {MAX_FEATURES} features")
+                raise BuildError("too-many-features", f"the file has more than {MAX_FEATURES} features")
             try:
                 full, was_repaired = geometry.normalise(f.get("geometry"))
                 query, _ = geometry.query_geometry(full)
@@ -117,14 +117,14 @@ def convert(path, driver, work):
                 dropped += 1
                 continue
             if not full.intersects(BC_BBOX):
-                raise BuildError("outside_bc", f"feature {len(tiles) + dropped + 1} lies outside BC")
+                raise BuildError("outside-bc", f"feature {len(tiles) + dropped + 1} lies outside BC")
             repaired += was_repaired
             boxes.append(full.bounds)
             props = {**(f.get("properties") or {}), INDEX_FIELD: len(tiles)}
             tiles.append({"type": "Feature", "geometry": mapping(full), "properties": props})
             query_rows.append({"type": "Feature", "geometry": mapping(query), "properties": props})
     if not tiles:
-        raise BuildError("no_features", "no feature has usable geometry")
+        raise BuildError("no-features", "no feature has usable geometry")
     write_tiles(TILE_LAYER, tiles, work, name="tiles.pmtiles")
     write_fgb(query_rows, work)
     bounds = [round(min(b[0] for b in boxes), 7), round(min(b[1] for b in boxes), 7),
@@ -152,9 +152,9 @@ def build_import(store, import_id, source):
         work = Path(td)
         try:
             if ext not in DRIVERS:
-                raise BuildError("unsupported_type", f"{ext or 'no extension'} is not an accepted file type")
+                raise BuildError("unsupported-type", f"{ext or 'no extension'} is not an accepted file type")
             if size > MAX_SOURCE_BYTES:
-                raise BuildError("too_large", f"the file is over {MAX_SOURCE_BYTES} bytes")
+                raise BuildError("too-large", f"the file is over {MAX_SOURCE_BYTES} bytes")
             local = work / f"upload{ext}"
             store.download(name, local)
             path = unpack_shapefile(local, work) if ext == ".zip" else local
@@ -193,7 +193,7 @@ def run_import_once(import_queue, poison, done_queue, store):
         if len(sources) == 1:
             outcome = build_import(store, import_id, sources[0])
         else:
-            outcome = {"status": "failed", "reason": "bad_source", "message": "more than one source file",
+            outcome = {"status": "failed", "reason": "bad-source", "message": "more than one source file",
                        "counts": None, "bounds": None}
         done = json.dumps({"importId": import_id, "userId": user_id, **outcome}).encode()
         # Written after the outputs, so a repeat message re-sends this instead of rebuilding blobs in use.
