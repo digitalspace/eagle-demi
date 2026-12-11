@@ -741,7 +741,7 @@ exports.updateDocument = async (req, res) => {
     if (!existing || existing.isDeleted === true) return res.status(404).json({ error: 'Document not found' });
 
     // The ACL keys and `isDeleted` change only through PUT /documents/:id/published or a push,
-    // which enforce the parent. Cosmos keys are dropped so a GET body PUT back is not refused.
+    // which enforce the parent. Cosmos keys and `readLevel` are dropped so a GET body PUT back is not refused.
     const {
       id: _ignoredId, projectId: _ignoredPk, read: _ignoredRead, ownRead: _ignoredOwnRead, isPublished: _ignoredPublished, isDeleted: _ignoredDeleted,
       // Push bookkeeping: catalogued at vis 2, so a staff caller can see it and would otherwise be
@@ -751,7 +751,7 @@ exports.updateDocument = async (req, res) => {
       // skip the row, and a `fileSize` of 0 would slip past the bulk download byte cap.
       sealedAt: _ignoredSealedAt, fileSize: _ignoredFileSize,
       _rid: _ignoredRid, _self: _ignoredSelf, _attachments: _ignoredAttachments, _ts: _ignoredTs, _etag: _ignoredEtag,
-      ...changes
+      readLevel: _ignoredReadLevel, ...changes
     } = req.body;
 
     // A field the caller cannot SEE they cannot set (/demi/access/attribute-level-access/ "Registered entities").
