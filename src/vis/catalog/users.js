@@ -8,6 +8,7 @@ const ROW_PLANE = require('./row-plane');
 
 module.exports = {
   ...ROW_PLANE,
+  readLevel: { defaultVis: 3, maxVis: 3 },
 
   firstName: { defaultVis: 4, maxVis: 4 },
   middleName: { defaultVis: 4, maxVis: 4 },

@@ -75,6 +75,7 @@ module.exports = {
   // pre-cascade ACL.
   s3Key: { defaultVis: 0, maxVis: 0 },
   read: { defaultVis: 0, maxVis: 0 },
+  readLevel: { defaultVis: 3, maxVis: 3 },
   ownRead: { defaultVis: 0, maxVis: 0 },
   vis: { defaultVis: 0, maxVis: 0 },
 
