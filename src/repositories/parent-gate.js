@@ -33,6 +33,9 @@ function hiddenUnlessPrivileged(access, set) {
   return hiddenSets(access).then(sets => sets[set]);
 }
 
+/** DEMI ids of projects this caller cannot read, empty for a privileged caller. */
+const hiddenProjectIdsFor = access => hiddenUnlessPrivileged(access, 'projects');
+
 /** Row and Eagle ids of notifications this caller cannot read: the document half of the gate. */
 const hiddenNotificationIds = access => hiddenUnlessPrivileged(access, 'notifications');
 
@@ -144,7 +147,7 @@ async function notificationFilter(access, documentField) {
  * team-level documents under a project row it cannot read, so those chunks stay in.
  */
 async function chunkProjectFilter(access) {
-  const hidden = await hiddenUnlessPrivileged(access, 'projects');
+  const hidden = await hiddenProjectIdsFor(access);
   if (hidden.length === 0) return null;
   const terms = [`not ${inClause('projectId', hidden)}`, ...credentialGrants(access, 'projectId', 'documentId')];
   // Never the whole project: a closed project's chunk can still carry its old public `read`.
@@ -156,6 +159,7 @@ async function chunkProjectFilter(access) {
 
 module.exports = {
   hiddenParentIds,
+  hiddenProjectIdsFor,
   hiddenNotificationIds,
   notificationCriteria,
   notificationFilter,
