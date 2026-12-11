@@ -10,6 +10,7 @@ const config = require('../../src/config');
 const kc = require('../../src/centre/keycloak-admin');
 const audit = require('../../src/utils/audit');
 const mapFeatures = require('../../src/repositories/map-features');
+const bcgw = require('../../src/map/bcgw');
 const { mockRes } = require('../helpers/mock-res');
 const { useEnv } = require('../helpers/sync-out-eagle');
 const { mapStore } = require('../helpers/map-store');
@@ -147,6 +148,18 @@ test('more than 100 features across selections is too many, with 100 returned', 
   assert.deepStrictEqual([res.body.layers[0].status, res.body.layers[0].features.length], ['too-many', 100]);
 });
 
+test('a hosted layer answers timeout once the budget is spent', async (t) => {
+  world(t);
+  t.mock.timers.enable({ apis: ['Date'], now: 0 });
+  // Resolving the selection uses up the whole budget before the layer is queried.
+  t.mock.method(mapFeatures, 'featureBySourceId', async () => {
+    t.mock.timers.tick(bcgw.BUDGET_MS);
+    return { geometry: SQUARE };
+  });
+  const res = await ask(staff({ selections: [{ layer: FOOTPRINTS, id: 'F1' }], layers: [FOOTPRINTS] }));
+  assert.strictEqual(res.body.layers[0].status, 'timeout');
+});
+
 test('a consultation target is skipped without consultation access', async (t) => {
   world(t);
   const res = await ask(staff({ selections: [LASSO], layers: [AREAS, FOOTPRINTS] }));
@@ -163,6 +176,17 @@ test('a consultation match carries no contacts or row ACL and writes no contacts
 
 const FEATURES = JSON.stringify({ numberMatched: 1, features: [{ id: 'WHSE_W.GOOD.7', properties: { NAME: 'x' } }] });
 const SCHEMA = JSON.stringify({ featureTypes: [{ properties: [{ name: 'SHAPE', type: 'gml:MultiPolygon' }, { name: 'NAME', type: 'xsd:string' }] }] });
+
+test('a catalogue answer matching more than the cap is too many', async (t) => {
+  world(t);
+  const overCap = JSON.stringify({ numberMatched: bcgw.MAX_MATCHES + 1, features: [{ id: 'WHSE_W.MANY.1', properties: {} }] });
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    const request = new URLSearchParams(init && init.body ? init.body : new URL(url).search).get('request');
+    return new Response(request === 'DescribeFeatureType' ? SCHEMA : overCap);
+  });
+  const res = await ask(staff({ selections: [LASSO], catalogue: ['WHSE_W.MANY'] }));
+  assert.strictEqual(res.body.catalogue[0].status, 'too-many');
+});
 
 test('one failed catalogue target does not fail the others', async (t) => {
   world(t);

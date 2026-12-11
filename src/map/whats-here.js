@@ -110,8 +110,8 @@ async function hostedTarget(layer, shapes, ctx) {
   return { layer, ...outcome(found, tooMany, mapFeatures.MAX_MATCHES) };
 }
 
-// ponytail: one warehouse call per selection and target; join selections into one multi-geometry if
-// 50-selection answers time out.
+// One warehouse call per selection: joining overlapping shapes into one multi-geometry filter is
+// untested against the warehouse.
 async function catalogueTarget(objectName, shapes, ctx) {
   try {
     const answers = await Promise.all(shapes.map(shape => bcgw.intersecting(objectName, shape, { deadline: ctx.deadline })));

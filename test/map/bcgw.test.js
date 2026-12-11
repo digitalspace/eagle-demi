@@ -71,6 +71,13 @@ test('a GeoJSON multipolygon becomes a longitude-first MULTIPOLYGON filter', asy
   assert.equal(filter, `INTERSECTS(SHAPE, SRID=4326;MULTIPOLYGON(${wkt}, ${wkt}))`);
 });
 
+test('a stored geometry with heights is accepted and filtered on longitude and latitude only', async (t) => {
+  const fetch = t.mock.method(globalThis, 'fetch', async (url, init) => warehouse(url, init));
+  await bcgw.intersecting('WHSE_A.HEIGHT', { type: 'LineString', coordinates: [[-123, 49, 10], [-122, 49, 12]] });
+  const filter = new URLSearchParams(fetch.mock.calls.at(-1).arguments[1].body).get('cql_filter');
+  assert.equal(filter, 'INTERSECTS(SHAPE, SRID=4326;LINESTRING(-123 49, -122 49))');
+});
+
 test('nearest asks for a longitude-first box around the point', async (t) => {
   const fetch = t.mock.method(globalThis, 'fetch', async (url, init) => warehouse(url, init));
   await bcgw.nearest('WHSE_A.AXIS', -123, 49);
