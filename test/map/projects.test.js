@@ -94,6 +94,33 @@ test('each point carries its type, region, certificate and work codes', async (t
   assert.strictEqual(props['3'].regionCode, null, 'a region name the list lacks');
 });
 
+/** Answers with each row cut to the query's own `"field": c["field"]` list and works subquery, as Cosmos would. */
+function fakeProjectingQuery(t, rows) {
+  return t.mock.method(cosmos, 'query', async (container, spec) => {
+    const fields = [...spec.query.matchAll(/"(\w+)": c\["\1"\]/g)].map(m => m[1]);
+    const slimWorks = spec.query.includes('"works": ARRAY(SELECT VALUE {"isActive": w.isActive, "workState": w.workState} FROM w IN c.works)');
+    return {
+      items: rows.map(row => ({
+        ...Object.fromEntries(fields.filter(field => field in row).map(field => [field, row[field]])),
+        ...(slimWorks ? { works: (row.works || []).map(w => ({ isActive: w.isActive, workState: w.workState })) } : {})
+      }))
+    };
+  });
+}
+
+test('the read selects every field a point is built from', async (t) => {
+  fakeProjectingQuery(t, [project('1', {
+    projectType: 'Mines', eaCertificate: 'M23-01', works: [{ isActive: true, workState: 'IN_PROGRESS', phases: [{}] }]
+  })]);
+  assert.deepStrictEqual((await feed(STAFF)).body.features, [{
+    type: 'Feature', id: '1', geometry: POINT,
+    properties: {
+      name: 'Nicomen Wind Energy', typeCode: 'mines', regionCode: 'skeena',
+      certificateNumber: 'M23-01', certificateStatus: null, hasActiveWork: true
+    }
+  }]);
+});
+
 test('a level-3 caller gets no region, which is a staff field', async (t) => {
   const query = fakeWhereQuery(t, [project('1')]);
   const res = await feed(IDIR);
