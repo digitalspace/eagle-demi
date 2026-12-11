@@ -1,0 +1,97 @@
+import json
+
+import pytest
+from conftest import LAST_CHANGE, archive_features, eao, eao_layers, pip, square, write_gpkg
+
+from build import BuildError, build
+
+LOAD = "load-1"
+
+
+@pytest.fixture
+def built(eao_gpkg, eao_link, tmp_path):
+    out = tmp_path / "out"
+    out.mkdir()
+    report = build("eao-project-features", LOAD, eao_gpkg, eao_link, out)
+    rows = {r["sourceId"]: r for r in map(json.loads, (out / "features.ndjson").read_text().splitlines())}
+    return report, rows, archive_features(out / "staff.pmtiles")
+
+
+def test_unmatched_track_id_is_dropped_and_listed_by_value(built):
+    report, rows, _ = built
+    assert "P5" not in rows
+    assert report["counts"]["unmatched"] == 1
+    assert {"code": "unmatched-track-id", "trackId": "999", "count": 1} in report["warnings"]
+
+
+def test_row_id_carries_layer_load_and_source_id(built):
+    _, rows, _ = built
+    assert rows["P2"]["id"] == f"eao-project-features:{LOAD}:P2"
+    assert rows["P2"]["projectId"] == "proj-101"
+
+
+def test_sensitive_row_is_in_the_archive_at_level_2(built):
+    _, rows, tiles = built
+    assert rows["P2"]["level"] == 2
+    assert {t.get("sensitive") for t in tiles if t["id"] == "P2"} == {True}
+
+
+def test_level_1_rows_are_in_no_archive(built):
+    report, rows, tiles = built
+    assert rows["P4"]["level"] == 1
+    assert "P4" not in {t["id"] for t in tiles}
+    assert "proj-202" not in report["archive"]["projects"]
+
+
+def test_bow_tie_is_counted_as_repaired(built):
+    report, _, _ = built
+    assert report["counts"]["repaired"] == 1
+    assert {"code": "repaired-geometry", "sourceId": "P6"} in report["warnings"]
+
+
+def test_sensitive_and_adjusted_row_is_a_warning(built):
+    report, _, _ = built
+    assert [w["sourceId"] for w in report["warnings"] if w["code"] == "sensitive-and-adjusted"] == ["P3"]
+
+
+def test_source_updated_at_is_the_geopackage_last_change(built):
+    report, _, _ = built
+    assert report["sourceUpdatedAt"] == LAST_CHANGE
+
+
+def test_missing_field_fails_with_a_named_error(tmp_path, eao_link):
+    feat = eao("P1", "101", square(-123.0, 49.0))
+    del feat["properties"]["GISAdjuste"]
+    gpkg = write_gpkg(tmp_path / "eao.gpkg", eao_layers([feat]))
+    with pytest.raises(BuildError) as e:
+        build("eao-project-features", LOAD, gpkg, eao_link, tmp_path)
+    assert (e.value.code, e.value.message) == ("missing-field", "EAOPoly has no field GISAdjuste")
+
+
+def test_duplicate_footprint_id_fails_the_load(tmp_path, eao_link):
+    feats = [eao("P1", "101", square(-123.0, 49.0)), eao("P1", "101", square(-123.1, 49.0))]
+    gpkg = write_gpkg(tmp_path / "eao.gpkg", eao_layers(feats))
+    with pytest.raises(BuildError) as e:
+        build("eao-project-features", LOAD, gpkg, eao_link, tmp_path)
+    assert e.value.code == "duplicate-id"
+
+
+def test_non_finite_area_numbers_load_as_null(tmp_path):
+    feat = pip("G1", "Area one", "C1", square(-123.0, 49.0))
+    feat["properties"].update(CNSLTN_AREA_LABEL="inf", FEATURE_AREA_SQM="nan")
+    build("pip-consultation-areas", LOAD, write_gpkg(tmp_path / "pip.gpkg", {"FirstNationsOutlines": [feat]}),
+          {}, tmp_path)
+    row = json.loads((tmp_path / "features.ndjson").read_text())
+    assert (row["areaLabel"], row["areaSqm"]) == (None, None)
+
+
+def test_consultation_area_contacts_stay_out_of_the_archive(tmp_path):
+    area = square(-123.0, 49.0)
+    gpkg = write_gpkg(tmp_path / "pip.gpkg", {"FirstNationsOutlines": [
+        pip("G1", "Area one ", "C1", area), pip("G1", "Area one ", "C2", area)]})
+    report = build("pip-consultation-areas", LOAD, gpkg, {}, tmp_path)
+    rows = [json.loads(line) for line in (tmp_path / "features.ndjson").read_text().splitlines()]
+    tiles = archive_features(tmp_path / "staff.pmtiles")
+    assert [c["contactGuid"] for c in rows[0]["contacts"]] == ["C1", "C2"]
+    assert {tuple(sorted(t.items())) for t in tiles} == {(("id", "G1"), ("label", "Area one "))}
+    assert report["counts"]["rows"] == 1

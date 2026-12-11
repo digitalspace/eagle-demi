@@ -108,6 +108,10 @@ test('API deploy package', async (t) => {
     assert.deepStrictEqual([...packed].filter(e => e.startsWith('pdf-title/')), []);
   });
 
+  await t.test('does NOT ship map-build/ — the map build job image, not part of the API', () => {
+    assert.deepStrictEqual([...entries].filter(e => e.startsWith('map-build/')), []);
+  });
+
   await t.test('does NOT ship openshift/ — cluster RBAC files, not part of the API', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'demi-pkg-openshift-'));
     const repo = path.join(dir, 'repo');

@@ -54,6 +54,18 @@ updates:
       - dependency-name: docling
       - dependency-name: rapidocr
 
+  # The map build job image. Its tests run in the image, so a bump proves itself in map-build-test.yaml.
+  - package-ecosystem: pip
+    directory: /map-build
+    schedule:
+      interval: weekly
+
+  # The GDAL base image, pinned by digest on both FROM lines.
+  - package-ecosystem: docker
+    directory: /map-build
+    schedule:
+      interval: weekly
+
   # Keeps action versions current so jobs stay off deprecated Node runtimes.
   - package-ecosystem: github-actions
     directory: /
