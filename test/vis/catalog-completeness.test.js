@@ -53,7 +53,8 @@ const TRACK_FIXTURE = {
   is_active: true,
   ea_certificate: 'E05-01',
   eac_signed: '2005-06-01T00:00:00.000Z',
-  eac_expires: '2010-06-01T00:00:00.000Z'
+  eac_expires: '2010-06-01T00:00:00.000Z',
+  region_env_name: 'Vancouver Island'
 };
 
 const EAGLE_FIXTURE = {
