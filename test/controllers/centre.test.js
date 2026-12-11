@@ -10,7 +10,8 @@ const kc = require('../../src/centre/keycloak-admin');
 const { APPS } = require('../../src/centre/catalog');
 const { mockRes } = require('../helpers/mock-res');
 const { useEnv } = require('../helpers/sync-out-eagle');
-const { applications, me, isCentreUser } = require('../../src/controllers/centre');
+const audit = require('../../src/utils/audit');
+const { applications, me, isCentreUser, recordExport } = require('../../src/controllers/centre');
 const { recordLogin } = require('../../src/controllers/eao-analytics');
 const { resolveAccess } = require('../../src/helpers/access-sql');
 
@@ -170,3 +171,65 @@ test('GET /centre/me grants ai-search from the epic-centre client role in the to
   assert.deepStrictEqual(body.capabilities, ['access-admin', 'ai-search']);
   assert.deepStrictEqual(body.adminApps, ['epic_track']);
 });
+
+const EXPORT_BODY = { kind: 'documents', rows: 120, columns: 6, scope: 'all' };
+const callExport = (t, body) => {
+  const audits = [];
+  t.mock.method(audit, 'auditEvent', (req, event) => { audits.push(event); });
+  const res = mockRes();
+  recordExport({ user: A, body }, res);
+  return { res, audits };
+};
+
+for (const [what, body] of [
+  ['an extra keywords key', { ...EXPORT_BODY, keywords: 'secret' }],
+  ['an extra ids key', { ...EXPORT_BODY, ids: ['p1'] }],
+  ['scope missing', { kind: 'documents', rows: 120, columns: 6 }],
+  ['no body', undefined],
+  ['an array body', []],
+  ['a string body', 'documents']
+]) {
+  test(`POST /centre/exports answers 400 and audits nothing for ${what}`, (t) => {
+    const { res, audits } = callExport(t, body);
+    assert.strictEqual(res.statusCode, 400);
+    assert.strictEqual(audits.length, 0);
+  });
+}
+
+for (const kind of ['users', 'project-records', 'Documents', '', 7, null]) {
+  test(`POST /centre/exports answers 400 and audits nothing for kind ${JSON.stringify(kind)}`, (t) => {
+    const { res, audits } = callExport(t, { ...EXPORT_BODY, kind });
+    assert.strictEqual(res.statusCode, 400);
+    assert.strictEqual(audits.length, 0);
+  });
+}
+
+for (const [field, value] of [
+  ['rows', -1], ['rows', 1.5], ['rows', NaN], ['rows', Infinity], ['rows', '10'], ['rows', null],
+  ['columns', -1], ['columns', 2.5]
+]) {
+  test(`POST /centre/exports answers 400 and audits nothing for ${field} ${String(value)}`, (t) => {
+    const { res, audits } = callExport(t, { ...EXPORT_BODY, [field]: value });
+    assert.strictEqual(res.statusCode, 400);
+    assert.strictEqual(audits.length, 0);
+  });
+}
+
+for (const scope of ['page', 'ALL', '', 1, null]) {
+  test(`POST /centre/exports answers 400 and audits nothing for scope ${JSON.stringify(scope)}`, (t) => {
+    const { res, audits } = callExport(t, { ...EXPORT_BODY, scope });
+    assert.strictEqual(res.statusCode, 400);
+    assert.strictEqual(audits.length, 0);
+  });
+}
+
+for (const kind of ['projects', 'documents', 'updates', 'notifications', 'comment-periods', 'organizations', 'contacts', 'passages']) {
+  test(`POST /centre/exports audits a ${kind} export with only kind, rows, columns and scope`, (t) => {
+    const { res, audits } = callExport(t, { kind, rows: 0, columns: 5, scope: 'selected' });
+    assert.strictEqual(res.statusCode, 200);
+    assert.deepStrictEqual(res.body, { recorded: true });
+    assert.strictEqual(audits.length, 1);
+    assert.strictEqual(audits[0].action, 'centre.search.export');
+    assert.deepStrictEqual(audits[0].detail, { kind, rows: 0, columns: 5, scope: 'selected' });
+  });
+}

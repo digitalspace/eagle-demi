@@ -11,6 +11,9 @@ const kc = require('../centre/keycloak-admin');
 const model = require('../centre/access-model');
 const appLogins = require('../repositories/app-logins');
 const launchpadPrefs = require('../repositories/launchpad-prefs');
+const { SEARCH_GROUPS } = require('./centre-search');
+const audit = require('../utils/audit');
+const { logger } = require('../utils/logger');
 const { canAdmin, resolveAccess } = require('../helpers/access-sql');
 const { serverError } = require('../helpers/response');
 
@@ -106,4 +109,29 @@ exports.me = async (req, res) => {
     username, name: user.name || null, email: user.email || null, capabilities, adminApps,
     userTypes: model.userTypes(groups), searchLevel
   });
+};
+
+const EXPORT_KINDS = new Set([...SEARCH_GROUPS, 'passages']);
+const EXPORT_KEYS = ['kind', 'rows', 'columns', 'scope'];
+const isCount = value => Number.isSafeInteger(value) && value >= 0;
+
+// Four keys of any names suffice: a missing one fails its own check below.
+function exportProblem(body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body) || Object.keys(body).length !== EXPORT_KEYS.length) {
+    return 'Send {kind, rows, columns, scope}.';
+  }
+  if (!EXPORT_KINDS.has(body.kind)) return 'kind must be a search group or passages.';
+  if (!isCount(body.rows) || !isCount(body.columns)) return 'rows and columns must be whole numbers of 0 or more.';
+  if (body.scope !== 'all' && body.scope !== 'selected') return 'scope must be all or selected.';
+  return null;
+}
+
+/** Audits one client-side CSV export: counts only, never keywords or ids. */
+exports.recordExport = (req, res) => {
+  const problem = exportProblem(req.body);
+  if (problem) return res.status(400).json({ error: problem });
+  const { kind, rows, columns, scope } = req.body;
+  audit.auditEvent(req, { action: 'centre.search.export', targetType: 'search', detail: { kind, rows, columns, scope } });
+  logger.info(`[demi-api] centre export kind=${kind} rows=${rows} columns=${columns} scope=${scope}`);
+  return res.json({ recorded: true });
 };
