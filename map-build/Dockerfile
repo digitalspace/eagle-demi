@@ -23,7 +23,7 @@ COPY requirements.txt /app/
 RUN pip install --no-cache-dir -r /app/requirements.txt
 COPY --from=tippecanoe /opt/tippecanoe/bin/ /usr/local/bin/
 WORKDIR /app
-COPY build.py geometry.py job.py specs.py ./
+COPY build.py geometry.py imports.py job.py specs.py ./
 USER 1000
 CMD ["python", "job.py"]
 

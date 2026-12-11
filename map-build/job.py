@@ -1,5 +1,6 @@
 """Container Apps job: take one {loadId} from map-build, build it, hand {loadId} to map-commit.
-A delivery that cannot load still gets report.json ({"ok": false, "error": {...}}) and a commit message."""
+A delivery that cannot load still gets report.json ({"ok": false, "error": {...}}) and a commit message.
+MAP_JOB_MODE=import runs imports.py on map-import instead."""
 import hashlib
 import json
 import logging
@@ -17,6 +18,7 @@ log = logging.getLogger("map-build")
 POISON_AT = 3
 VISIBILITY_SECONDS = 3600
 LOAD_ID = re.compile(r"^[A-Za-z0-9-]{1,64}$")
+IMPORT_QUEUES = ("map-import", "map-import-poison", "map-import-done")
 
 
 def find_link(blobs, load_id):
@@ -97,6 +99,11 @@ class Blobs:
         from azure.storage.blob import BlobServiceClient
         self.svc = BlobServiceClient(f"https://{account}.blob.core.windows.net", credential=credential)
 
+    def list(self, container, prefix):
+        """[(name, size)] of the blobs under prefix."""
+        return [(b.name, b.size) for b in
+                self.svc.get_container_client(container).list_blobs(name_starts_with=prefix)]
+
     def read(self, container, name):
         from azure.core.exceptions import ResourceNotFoundError
         try:
@@ -116,15 +123,18 @@ class Blobs:
         self.svc.get_blob_client(container, name).upload_blob(data, overwrite=True)
 
 
-def clients_from_env():
+def clients_from_env(mode):
     from azure.identity import ManagedIdentityCredential
     from azure.storage.queue import QueueClient
 
     credential = ManagedIdentityCredential(client_id=os.environ.get("AZURE_CLIENT_ID"))
     url = f"https://{os.environ['MAP_QUEUE_ACCOUNT']}.queue.core.windows.net"
-    return (*(QueueClient(url, name, credential=credential)
-              for name in ("map-build", "map-build-poison", "map-commit")),
-            Blobs(os.environ["MAP_STORAGE_ACCOUNT"], credential))
+    if mode == "import":
+        queues = [QueueClient(url, name, credential=credential) for name in IMPORT_QUEUES]
+    else:
+        queues = [QueueClient(url, name, credential=credential)
+                  for name in ("map-build", "map-build-poison", "map-commit")]
+    return (*queues, Blobs(os.environ["MAP_STORAGE_ACCOUNT"], credential))
 
 
 def main():
@@ -136,8 +146,17 @@ def main():
     if missing:
         log.error("not set: %s", ", ".join(missing))
         return 2
+    mode = os.environ.get("MAP_JOB_MODE") or "build"
+    if mode not in ("build", "import"):
+        log.error("unknown MAP_JOB_MODE %r", mode)
+        return 2
     try:
-        run_once(*clients_from_env())
+        if mode == "import":
+            from imports import ImportStore, run_import_once
+            queue, poison, done, blobs = clients_from_env(mode)
+            run_import_once(queue, poison, done, ImportStore(blobs))
+        else:
+            run_once(*clients_from_env(mode))
     except Exception as e:                                        # noqa: BLE001
         # The message stays; it reappears after the visibility timeout and poisons at POISON_AT.
         log.error("runner fault: %s", e, exc_info=True)
