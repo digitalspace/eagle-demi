@@ -1,8 +1,9 @@
 'use strict';
 
 /**
- * Partitioned by `/userId` (IDIR username), id `<type>:<key>`, so a new stored type is a new id
- * prefix, not a new container.
+ * Partitioned by `/userId`, id `<type>:<key>`, so a new stored type is a new id prefix, not a new
+ * container. The partition is the IDIR username for the GET /me/data rows and the token `sub` for
+ * centre and map rows.
  */
 
 const cosmos = require('../db/cosmos-nosql');
@@ -71,16 +72,34 @@ async function setField(userId, id, path, value, firstRow) {
   }
 }
 
+/** Creates row `record.id`; throws 409 when it exists. */
+async function create(userId, record) {
+  const saved = await cosmos.create(CONTAINER, { ...record, userId: String(userId) });
+  if (!saved) throw new Error('userdata container not configured');
+  return saved;
+}
+
+/** Replaces row `record.id` only at revision `etag`; throws 412 when it moved, 404 when it is gone. */
+async function replace(userId, record, etag) {
+  const key = String(userId);
+  const saved = await cosmos.replace(CONTAINER, record.id, key, { ...record, userId: key }, etag);
+  if (!saved) throw new Error('userdata container not configured');
+  return saved;
+}
+
 /** `cosmos.remove` already returns false on 404; passed through as-is. */
 async function remove(userId, id) {
   return cosmos.remove(CONTAINER, String(id), String(userId));
 }
 
 module.exports = {
+  CONTAINER,
   getItem,
   listAll,
   countByType,
   put,
+  create,
+  replace,
   setField,
   remove
 };
