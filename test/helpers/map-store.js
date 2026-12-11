@@ -60,6 +60,7 @@ function mapStore(t, { projects = [], invalid = [] } = {}) {
     state.bulkCalls += 1;
     for (const op of operations) {
       if (op.operationType === 'Upsert') state.features.set(op.resourceBody.id, structuredClone(op.resourceBody));
+      if (op.operationType === 'Delete') state.features.delete(op.id);
       if (op.operationType === 'Patch') {
         for (const { path, value } of op.resourceBody.operations) setPath(state.features.get(op.id), path, value);
       }
@@ -71,7 +72,13 @@ function mapStore(t, { projects = [], invalid = [] } = {}) {
     const bound = Object.fromEntries(spec.parameters.map(p => [p.name, p.value]));
     if (container === 'projects') {
       const ids = bound['@ids'];
-      return { items: projects.filter(p => !ids || ids.includes(p.id)).map(p => structuredClone(p)) };
+      const linked = p => !spec.query.includes('IS_NUMBER(c.trackProjectId)') || typeof p.trackProjectId === 'number';
+      return { items: projects.filter(p => (!ids || ids.includes(p.id)) && linked(p)).map(p => structuredClone(p)) };
+    }
+    if (container === 'mapLayers' && bound['@statuses']) {
+      const uncleared = spec.query.includes('NOT IS_DEFINED(c.rowsClearedAt)');
+      return { items: [...state.layers.values()].filter(item => item.type === 'load' && bound['@statuses'].includes(item.status) &&
+        (!uncleared || item.rowsClearedAt === undefined)).map(item => structuredClone(item)) };
     }
     if (container !== 'mapFeatures') return { items: [] };
     if (spec.query.includes('ST_ISVALIDDETAILED')) {
@@ -83,8 +90,9 @@ function mapStore(t, { projects = [], invalid = [] } = {}) {
       !hidden.includes(row.projectId) &&
       (bound['@sourceId'] === undefined || row.sourceId === bound['@sourceId']) &&
       (bound['@projectId'] === undefined || row.projectId === bound['@projectId']) &&
-      (bound['@sourceIds'] === undefined || bound['@sourceIds'].includes(row.sourceId)))
-      .map(row => projected(spec.query, row));
+      (bound['@sourceIds'] === undefined || bound['@sourceIds'].includes(row.sourceId)) &&
+      (bound['@loadId'] === undefined || row.loadId === bound['@loadId']))
+      .map(row => (spec.query.startsWith('SELECT VALUE c.id ') ? row.id : projected(spec.query, row)));
     if (!options.maxItemCount) return { items: structuredClone(items) };
     const from = Number(options.continuationToken || 0);
     const to = from + options.maxItemCount;

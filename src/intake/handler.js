@@ -15,7 +15,7 @@ const syncOut = require('../sync-out');
 const { DOCUMENT } = require('../sync-out/kinds');
 const extraction = require('../extraction/enqueue');
 const { decide, extensionOf, isUpdateImage, IMAGE_HEAD_BYTES } = require('./decision');
-const { moveToQuarantine } = require('./blobs');
+const { moveToQuarantine, changedSinceScan } = require('./blobs');
 const { indexDocumentsNow } = require('../search/document-query');
 const { capRead, levelOfRead, readForLevel, systemAccess } = require('../helpers/access-sql');
 const { parentOf } = require('../helpers/parent-admit');
@@ -60,9 +60,6 @@ function objectKeyFor(row) {
 }
 
 const bareEtag = (etag) => String(etag).replace(/"/g, '');
-
-/** A read pinned to the scanned etag found different bytes. */
-const changedSinceScan = err => Boolean(err) && (err.statusCode === 412 || err.code === 'ConditionNotMet');
 
 /** Whether an Update upload's bytes are the image its names say; reads only the first bytes. */
 async function isUpdateImageBlob(client, row, stat, etag) {

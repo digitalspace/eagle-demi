@@ -85,6 +85,37 @@ async function liveProjectLevels(ids) {
   return new Map(items.map(row => [String(row.id), levelOfRead(row.read)]));
 }
 
+/** Load records in any of `statuses`, every layer. Few: only loads still moving or not yet cleaned up. */
+async function loadsInStatus(statuses, { rowsUncleared = false } = {}) {
+  const cleared = rowsUncleared ? ' AND NOT IS_DEFINED(c.rowsClearedAt)' : '';
+  const spec = {
+    query: `SELECT * FROM c WHERE c.type = @type AND ARRAY_CONTAINS(@statuses, c.status)${cleared}`,
+    parameters: [{ name: '@type', value: 'load' }, { name: '@statuses', value: [...statuses] }]
+  };
+  return (await cosmos.query(CONTAINER, spec, {})).items;
+}
+
+/** Bytes Defender scanned for loads settled in `[from, to)`, for the map scan-cap alert. */
+async function scannedBytesBetween(from, to) {
+  // IS_NUMBER: one null makes Cosmos return undefined for the whole SUM.
+  const total = await cosmos.queryValue(CONTAINER, {
+    query: 'SELECT VALUE SUM(c.scanSizeBytes) FROM c ' +
+      'WHERE c.type = @type AND c.scannedAt >= @from AND c.scannedAt < @to AND IS_NUMBER(c.scanSizeBytes)',
+    parameters: [{ name: '@type', value: 'load' }, { name: '@from', value: from }, { name: '@to', value: to }]
+  });
+  return Number(total) || 0;
+}
+
+/** `{trackId, projectId, level}` for every project with a Track id, read past every ACL for `link.json`. */
+async function trackProjectLinks() {
+  const spec = {
+    query: 'SELECT c.id, c.trackProjectId, c.read FROM c WHERE IS_NUMBER(c.trackProjectId)',
+    parameters: []
+  };
+  const { items } = await cosmos.query(projects.CONTAINER, spec, {});
+  return items.map(row => ({ trackId: String(row.trackProjectId), projectId: String(row.id), level: levelOfRead(row.read) }));
+}
+
 module.exports = {
   CONTAINER,
   loadRecordId,
@@ -95,5 +126,8 @@ module.exports = {
   createLoad,
   patchLoad,
   listLoads,
-  liveProjectLevels
+  loadsInStatus,
+  scannedBytesBetween,
+  liveProjectLevels,
+  trackProjectLinks
 };

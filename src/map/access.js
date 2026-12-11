@@ -43,4 +43,7 @@ async function requireMapAdmin(req, res, next) {
   return next();
 }
 
-module.exports = { mapAccessOf, requireMapAdmin };
+/** `handler` behind requireMapAdmin, so a route registered with authMiddleware alone still refuses. */
+const mapAdminOnly = handler => (req, res) => requireMapAdmin(req, res, () => handler(req, res));
+
+module.exports = { mapAccessOf, requireMapAdmin, mapAdminOnly };
