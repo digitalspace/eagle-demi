@@ -35,6 +35,7 @@ FOUNDATION_MODULES=(
   azure/modules/static-site.bicep
   azure/modules/document-storage.bicep
   azure/modules/document-intake.bicep
+  azure/modules/map-store.bicep
   azure/modules/cost-budget.bicep
 )
 

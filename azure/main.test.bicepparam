@@ -100,8 +100,9 @@ param optionalSecretNames = [
 param syncNamespaces = '6cdc9e-dev,6cdc9e-test'
 
 // The map explorer renders the wildfire aggregate. 'nrpti' (NRPTI mines and records) is left out
-// until the business approves pulling NRPTI data. Prod publishes no enrichment.
-param enrichmentSources = 'wildfire'
+// until the business approves pulling NRPTI data. 'eao-project-features' and 'pip-consultation-areas'
+// are the hosted map layers; prod publishes none of these until the map's prod rollout.
+param enrichmentSources = 'wildfire,eao-project-features,pip-consultation-areas'
 
 // TEST, not dev. src/seed/sources.js defaults to the eagle-DEV instance when this is unset, so
 // leaving it out of the template does not merely lose a setting — it repoints staging's seed at
@@ -238,6 +239,16 @@ param centreDstEmail = ''
 param centreSubmitApiUrl = ''
 param centreSslCheckSchedule = '0 0 13 * * *'
 param centreSslRecipients = ''
+
+// ── Map ───────────────────────────────────────────────────────────────────────────────────────
+// The map front end is eagle-centre. The build job deploys once the image digest is set; its first
+// apply stops at the job identity's grants until scripts/bootstrap-infra.sh is rerun.
+param deployMap = true
+param mapScanCapGBPerMonth = 5
+param mapFrontendOrigins = [
+  centreTestSite
+]
+param mapBuildJobImage = 'ghcr.io/digitalspace/eagle-demi/map-build-job@sha256:33f558302474c7ca31c36c040101c258042caba05feb7071cc25743e465c4dd8'
 
 // The test realm's eagle-admin-console client has an audience mapper for demi-api (measured
 // 2026-10-16: aud is ["demi-api","epictrack-web","account"]). Prod has the same mapper.

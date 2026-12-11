@@ -83,6 +83,10 @@ param eagleApiBase = 'https://projects.eao.gov.bc.ca/api/public'
 param enrichmentSources = ''
 param deployEnrichment = false
 
+// ── Map ───────────────────────────────────────────────────────────────────────────────────────
+// Off until the test sign-off: no map account, containers, queues, job or MAP_* setting.
+param deployMap = false
+
 // ── Search ────────────────────────────────────────────────────────────────────────────────────
 // demi-search-prod is already standing, deployed from azure/ai-search.prod.bicepparam, and it also
 // serves eagle-search-api-prod's eagle-* indexes. This template is not its owner: false grants the
