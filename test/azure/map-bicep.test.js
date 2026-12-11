@@ -217,6 +217,9 @@ test('the map jobs work the queues and env the job code reads', async (t) => {
     assert.match(IMPORT_CALL, /^\s+environmentId: mapBuildJob!\.outputs\.environmentId$/m);
     assert.doesNotMatch(BUILD_CALL, /environmentId:/);
     assert.match(JOB, /^var createEnvironment = empty\(environmentId\)$/m);
+    const used = 'createEnvironment \\? mapEnvironment\\.id : environmentId';
+    assert.match(resourceBlock(JOB, 'mapJob'), new RegExp(`^\\s+environmentId: ${used}$`, 'm'));
+    assert.match(JOB, new RegExp(`^output environmentId string = ${used}$`, 'm'));
     for (const symbol of ['mapEnvironment', 'environmentLogs']) {
       assert.match(resourceBlock(JOB, symbol), /= if \(createEnvironment\) \{/);
     }
