@@ -27,6 +27,7 @@ case "${1:-test}" in
 esac
 [[ $# -le 1 ]] || usage 1
 OC_CONTEXT="${OC_CONTEXT:-$NS/api-silver-devops-gov-bc-ca:6443/system:serviceaccount:6cdc9e-tools:github-cicd}"
+SECRET_NAME="${KC_ADMIN_SECRET:-demi-keycloak-admin}"
 
 # The access model reads `level` and `display_name` (src/centre/access-model.js).
 child() { jq -cn --arg name "$1" --arg level "$2" --arg display "$3" \
@@ -34,7 +35,7 @@ child() { jq -cn --arg name "$1" --arg level "$2" --arg display "$3" \
 
 cat <<EOF
 source scripts/lib/keycloak-admin.sh
-KC_TOKEN=\$(kc_admin_token '$OC_CONTEXT' '$NS')
+KC_TOKEN=\$(KC_ADMIN_SECRET='$SECRET_NAME' kc_admin_token '$OC_CONTEXT' '$NS')
 # The token goes through /dev/fd so it never shows in ps.
 kc() { curl -fsS -H @<(printf 'Authorization: Bearer %s\n' "\$KC_TOKEN") -H 'Content-Type: application/json' "\$@"; }
 api='$KC_BASE/admin/realms/eao-epic'
