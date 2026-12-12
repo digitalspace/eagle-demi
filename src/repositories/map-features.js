@@ -121,7 +121,7 @@ const valueOf = fields => `VALUE { ${fields.map(f => `${JSON.stringify(f)}: c[${
 const SLIM_SELECT = valueOf(SLIM);
 const GEOMETRY_SELECT = valueOf(['id', 'sourceId', 'part', 'geometry']);
 
-/** One row per source id; split parts join back into their multi-part geometry, in part order. */
+/** One row per source id; split parts join back into their multi-part geometry, in part order, invalid when any part is. */
 function mergeParts(rows) {
   const bySource = new Map();
   for (const row of rows) {
@@ -135,7 +135,8 @@ function mergeParts(rows) {
     const id = first.id.replace(/~\d+$/, '');
     if (!first.geometry) return { ...first, id };
     const sorted = [...parts].sort((a, b) => a.part - b.part);
-    return { ...first, id, geometry: { type: MERGE[first.geometry.type], coordinates: sorted.map(p => p.geometry.coordinates) } };
+    const validity = parts.some(p => p.geometryValid === false) ? { geometryValid: false } : {};
+    return { ...first, id, ...validity, geometry: { type: MERGE[first.geometry.type], coordinates: sorted.map(p => p.geometry.coordinates) } };
   });
 }
 

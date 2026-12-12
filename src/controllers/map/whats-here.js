@@ -32,6 +32,7 @@ exports.postWhatsHere = async (req, res) => {
     }));
     return res.status(200).json({ ...answer, layers });
   } catch (err) {
+    if (err.status === 400) return res.status(400).json({ error: err.message });
     return serverError(res, err, '[map] what is here failed');
   }
 };

@@ -17,6 +17,7 @@ const { mockRes } = require('../helpers/mock-res');
 const { useEnv } = require('../helpers/sync-out-eagle');
 const { mapStore } = require('../helpers/map-store');
 const { postWhatsHere } = require('../../src/controllers/map/whats-here');
+const { SEGMENT_DEG, signedArea } = require('../../src/map/query-geometry');
 
 const FOOTPRINTS = 'eao-project-features';
 const AREAS = 'pip-consultation-areas';
@@ -82,14 +83,57 @@ test('a lasso of 501 vertices is 400', async (t) => {
   assert.strictEqual(res.statusCode, 400);
 });
 
-test('a clockwise lasso is queried counter-clockwise', async (t) => {
+const boundGeometries = store => store.specs.filter(({ spec }) => spec.query.includes('ST_INTERSECTS'))
+  .map(({ spec }) => spec.parameters.find(p => p.name === '@geometry').value);
+const lassoOf = ring => ({ geometry: { type: 'Polygon', coordinates: [ring] } });
+
+test('a clockwise lasso is queried counter-clockwise, its edges cut to 10 km', async (t) => {
   const { store } = world(t);
-  const clockwise = [...LASSO_RING].reverse();
-  await ask(staff({ selections: [{ geometry: { type: 'Polygon', coordinates: [clockwise] } }], layers: [FOOTPRINTS] }));
-  const { spec } = store.specs.find(s => s.container === 'mapFeatures' && s.spec.query.includes('ST_INTERSECTS'));
-  const bound = spec.parameters.find(p => p.name === '@geometry').value;
-  assert.deepStrictEqual(bound.coordinates, [LASSO_RING]);
+  await ask(staff({ selections: [lassoOf([...LASSO_RING].reverse())], layers: [FOOTPRINTS] }));
+  const [ring] = boundGeometries(store)[0].coordinates;
+  assert.ok(signedArea(ring.slice(0, -1)) > 0);
+  assert.deepStrictEqual(ring.filter(p => LASSO_RING.some(c => c[0] === p[0] && c[1] === p[1])), LASSO_RING);
+  const longest = Math.max(...ring.slice(1).map((p, i) => Math.hypot(p[0] - ring[i][0], p[1] - ring[i][1])));
+  assert.ok(longest <= SEGMENT_DEG, `longest edge ${longest} degrees`);
 });
+
+test('a counter-clockwise lasso a few centimetres across is queried as drawn', async (t) => {
+  const { store } = world(t);
+  // Whole-degree products round this ring's area to the wrong sign.
+  const tiny = [[-122.9999976, 49], [-122.9999972, 49], [-122.9999972, 49.0000004], [-122.9999976, 49.0000004], [-122.9999976, 49]];
+  await ask(staff({ selections: [lassoOf(tiny)], layers: [FOOTPRINTS] }));
+  assert.deepStrictEqual(boundGeometries(store)[0].coordinates, [tiny]);
+});
+
+test('a double-clicked lasso vertex is dropped, not refused', async (t) => {
+  const { store } = world(t);
+  const clicked = [LASSO_RING[0], LASSO_RING[1], LASSO_RING[1], ...LASSO_RING.slice(2)];
+  const res = await ask(staff({ selections: [lassoOf(clicked)], layers: [FOOTPRINTS] }));
+  assert.strictEqual(res.statusCode, 200);
+  assert.strictEqual(boundGeometries(store).length, 1);
+});
+
+test('a lasso over 4,096 positions once cut to 10 km is 400', async (t) => {
+  world(t);
+  const res = await ask(staff({ selections: [lassoOf([[-170, -80], [170, -80], [170, 80], [-170, 80], [-170, -80]])], layers: [FOOTPRINTS] }));
+  assert.strictEqual(res.statusCode, 400);
+  assert.match(res.body.error, /^selection 0: a lasso this large has \d+ positions once its edges are cut to 10 km; the limit is 4096\.$/);
+});
+
+for (const [name, ring] of [
+  // One lobe larger than the other, so the signed area is not zero.
+  ['crosses itself', [[-124, 48], [-122, 50], [-122, 48], [-124, 49], [-124, 48]]],
+  // Two vertices meet at one spot without any edge crossing.
+  ['touches itself', [[-124, 48], [-122, 48], [-123, 49], [-122, 50], [-124, 50], [-123, 49], [-124, 48]]],
+  ['folds back along an edge', [[-124, 48], [-122, 48], [-123, 48], [-123, 50], [-124, 48]]]
+]) {
+  test(`a lasso that ${name} is 400`, async (t) => {
+    world(t);
+    const res = await ask(staff({ selections: [lassoOf(ring)], layers: [FOOTPRINTS] }));
+    assert.strictEqual(res.statusCode, 400);
+    assert.strictEqual(res.body.error, 'selection 0: a lasso must not cross or touch itself.');
+  });
+}
 
 test('a project moved to level 1 with no rebuild hides its features from non-team staff as targets', async (t) => {
   world(t, { projects: [{ id: 'p1', read: ['team'] }] });
@@ -130,6 +174,37 @@ test('an invalid-geometry row never matches', async (t) => {
   world(t, { rows: [row(FOOTPRINTS, 'load-2', 'BAD', { geometryValid: false })] });
   const res = await ask(staff({ selections: [LASSO], layers: [FOOTPRINTS] }));
   assert.deepStrictEqual(sourceIds(res, FOOTPRINTS), ['F1']);
+});
+
+test('a MultiPolygon selection is queried part by part, each ring oriented as Cosmos reads it', async (t) => {
+  const outer = [[-123, 49], [-122, 49], [-122, 50], [-123, 50], [-123, 49]];
+  const hole = [[-122.8, 49.2], [-122.8, 49.8], [-122.2, 49.8], [-122.2, 49.2], [-122.8, 49.2]];
+  const far = [[-120, 49], [-119.9, 49], [-119.9, 49.1], [-120, 49.1], [-120, 49]];
+  const reverse = ring => [ring[0], ...ring.slice(1, -1).reverse(), ring[0]];
+  // Stored clockwise outside and counter-clockwise hole: the query must not depend on the source's order.
+  const multi = { type: 'MultiPolygon', coordinates: [[reverse(outer), reverse(hole)], [far]] };
+  const { store } = world(t, { rows: [row(FOOTPRINTS, 'load-2', 'MP', { geometry: multi })] });
+  const res = await ask(staff({ selections: [{ layer: FOOTPRINTS, id: 'MP' }], layers: [FOOTPRINTS] }));
+  assert.deepStrictEqual(boundGeometries(store), [
+    { type: 'Polygon', coordinates: [outer, hole] },
+    { type: 'Polygon', coordinates: [far] }
+  ]);
+  assert.deepStrictEqual(sourceIds(res, FOOTPRINTS).sort(), ['F1', 'MP']);
+});
+
+test('a hosted selection whose geometry Cosmos marked invalid is 400, also when only one part is', async (t) => {
+  const parts = mapFeatures.storedRowsOf({
+    id: `${FOOTPRINTS}:load-2:L1`, layer: FOOTPRINTS, loadId: 'load-2', sourceId: 'L1', level: 2,
+    geometry: { type: 'MultiLineString', coordinates: [[[-123, 49], [-122.9, 49]], [[-122, 49], [-122, 49]]] }
+  }, FOOTPRINTS, 'load-2');
+  parts[1].geometryValid = false;
+  const { store } = world(t, { rows: [row(FOOTPRINTS, 'load-2', 'BAD', { geometryValid: false }), ...parts] });
+  for (const id of ['BAD', 'L1']) {
+    const res = await ask(staff({ selections: [LASSO, { layer: FOOTPRINTS, id }], layers: [FOOTPRINTS] }));
+    assert.strictEqual(res.statusCode, 400);
+    assert.strictEqual(res.body.error, "selection 1: the feature's geometry cannot be used for selection.");
+  }
+  assert.deepStrictEqual(boundGeometries(store), []);
 });
 
 test('rows of a non-current version never match', async (t) => {
@@ -211,7 +286,8 @@ test('a feature of the caller\'s own ready import selects the hosted features it
   const fgb = serialize({
     type: 'FeatureCollection',
     features: [
-      { type: 'Feature', properties: { featureIndex: 1, name: 'Overlap' }, geometry: SQUARE },
+      // Clockwise: the query must come out counter-clockwise whatever order the archive kept.
+      { type: 'Feature', properties: { featureIndex: 1, name: 'Overlap' }, geometry: { type: 'Polygon', coordinates: [[...SQUARE.coordinates[0]].reverse()] } },
       { type: 'Feature', properties: { featureIndex: 0, name: 'Elsewhere' }, geometry: { type: 'Point', coordinates: [-120, 55] } }
     ]
   });
@@ -227,9 +303,7 @@ test('a feature of the caller\'s own ready import selects the hosted features it
   assert.strictEqual(own.statusCode, 200);
   assert.deepStrictEqual(own.body.unavailableSelections, []);
   assert.deepStrictEqual(sourceIds(own, FOOTPRINTS), ['F1']);
-  const queried = store.specs.filter(({ spec }) => spec.query.includes('ST_INTERSECTS'))
-    .map(({ spec }) => spec.parameters.find(p => p.name === '@geometry').value);
-  assert.deepStrictEqual(queried, [SQUARE]);
+  assert.deepStrictEqual(boundGeometries(store), [SQUARE]);
 
   const other = await ask({ ...staff({ selections: [selection], layers: [FOOTPRINTS] }), user: { sub: 'someone-else', realm_access: { roles: ['staff'] } } });
   assert.deepStrictEqual(other.body.unavailableSelections, [0]);
