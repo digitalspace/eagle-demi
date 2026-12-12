@@ -14,10 +14,9 @@ const cross = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0]
 
 /** Twice the ring's signed area; positive when its vertices run counter-clockwise. */
 function signedArea(vertices) {
-  return vertices.reduce((sum, [x, y], i) => {
-    const [nextX, nextY] = vertices[(i + 1) % vertices.length];
-    return sum + x * nextY - nextX * y;
-  }, 0);
+  // Relative to the first vertex: products of whole lon/lat values round away a centimetre ring's area.
+  const origin = vertices[0];
+  return vertices.reduce((sum, p, i) => sum + cross(origin, p, vertices[(i + 1) % vertices.length]), 0);
 }
 
 /** The ring without its closing position. */
@@ -34,11 +33,9 @@ function orientRing(ring, outer) {
 
 const orientPolygon = rings => rings.map((ring, i) => orientRing(ring, i === 0));
 
-/** A Polygon or MultiPolygon with outer rings counter-clockwise, holes clockwise, every ring closed; other types as given. */
+/** A Polygon with its outer ring counter-clockwise, holes clockwise, every ring closed; other types as given. */
 function normalise(geometry) {
-  if (geometry.type === 'Polygon') return { type: 'Polygon', coordinates: orientPolygon(geometry.coordinates) };
-  if (geometry.type === 'MultiPolygon') return { type: 'MultiPolygon', coordinates: geometry.coordinates.map(orientPolygon) };
-  return geometry;
+  return geometry.type === 'Polygon' ? { type: 'Polygon', coordinates: orientPolygon(geometry.coordinates) } : geometry;
 }
 
 /** The closed ring with every edge cut into equal pieces of at most SEGMENT_DEG along the drawn line. */
@@ -63,15 +60,16 @@ function segmentsMeet(a, b, c, d) {
   return (d1 === 0 && within(a, c, d)) || (d2 === 0 && within(b, c, d)) || (d3 === 0 && within(c, a, b)) || (d4 === 0 && within(d, a, b));
 }
 
-/** Does the open ring (no repeated neighbours) cross, touch or fold back on itself? */
+/**
+ * Does the open ring (no repeated neighbours, non-zero area) cross or touch itself? An edge folding back
+ * over its neighbour always touches another edge, so it needs no check of its own.
+ */
 function selfCrosses(vertices) {
   const n = vertices.length;
   const at = i => vertices[i % n];
   for (let i = 0; i < n; i++) {
-    const [a, b, c] = [at(i), at(i + 1), at(i + 2)];
-    if (cross(a, b, c) === 0 && (b[0] - a[0]) * (c[0] - b[0]) + (b[1] - a[1]) * (c[1] - b[1]) < 0) return true;
     for (let j = i + 2; j < n - (i === 0 ? 1 : 0); j++) {
-      if (segmentsMeet(a, b, at(j), at(j + 1))) return true;
+      if (segmentsMeet(at(i), at(i + 1), at(j), at(j + 1))) return true;
     }
   }
   return false;

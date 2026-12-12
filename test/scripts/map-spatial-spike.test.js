@@ -5,7 +5,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert');
-const { main, run, circleRing, longEdgeCase, storedCases, parameterCases } = require('../../scripts/map-spatial-spike');
+const { main, run, circleRing, longEdgeCase, storedCases, parameterTargets, parameterCases } = require('../../scripts/map-spatial-spike');
 const { densifyRing, selfCrosses, openRing } = require('../../src/map/query-geometry');
 
 const signedArea2 = ring => ring.slice(0, -1).reduce((s, p, i) => s + p[0] * ring[i + 1][1] - ring[i + 1][0] * p[1], 0);
@@ -31,6 +31,53 @@ test('the clockwise case is clockwise and the long-edge cases are counter-clockw
   assert.ok(signedArea2(caseRing('clockwise-square')) < 0);
   assert.ok(signedArea2(caseRing('long-edge-raw')) > 0);
   assert.ok(signedArea2(caseRing('long-edge-densified')) > 0);
+});
+
+/** Every ring of a Polygon or MultiPolygon, outer and holes alike. */
+const ringsOf = g => (g.type === 'MultiPolygon' ? g.coordinates.flat() : g.coordinates);
+
+/** Planar even-odd test over every ring, so holes and separate parts count as outside. */
+function insideOnMap([x, y], geometry) {
+  let inside = false;
+  for (const ring of ringsOf(geometry)) {
+    for (let i = 0, j = ring.length - 2; i < ring.length - 1; j = i++) {
+      const [[xi, yi], [xj, yj]] = [ring[i], ring[j]];
+      if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside;
+    }
+  }
+  return inside;
+}
+
+// A probe named for a spot inside the drawn shape must be inside it on the map, and the rest outside.
+const DRAWN_INSIDE = new Set(['inside', 'westLobe', 'firstPart', 'secondPart', 'inSolid', 'in50m', 'in500m']);
+const DRAWN_OUTSIDE = new Set(['farOutside', 'between', 'inHole']);
+const NEW_STORED = ['multipolygon-two-parts', 'polygon-hole-clockwise', 'polygon-hole-counter-clockwise'];
+
+test('each new probe lies where its name says on the drawn shape', () => {
+  const targets = parameterTargets();
+  const checks = [
+    ...storedCases().filter(c => NEW_STORED.includes(c.name)).flatMap(c => Object.entries(c.probes).map(([probe, g]) => [c, probe, g.coordinates])),
+    ...parameterCases().flatMap(c => Object.entries(c.targets).map(([probe, target]) => [c, probe, targets[target].coordinates]))
+  ];
+  assert.strictEqual(checks.length, 25);
+  for (const [c, probe, spot] of checks) {
+    assert.ok(DRAWN_INSIDE.has(probe) || DRAWN_OUTSIDE.has(probe), `${c.name} ${probe} has no expectation`);
+    assert.strictEqual(insideOnMap(spot, c.geometry), DRAWN_INSIDE.has(probe), `${c.name} ${probe}`);
+  }
+});
+
+test('the parameter long edge is 300 km raw and at most 10 km densified, its probes 50 m and 500 m inside', () => {
+  const longest = name => {
+    const [ring] = parameterRings(name);
+    return Math.max(...ring.slice(1).map((p, i) => distanceM(ring[i], p)));
+  };
+  assert.ok(Math.abs(longest('parameter-long-edge-raw') - 300000) < 1000);
+  assert.ok(longest('parameter-long-edge-densified') <= 10000);
+  const targets = parameterTargets();
+  for (const [name, metres] of [['target-edge-50m', 50], ['target-edge-500m', 500]]) {
+    const [lon, lat] = targets[name].coordinates;
+    assert.ok(Math.abs(distanceM([lon, 49], [lon, lat]) - metres) < 0.01, name);
+  }
 });
 
 test('each new case holds the ring order and shape its name claims', () => {

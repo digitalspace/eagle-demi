@@ -97,6 +97,22 @@ test('a clockwise lasso is queried counter-clockwise, its edges cut to 10 km', a
   assert.ok(longest <= SEGMENT_DEG, `longest edge ${longest} degrees`);
 });
 
+test('a counter-clockwise lasso a few centimetres across is queried as drawn', async (t) => {
+  const { store } = world(t);
+  // Whole-degree products round this ring's area to the wrong sign.
+  const tiny = [[-122.9999976, 49], [-122.9999972, 49], [-122.9999972, 49.0000004], [-122.9999976, 49.0000004], [-122.9999976, 49]];
+  await ask(staff({ selections: [lassoOf(tiny)], layers: [FOOTPRINTS] }));
+  assert.deepStrictEqual(boundGeometries(store)[0].coordinates, [tiny]);
+});
+
+test('a double-clicked lasso vertex is dropped, not refused', async (t) => {
+  const { store } = world(t);
+  const clicked = [LASSO_RING[0], LASSO_RING[1], LASSO_RING[1], ...LASSO_RING.slice(2)];
+  const res = await ask(staff({ selections: [lassoOf(clicked)], layers: [FOOTPRINTS] }));
+  assert.strictEqual(res.statusCode, 200);
+  assert.strictEqual(boundGeometries(store).length, 1);
+});
+
 test('a lasso over 4,096 positions once cut to 10 km is 400', async (t) => {
   world(t);
   const res = await ask(staff({ selections: [lassoOf([[-170, -80], [170, -80], [170, 80], [-170, 80], [-170, -80]])], layers: [FOOTPRINTS] }));
@@ -104,13 +120,20 @@ test('a lasso over 4,096 positions once cut to 10 km is 400', async (t) => {
   assert.match(res.body.error, /^selection 0: a lasso this large has \d+ positions once its edges are cut to 10 km; the limit is 4096\.$/);
 });
 
-test('a self-crossing lasso is 400 even when its signed area is not zero', async (t) => {
-  world(t);
-  // A bow-tie with one lobe larger than the other.
-  const res = await ask(staff({ selections: [lassoOf([[-124, 48], [-122, 50], [-122, 48], [-124, 49], [-124, 48]])], layers: [FOOTPRINTS] }));
-  assert.strictEqual(res.statusCode, 400);
-  assert.strictEqual(res.body.error, 'selection 0: a lasso must not cross or touch itself.');
-});
+for (const [name, ring] of [
+  // One lobe larger than the other, so the signed area is not zero.
+  ['crosses itself', [[-124, 48], [-122, 50], [-122, 48], [-124, 49], [-124, 48]]],
+  // Two vertices meet at one spot without any edge crossing.
+  ['touches itself', [[-124, 48], [-122, 48], [-123, 49], [-122, 50], [-124, 50], [-123, 49], [-124, 48]]],
+  ['folds back along an edge', [[-124, 48], [-122, 48], [-123, 48], [-123, 50], [-124, 48]]]
+]) {
+  test(`a lasso that ${name} is 400`, async (t) => {
+    world(t);
+    const res = await ask(staff({ selections: [lassoOf(ring)], layers: [FOOTPRINTS] }));
+    assert.strictEqual(res.statusCode, 400);
+    assert.strictEqual(res.body.error, 'selection 0: a lasso must not cross or touch itself.');
+  });
+}
 
 test('a project moved to level 1 with no rebuild hides its features from non-team staff as targets', async (t) => {
   world(t, { projects: [{ id: 'p1', read: ['team'] }] });
