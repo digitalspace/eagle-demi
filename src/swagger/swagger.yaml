@@ -11475,8 +11475,11 @@ paths:
                     Each is exactly `{layer, id}` (a hosted feature by source id), exactly `{importId,
                     featureIndex}` (a feature of one of the caller's own ready imports, by the `featureIndex`
                     property its archive carries) or exactly `{geometry}` (a Polygon lasso, one ring, 3 to 500
-                    vertices, `[lon, lat]`). A clockwise ring is turned counter-clockwise. Imports are
-                    selections only, never targets.
+                    vertices, `[lon, lat]`, not crossing or touching itself). Every edge of a lasso is cut into
+                    pieces of at most 10 km, and the result must stay within 4,096 positions. Before the
+                    search, every polygon from any selection gets counter-clockwise outer rings and clockwise
+                    holes, and a multi-part selection is searched part by part. Imports are selections only,
+                    never targets.
                   items: { type: object }
                 layers:
                   type: array
@@ -11520,7 +11523,11 @@ paths:
                       is missing, not ready or another user's, or holds no such feature. All look the same.
                     items: { type: integer }
         '400':
-          description: A query parameter was sent, or the body is invalid (more than 50 selections, no target, an unknown key).
+          description: >-
+            A query parameter was sent, or the body is invalid (more than 50 selections, no target, an unknown
+            key, a lasso that crosses itself or passes 4,096 positions once cut to 10 km), or a `{layer, id}`
+            selection names a feature whose stored geometry the database marked invalid
+            (`selection <n>: the feature's geometry cannot be used for selection.`).
         '401':
           description: Unauthorized.
         '403':

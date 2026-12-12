@@ -5,10 +5,19 @@
 
 const test = require('node:test');
 const assert = require('node:assert');
-const { main, run, distanceM, circleRing, densifyRing, longEdgeCase, storedCases } = require('../../scripts/map-spatial-spike');
+const { main, run, circleRing, longEdgeCase, storedCases, parameterCases } = require('../../scripts/map-spatial-spike');
+const { densifyRing, selfCrosses, openRing } = require('../../src/map/query-geometry');
 
 const signedArea2 = ring => ring.slice(0, -1).reduce((s, p, i) => s + p[0] * ring[i + 1][1] - ring[i + 1][0] * p[1], 0);
 const caseRing = name => storedCases().find(c => c.name === name).geometry.coordinates[0];
+const parameterRings = name => parameterCases().find(c => c.name === name).geometry.coordinates;
+const rad = d => (d * Math.PI) / 180;
+
+/** Great-circle distance in metres between two [lon, lat] positions. */
+function distanceM([lon1, lat1], [lon2, lat2]) {
+  const a = Math.sin(rad(lat2 - lat1) / 2) ** 2 + Math.cos(rad(lat1)) * Math.cos(rad(lat2)) * Math.sin(rad(lon2 - lon1) / 2) ** 2;
+  return 2 * 6371008.8 * Math.asin(Math.sqrt(a));
+}
 
 test('circle rings are closed, counter-clockwise and hold exactly the asked positions', () => {
   const ring = circleRing([-123, 50], 20000, 4096);
@@ -24,11 +33,24 @@ test('the clockwise case is clockwise and the long-edge cases are counter-clockw
   assert.ok(signedArea2(caseRing('long-edge-densified')) > 0);
 });
 
+test('each new case holds the ring order and shape its name claims', () => {
+  const holes = name => storedCases().find(c => c.name === name).geometry.coordinates;
+  assert.deepStrictEqual(holes('polygon-hole-clockwise').map(r => signedArea2(r) > 0), [true, false]);
+  assert.deepStrictEqual(holes('polygon-hole-counter-clockwise').map(r => signedArea2(r) > 0), [true, true]);
+  assert.ok(signedArea2(parameterRings('parameter-counter-clockwise')[0]) > 0);
+  assert.ok(signedArea2(parameterRings('parameter-clockwise')[0]) < 0);
+  assert.deepStrictEqual(parameterRings('parameter-hole-clockwise').map(r => signedArea2(r) > 0), [true, false]);
+  assert.deepStrictEqual(parameterRings('parameter-hole-counter-clockwise').map(r => signedArea2(r) > 0), [true, true]);
+  const bowTie = parameterRings('parameter-bow-tie')[0];
+  assert.ok(selfCrosses(openRing(bowTie)));
+  assert.ok(parameterRings('parameter-long-edge-densified')[0].length > parameterRings('parameter-long-edge-raw')[0].length);
+});
+
 test('the long edge is 300 km on 49° N and densifies to pieces of at most 10 km', () => {
   const { ring, probes } = longEdgeCase();
   assert.ok(Math.abs(distanceM(ring[0], ring[1]) - 300000) < 1000);
   assert.ok(Math.abs(probes.in500m.coordinates[1] - 49 - 500 / 111195) < 1e-6);
-  const dense = densifyRing(ring, 10000);
+  const dense = densifyRing(ring);
   const longest = Math.max(...dense.slice(1).map((p, i) => distanceM(dense[i], p)));
   assert.ok(longest <= 10000, `longest piece ${longest} m`);
   assert.deepStrictEqual(dense[dense.length - 1], ring[ring.length - 1]);

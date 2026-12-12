@@ -8,6 +8,7 @@ const mapFeatures = require('../repositories/map-features');
 const bcgw = require('./bcgw');
 const imports = require('./imports');
 const { LAYERS, IMPORT_ID } = require('./settings');
+const { sameSpot, signedArea, openRing, normalise, densifyRing, selfCrosses } = require('./query-geometry');
 const { logger } = require('../utils/logger');
 
 const MAX_SELECTIONS = 50;
@@ -16,35 +17,30 @@ const MAX_LASSO_VERTICES = 500;
 const MAX_ID_LENGTH = 200;
 // The import job keeps at most 50,000 features, numbered from 0.
 const MAX_FEATURE_INDEX = 49999;
-// The spatial index takes no multi-part line or point, so such a selection is queried part by part.
-const QUERY_PART = Object.freeze({ MultiLineString: 'LineString', MultiPoint: 'Point' });
+// Cosmos takes no multi-part line or point, and a MultiPolygon parameter is unproven, so a multi-part
+// selection is queried part by part.
+const QUERY_PART = Object.freeze({ MultiLineString: 'LineString', MultiPoint: 'Point', MultiPolygon: 'Polygon' });
 
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const isLayer = key => typeof key === 'string' && Object.hasOwn(LAYERS, key);
 const isLonLat = p => Array.isArray(p) && p.length === 2 && p.every(Number.isFinite) && Math.abs(p[0]) <= 180 && Math.abs(p[1]) <= 90;
-const sameSpot = (a, b) => a[0] === b[0] && a[1] === b[1];
 
-/** Twice the ring's signed area; positive when its vertices run counter-clockwise. */
-function signedArea(vertices) {
-  return vertices.reduce((sum, [x, y], i) => {
-    const [nextX, nextY] = vertices[(i + 1) % vertices.length];
-    return sum + x * nextY - nextX * y;
-  }, 0);
-}
-
-/** A drawn polygon as one closed counter-clockwise ring: Cosmos reads a clockwise ring as the rest of the globe. */
+/** A drawn polygon as one closed counter-clockwise ring with no edge over 10 km, or `{error}`. */
 function lasso(geometry) {
   const rings = isObject(geometry) && geometry.type === 'Polygon' ? geometry.coordinates : null;
   if (!Array.isArray(rings) || rings.length !== 1 || !Array.isArray(rings[0]) || !rings[0].every(isLonLat)) {
     return { error: 'geometry must be a Polygon of one ring of [lon, lat] positions' };
   }
-  const ring = rings[0];
-  const vertices = ring.length > 1 && sameSpot(ring[0], ring[ring.length - 1]) ? ring.slice(0, -1) : ring;
+  const vertices = openRing(rings[0].filter((p, i, ring) => i === 0 || !sameSpot(p, ring[i - 1])));
   if (vertices.length < 3 || vertices.length > MAX_LASSO_VERTICES) return { error: `a lasso has 3 to ${MAX_LASSO_VERTICES} vertices` };
-  const area = signedArea(vertices);
-  if (area === 0) return { error: 'a lasso must enclose an area' };
-  const ordered = area > 0 ? vertices : [vertices[0], ...vertices.slice(1).reverse()];
-  return { geometry: { type: 'Polygon', coordinates: [[...ordered, ordered[0]].map(([lon, lat]) => [lon, lat])] } };
+  if (signedArea(vertices) === 0) return { error: 'a lasso must enclose an area' };
+  if (selfCrosses(vertices)) return { error: 'a lasso must not cross or touch itself' };
+  const [ring] = normalise({ type: 'Polygon', coordinates: [vertices] }).coordinates;
+  const dense = densifyRing(ring);
+  if (dense.length > mapFeatures.MAX_QUERY_POINTS) {
+    return { error: `a lasso this large has ${dense.length} positions once its edges are cut to 10 km; the limit is ${mapFeatures.MAX_QUERY_POINTS}` };
+  }
+  return { geometry: { type: 'Polygon', coordinates: [dense.map(([lon, lat]) => [lon, lat])] } };
 }
 
 function parseSelection(selection) {
@@ -104,20 +100,27 @@ async function importShapes(selections, userId) {
   return shapes;
 }
 
-/** A hosted selection's geometry through the repository read, so the row ACL, parent gate and entitlement apply. */
-async function selectionShape(selection, ctx) {
+/**
+ * A hosted selection's geometry through the repository read, so the row ACL, parent gate and entitlement
+ * apply. A row Cosmos marked invalid would match nothing, so it throws a 400-coded error instead.
+ */
+async function selectionShape(selection, index, ctx) {
   if (selection.geometry) return selection.geometry;
   if (selection.importId) return ctx.importShapes.get(importKey(selection.importId, selection.featureIndex)) || null;
   if (!ctx.allowed(selection.layer)) return null;
   const row = await mapFeatures.featureBySourceId({
     layer: selection.layer, sourceId: selection.sourceId, access: ctx.access, mapAccess: ctx.mapAccess
   });
+  if (row && row.geometryValid === false) {
+    throw Object.assign(new Error(`selection ${index}: the feature's geometry cannot be used for selection.`), { status: 400 });
+  }
   return (row && row.geometry) || null;
 }
 
-const queryParts = shape => QUERY_PART[shape.type]
+/** The shape as the single-part, normalised geometries sent to ST_INTERSECTS, whatever its source. */
+const queryParts = shape => (QUERY_PART[shape.type]
   ? shape.coordinates.map(coordinates => ({ type: QUERY_PART[shape.type], coordinates }))
-  : [shape];
+  : [shape]).map(normalise);
 
 const outcome = (found, tooMany, cap) => {
   const features = [...found.values()];
@@ -160,12 +163,13 @@ async function catalogueTarget(objectName, shapes, ctx) {
 /**
  * Answers `input` (from parseInput). `allowed(layer)` says whether the caller may use a hosted layer;
  * a target it refuses is left out, and a selection on it is reported unavailable like an unknown id.
- * `userId` owns the imports a selection may name.
+ * `userId` owns the imports a selection may name. Throws a 400-coded error for a selection whose
+ * stored geometry Cosmos marked invalid.
  */
 async function whatsHere(input, { access, mapAccess, allowed, userId }) {
   const ctx = { access, mapAccess, allowed, deadline: Date.now() + bcgw.BUDGET_MS };
   ctx.importShapes = await importShapes(input.selections, userId);
-  const shapes = await Promise.all(input.selections.map(selection => selectionShape(selection, ctx)));
+  const shapes = await Promise.all(input.selections.map((selection, i) => selectionShape(selection, i, ctx)));
   const usable = shapes.filter(Boolean);
   const unavailableSelections = shapes.flatMap((shape, i) => (shape ? [] : [i]));
   if (usable.length === 0) return { layers: [], catalogue: [], unavailableSelections };

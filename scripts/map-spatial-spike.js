@@ -6,6 +6,7 @@
 
 const crypto = require('node:crypto');
 const { getContainer } = require('../src/db/cosmos-nosql');
+const { densifyRing } = require('../src/map/query-geometry');
 const { logger } = require('../src/utils/logger');
 
 const TAG = '[map-spike]';
@@ -13,18 +14,10 @@ const CONTAINER = 'mapFeatures';
 const LAYER = 'spike';
 const EARTH_M = 6371008.8;
 const M_PER_DEG_LAT = (Math.PI * EARTH_M) / 180;
-const DENSIFY_M = 10000;
 const SYNTHETIC = 2000;
 const SELECTIONS = 50;
 
 const rad = d => (d * Math.PI) / 180;
-
-/** Great-circle distance in metres between two [lon, lat] positions. */
-function distanceM([lon1, lat1], [lon2, lat2]) {
-  const a = Math.sin(rad(lat2 - lat1) / 2) ** 2
-    + Math.cos(rad(lat1)) * Math.cos(rad(lat2)) * Math.sin(rad(lon2 - lon1) / 2) ** 2;
-  return 2 * EARTH_M * Math.asin(Math.sqrt(a));
-}
 
 /** A closed counter-clockwise ring of exactly `positions` positions (the last repeats the first). */
 function circleRing([lon, lat], radiusM, positions) {
@@ -36,22 +29,17 @@ function circleRing([lon, lat], radiusM, positions) {
   return [...ring, ring[0]];
 }
 
-/** The ring with every edge split, along the drawn lon/lat line, into pieces of at most `maxM`. */
-function densifyRing(ring, maxM) {
-  const out = [];
-  for (let i = 0; i < ring.length - 1; i++) {
-    const [a, b] = [ring[i], ring[i + 1]];
-    const parts = Math.max(1, Math.ceil(distanceM(a, b) / maxM));
-    for (let k = 0; k < parts; k++) out.push([a[0] + ((b[0] - a[0]) * k) / parts, a[1] + ((b[1] - a[1]) * k) / parts]);
-  }
-  return [...out, ring[ring.length - 1]];
-}
-
 /** Counter-clockwise box ring from its south-west corner. */
 const boxRing = ([lon, lat], dLon, dLat) => [[lon, lat], [lon + dLon, lat], [lon + dLon, lat + dLat], [lon, lat + dLat], [lon, lat]];
 const polygon = ring => ({ type: 'Polygon', coordinates: [ring] });
 const point = p => ({ type: 'Point', coordinates: p });
 const northOf = ([lon, lat], metres) => [lon, lat + metres / M_PER_DEG_LAT];
+const reversed = ring => [ring[0], ...ring.slice(1, -1).reverse(), ring[0]];
+/** Box ring centred on `p`, half-size `d` degrees. */
+const boxAround = (p, d) => boxRing([p[0] - d, p[1] - d], 2 * d, 2 * d);
+/** A 0.2-degree box centred on `p` with a 0.06-degree hole, the hole's ring clockwise or counter-clockwise. */
+const holedBox = (p, holeClockwise) => polygon(boxAround(p, 0.1)).coordinates
+  .concat([holeClockwise ? reversed(boxAround(p, 0.03)) : boxAround(p, 0.03)]);
 
 /** A polygon whose 300 km south edge runs along 49° N, and probes 50 m and 500 m inside that edge. */
 function longEdgeCase() {
@@ -83,7 +71,7 @@ function storedCases() {
       probes: { insideDrawn: point([sq[0] + 0.05, sq[1] + 0.05]), farOutside: point([-100, 40]) }
     },
     { name: 'long-edge-raw', geometry: polygon(longEdge.ring), probes: longEdge.probes },
-    { name: 'long-edge-densified', geometry: polygon(densifyRing(longEdge.ring, DENSIFY_M)), probes: longEdge.probes },
+    { name: 'long-edge-densified', geometry: polygon(densifyRing(longEdge.ring)), probes: longEdge.probes },
     { name: 'linestring', geometry: { type: 'LineString', coordinates: line1 }, probes: { crossing: probeBox(line1[0]) } },
     {
       name: 'multilinestring',
@@ -95,7 +83,68 @@ function storedCases() {
       name: 'multipoint',
       geometry: { type: 'MultiPoint', coordinates: [[-117, 52], [-116.5, 52]] },
       probes: { firstPart: probeBox([-117, 52]), secondPart: probeBox([-116.5, 52]) }
+    },
+    {
+      name: 'multipolygon-two-parts',
+      geometry: { type: 'MultiPolygon', coordinates: [[boxAround([-116, 51], 0.05)], [boxAround([-115.8, 51], 0.05)]] },
+      probes: { firstPart: point([-116, 51]), secondPart: point([-115.8, 51]), between: point([-115.9, 51]) }
+    },
+    {
+      name: 'polygon-hole-clockwise',
+      geometry: { type: 'Polygon', coordinates: holedBox([-115, 51], true) },
+      probes: { inHole: point([-115, 51]), inSolid: point([-115.07, 51]) }
+    },
+    {
+      name: 'polygon-hole-counter-clockwise',
+      geometry: { type: 'Polygon', coordinates: holedBox([-114.5, 51], false) },
+      probes: { inHole: point([-114.5, 51]), inSolid: point([-114.57, 51]) }
     }
+  ];
+}
+
+const INSIDE = [-115, 53];
+const SECOND = [-114.8, 53];
+const BETWEEN = [-114.9, 53];
+const HOLE = [-114, 53];
+
+/** Stored points the parameter cases probe, by row name. */
+function parameterTargets() {
+  const { probes } = longEdgeCase();
+  return {
+    'target-inside': point(INSIDE),
+    'target-far': point([-100, 40]),
+    'target-second': point(SECOND),
+    'target-between': point(BETWEEN),
+    'target-hole': point(HOLE),
+    'target-solid': point([HOLE[0] - 0.07, HOLE[1]]),
+    'target-edge-50m': probes.in50m,
+    'target-edge-500m': probes.in500m
+  };
+}
+
+/** Parameter geometries and the stored target each probe should (or should not) find. */
+function parameterCases() {
+  const box = boxAround(INSIDE, 0.05);
+  const [x, y] = INSIDE;
+  const { ring } = longEdgeCase();
+  return [
+    { name: 'parameter-counter-clockwise', geometry: polygon(box), targets: { inside: 'target-inside', farOutside: 'target-far' } },
+    { name: 'parameter-clockwise', geometry: polygon(reversed(box)), targets: { inside: 'target-inside', farOutside: 'target-far' } },
+    {
+      // Lobes meet at x + 0.035; the target sits in the west lobe.
+      name: 'parameter-bow-tie',
+      geometry: polygon([[x - 0.015, y - 0.05], [x + 0.085, y + 0.05], [x + 0.085, y - 0.05], [x - 0.015, y + 0.05], [x - 0.015, y - 0.05]]),
+      targets: { westLobe: 'target-inside', farOutside: 'target-far' }
+    },
+    { name: 'parameter-long-edge-raw', geometry: polygon(ring), targets: { in50m: 'target-edge-50m', in500m: 'target-edge-500m' } },
+    { name: 'parameter-long-edge-densified', geometry: polygon(densifyRing(ring)), targets: { in50m: 'target-edge-50m', in500m: 'target-edge-500m' } },
+    {
+      name: 'parameter-multipolygon',
+      geometry: { type: 'MultiPolygon', coordinates: [[boxAround(INSIDE, 0.05)], [boxAround(SECOND, 0.05)]] },
+      targets: { firstPart: 'target-inside', secondPart: 'target-second', between: 'target-between', farOutside: 'target-far' }
+    },
+    { name: 'parameter-hole-clockwise', geometry: { type: 'Polygon', coordinates: holedBox(HOLE, true) }, targets: { inHole: 'target-hole', inSolid: 'target-solid' } },
+    { name: 'parameter-hole-counter-clockwise', geometry: { type: 'Polygon', coordinates: holedBox(HOLE, false) }, targets: { inHole: 'target-hole', inSolid: 'target-solid' } }
   ];
 }
 
@@ -120,6 +169,8 @@ const row = (loadId, name, geometry, kind = 'spike') =>
 
 async function run(container, loadId) {
   const query = (sql, parameters) => timed(() => container.items.query({ query: sql, parameters }, { partitionKey: LAYER }).fetchAll());
+  const hits = (id, g) => query('SELECT VALUE c.id FROM c WHERE c.id = @id AND ST_INTERSECTS(c.geometry, @g)',
+    [{ name: '@id', value: id }, { name: '@g', value: g }]);
   const results = {};
 
   for (const c of storedCases()) {
@@ -128,8 +179,7 @@ async function run(container, loadId) {
     const valid = await query('SELECT VALUE ST_ISVALIDDETAILED(c.geometry) FROM c WHERE c.id = @id', [{ name: '@id', value: item.id }]);
     const found = {};
     for (const [probe, g] of Object.entries(c.probes)) {
-      const q = await query('SELECT VALUE c.id FROM c WHERE c.id = @id AND ST_INTERSECTS(c.geometry, @g)',
-        [{ name: '@id', value: item.id }, { name: '@g', value: g }]);
+      const q = await hits(item.id, g);
       found[probe] = { found: q.ok ? q.resources.length === 1 : null, ru: q.ru, error: q.error };
     }
     results[c.name] = { write: { ok: write.ok, ru: write.ru, error: write.error }, valid: valid.resources?.[0] ?? valid.error, found };
@@ -137,10 +187,23 @@ async function run(container, loadId) {
   }
 
   for (const positions of [4096, 4097]) {
-    const q = await query('SELECT VALUE c.id FROM c WHERE c.id = @id AND ST_INTERSECTS(c.geometry, @g)',
-      [{ name: '@id', value: row(loadId, 'point').id }, { name: '@g', value: polygon(circleRing([-118, 52], 5000, positions)) }]);
+    const q = await hits(row(loadId, 'point').id, polygon(circleRing([-118, 52], 5000, positions)));
     results[`parameter-polygon-${positions}`] = { ok: q.ok, found: q.ok ? q.resources.length === 1 : null, ru: q.ru, error: q.error };
     logger.info(`${TAG} parameter-polygon-${positions} ${JSON.stringify(results[`parameter-polygon-${positions}`])}`);
+  }
+
+  for (const [name, geometry] of Object.entries(parameterTargets())) {
+    const write = await timed(() => container.items.upsert(row(loadId, name, geometry)));
+    if (!write.ok) throw new Error(`${TAG} target ${name} not written: ${write.error}`);
+  }
+  for (const c of parameterCases()) {
+    const found = {};
+    for (const [probe, target] of Object.entries(c.targets)) {
+      const q = await hits(row(loadId, target).id, c.geometry);
+      found[probe] = { found: q.ok ? q.resources.length === 1 : null, ru: q.ru, error: q.error };
+    }
+    results[c.name] = { found };
+    logger.info(`${TAG} ${c.name} ${JSON.stringify(results[c.name])}`);
   }
 
   // 2,000 one-km squares in a grid, then 50 sequential selections of about 5 km each.
@@ -206,4 +269,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { main, run, distanceM, circleRing, densifyRing, longEdgeCase, storedCases };
+module.exports = { main, run, circleRing, longEdgeCase, storedCases, parameterTargets, parameterCases };
