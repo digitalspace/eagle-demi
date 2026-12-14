@@ -13,8 +13,8 @@ const { logger } = require('../utils/logger');
 
 const MAX_SELECTIONS = 200;
 const MAX_CATALOGUE_TARGETS = 50;
-// Hosted ST_INTERSECTS queries in flight per request, across all hosted targets.
-const MAX_HOSTED_IN_FLIGHT = 8;
+// Cosmos queries in flight per request: selection reads, then ST_INTERSECTS across all hosted targets.
+const MAX_COSMOS_IN_FLIGHT = 8;
 const MAX_LASSO_VERTICES = 500;
 const MAX_ID_LENGTH = 200;
 // The import job keeps at most 50,000 features, numbered from 0.
@@ -133,7 +133,7 @@ const outcome = (found, tooMany, cap) => {
 async function hostedTargets(layers, shapes, ctx) {
   const targets = layers.map(layer => ({ layer, found: new Map(), tooMany: false, failed: null }));
   const jobs = shapes.flatMap(queryParts).flatMap(geometry => targets.map(target => ({ target, geometry })));
-  await mapLimit(jobs, MAX_HOSTED_IN_FLIGHT, async ({ target, geometry }) => {
+  await mapLimit(jobs, MAX_COSMOS_IN_FLIGHT, async ({ target, geometry }) => {
     if (target.failed || target.tooMany || target.found.size > mapFeatures.MAX_MATCHES) return;
     if (Date.now() >= ctx.deadline) {
       target.failed = 'timeout';
@@ -172,7 +172,7 @@ async function catalogueTarget(objectName, shapes, ctx) {
 async function whatsHere(input, { access, mapAccess, allowed, userId }) {
   const ctx = { access, mapAccess, allowed, deadline: Date.now() + bcgw.BUDGET_MS };
   ctx.importShapes = await importShapes(input.selections, userId);
-  const shapes = await Promise.all(input.selections.map((selection, i) => selectionShape(selection, i, ctx)));
+  const shapes = await mapLimit(input.selections, MAX_COSMOS_IN_FLIGHT, (selection, i) => selectionShape(selection, i, ctx));
   const usable = shapes.filter(Boolean);
   const unavailableSelections = shapes.flatMap((shape, i) => (shape ? [] : [i]));
   if (usable.length === 0) return { layers: [], catalogue: [], unavailableSelections };

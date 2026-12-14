@@ -77,19 +77,28 @@ test('200 selections are answered, 201 is 400', async (t) => {
   assert.strictEqual((await ask(many(201))).statusCode, 400);
 });
 
-test('hosted queries run at most 8 at a time across hosted targets', async (t) => {
-  world(t, { groups: [CONSULTATION] });
+/** Replaces `name` on the repository with a slow answer of `value`; `peak()` is the most calls in flight. */
+function counted(t, name, value) {
   let running = 0;
   let most = 0;
-  t.mock.method(mapFeatures, 'intersecting', async () => {
+  t.mock.method(mapFeatures, name, async () => {
     most = Math.max(most, ++running);
     await new Promise(resolve => setImmediate(resolve));
     running--;
-    return { features: [], tooMany: false };
+    return value;
   });
-  const res = await ask(staff({ selections: Array.from({ length: 20 }, () => LASSO), layers: [FOOTPRINTS, AREAS] }));
+  return () => most;
+}
+
+test('selection reads and hosted queries each run at most 8 at a time', async (t) => {
+  world(t, { groups: [CONSULTATION] });
+  const readPeak = counted(t, 'featureBySourceId', { geometry: SQUARE });
+  const queryPeak = counted(t, 'intersecting', { features: [], tooMany: false });
+  const selections = Array.from({ length: 20 }, () => ({ layer: FOOTPRINTS, id: 'F1' }));
+  const res = await ask(staff({ selections, layers: [FOOTPRINTS, AREAS] }));
   assert.deepStrictEqual(res.body.layers.map(r => [r.layer, r.status]), [[FOOTPRINTS, 'ok'], [AREAS, 'ok']]);
-  assert.deepStrictEqual([mapFeatures.intersecting.mock.callCount(), most], [40, 8]);
+  assert.deepStrictEqual([mapFeatures.featureBySourceId.mock.callCount(), readPeak()], [20, 8]);
+  assert.deepStrictEqual([mapFeatures.intersecting.mock.callCount(), queryPeak()], [40, 8]);
 });
 
 test('a lasso of 501 vertices is 400', async (t) => {
