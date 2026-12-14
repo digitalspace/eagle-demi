@@ -7,15 +7,16 @@ const { serverError } = require('../../helpers/response');
 const { logger } = require('../../utils/logger');
 
 const NO_STORE = 'private, no-store';
-const MAX_IDENTIFY_LAYERS = 10;
-// A few pixels around a click; anything wider is a search, not an identify.
-const MAX_IDENTIFY_SPAN_DEGREES = 1;
+const MAX_IDENTIFY_LAYERS = 50;
+// A few pixels around a click stay under half a degree at the widest zoom; this only stops a box nobody clicked.
+const MAX_IDENTIFY_SPAN_DEGREES = 2;
 const UNAVAILABLE = 'The BC Geographic Warehouse did not answer.';
 
 function fail(res, err) {
   res.set('cache-control', NO_STORE);
   if (!(err instanceof bcgw.BcgwError)) return serverError(res, err, 'catalogue lookup failed');
   if (err.reason === 'invalid') return res.status(400).json({ error: err.message });
+  if (err.reason === 'unknown') return res.status(404).json({ error: 'No such catalogue layer.' });
   // bcgw has logged the detail.
   return res.status(err.reason === 'timeout' ? 504 : 502).json({ error: UNAVAILABLE });
 }
@@ -85,7 +86,7 @@ function identifyInput(body) {
   const valid = [west, south, east, north].every(Number.isFinite) &&
     west >= -180 && east <= 180 && south >= -90 && north <= 90 && west < east && south < north &&
     east - west <= MAX_IDENTIFY_SPAN_DEGREES && north - south <= MAX_IDENTIFY_SPAN_DEGREES;
-  if (!valid) return { error: `bbox must be [west, south, east, north] in degrees, at most ${MAX_IDENTIFY_SPAN_DEGREES} wide.` };
+  if (!valid) return { error: `bbox must be [west, south, east, north] in degrees, at most ${MAX_IDENTIFY_SPAN_DEGREES} degrees wide.` };
   return { objectNames: [...new Set(objectNames)], bbox };
 }
 

@@ -9,6 +9,8 @@ module.exports = [
   ['get', '/map/catalogue/:objectName/nearest', '/api/map/catalogue/WHSE_TEST.SAMPLE_LAYER/nearest?lon=-123&lat=49'],
   ['get', '/map/catalogue/:objectName/features/:featureId/bounds', '/api/map/catalogue/WHSE_TEST.SAMPLE_LAYER/features/7/bounds'],
   ['post', '/map/catalogue/identify', '/api/map/catalogue/identify'],
+  ['get', '/map/catalogue/:objectName/wms', '/api/map/catalogue/WHSE_TEST.SAMPLE_LAYER/wms?bbox=-13737000,6175000,-13736000,6176000'],
+  ['get', '/map/projects/:id/works', '/api/map/projects/1001/works'],
   ['get', '/projects/:id/map-features', '/api/projects/1001/map-features'],
   ['post', '/admin/map/layers/:key/deliveries', '/api/admin/map/layers/eao-project-features/deliveries'],
   ['post', '/admin/map/layers/:key/rebuild', '/api/admin/map/layers/eao-project-features/rebuild'],

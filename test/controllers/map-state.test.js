@@ -91,16 +91,60 @@ test('a state over its limits or with a dangling folder is refused and nothing i
   assert.strictEqual(store.items.size, 0);
 });
 
-test('a state within every list limit but over 96 KB as JSON is refused', async (t) => {
+test('an entry with an unknown key or a bad optional field is refused', async (t) => {
   const store = userdataStore(t);
-  // Control characters escape to six bytes each, so valid names can still push the body past the cap.
-  const folders = Array.from({ length: 50 }, (_, i) => ({ id: String(i).padStart(64, '0'), name: `${'\u0001'.repeat(119)}x` }));
-  const favourites = Array.from({ length: 200 }, (_, i) => ({ layer: `L${i}`.padEnd(200, 'x'), folder: folders[0].id }));
-  const applied = favourites.slice(0, 50).map(({ layer }) => ({ layer, opacity: 1 }));
+  const [applied] = STATE.applied;
+  const [favourite] = STATE.favourites;
 
-  const res = await save(ALICE, { applied, favourites, folders });
-  assert.match(res.body.error, /at most 98304 bytes/);
+  for (const body of [
+    { ...STATE, applied: [{ ...applied, colour: 'red' }] },
+    { ...STATE, favourites: [{ ...favourite, sortOrder: 1 }] },
+    { ...STATE, folders: [{ ...STATE.folders[0], open: true }] },
+    { ...STATE, applied: [{ ...applied, title: 'x'.repeat(201) }] },
+    { ...STATE, favourites: [{ ...favourite, packageId: 'x'.repeat(101) }] },
+    { ...STATE, favourites: [{ ...favourite, description: 'x'.repeat(1001) }] },
+    { ...STATE, applied: [{ ...applied, lastUpdated: '2024-02-30' }] },
+    { ...STATE, applied: [{ ...applied, lastUpdated: '2024-02-01T00:00:00Z' }] },
+    { ...STATE, folders: [{ ...STATE.folders[0], collapsed: 'yes' }] }
+  ]) {
+    assert.strictEqual((await save(ALICE, body)).statusCode, 400, JSON.stringify(body));
+  }
   assert.strictEqual(store.items.size, 0);
+});
+
+test('catalogue details on applied and favourite entries and a collapsed folder round-trip', async (t) => {
+  userdataStore(t);
+  const details = { title: 'Consultation areas', packageId: 'a1b2c3d4-0000-4000-8000-000000000003', description: 'Areas to consult.', lastUpdated: '2024-02-29' };
+  const body = {
+    applied: [{ ...STATE.applied[0], ...details }],
+    favourites: [{ ...STATE.favourites[0], ...details }],
+    folders: [{ ...STATE.folders[0], collapsed: true }]
+  };
+
+  assert.strictEqual((await save(ALICE, body)).statusCode, 201);
+  const read = await call(controller.getMapState, caller(ALICE));
+  assert.deepStrictEqual({ applied: read.body.applied, favourites: read.body.favourites, folders: read.body.folders }, body);
+});
+
+test('every list full with each text field at its cap fits, and control characters past 1280 KB do not', async (t) => {
+  const store = userdataStore(t);
+  const wide = n => '€'.repeat(n);
+  const layer = i => `L${i}`.padEnd(200, 'x');
+  const details = { title: wide(200), packageId: wide(100), description: wide(1000), lastUpdated: '2024-02-29' };
+  const folders = Array.from({ length: 50 }, (_, i) => ({ id: String(i).padStart(64, '0'), name: wide(120), collapsed: false }));
+  const favourites = Array.from({ length: 200 }, (_, i) => ({ layer: layer(i), folder: folders[0].id, ...details }));
+  const applied = Array.from({ length: 50 }, (_, i) => ({ layer: layer(i), opacity: 0.30000000000000004, ...details }));
+  assert.strictEqual((await save(ALICE, { applied, favourites, folders })).statusCode, 201);
+
+  // Control characters escape to six bytes each, so valid text can still push the body past the cap.
+  const description = '\u0001'.repeat(1000);
+  const res = await save(BOB, {
+    applied: applied.map(({ layer: key }) => ({ layer: key, opacity: 1, description })),
+    favourites: favourites.map(({ layer: key }) => ({ layer: key, folder: null, description })),
+    folders: []
+  });
+  assert.match(res.body.error, /at most 1310720 bytes/);
+  assert.strictEqual(store.items.size, 1);
 });
 
 test('a save naming a revision that no longer exists gets 412', async (t) => {

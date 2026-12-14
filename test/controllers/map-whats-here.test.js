@@ -70,10 +70,35 @@ test('a public-level caller is refused before any read', async (t) => {
   assert.strictEqual(store.specs.length, 0);
 });
 
-test('51 selections is 400', async (t) => {
+test('200 selections are answered, 201 is 400', async (t) => {
   world(t);
-  const res = await ask(staff({ selections: Array.from({ length: 51 }, () => LASSO), layers: [FOOTPRINTS] }));
-  assert.strictEqual(res.statusCode, 400);
+  const many = count => staff({ selections: Array.from({ length: count }, () => LASSO), layers: [FOOTPRINTS] });
+  assert.deepStrictEqual(sourceIds(await ask(many(200)), FOOTPRINTS), ['F1']);
+  assert.strictEqual((await ask(many(201))).statusCode, 400);
+});
+
+/** Replaces `name` on the repository with a slow answer of `value`; `peak()` is the most calls in flight. */
+function counted(t, name, value) {
+  let running = 0;
+  let most = 0;
+  t.mock.method(mapFeatures, name, async () => {
+    most = Math.max(most, ++running);
+    await new Promise(resolve => setImmediate(resolve));
+    running--;
+    return value;
+  });
+  return () => most;
+}
+
+test('selection reads and hosted queries each run at most 8 at a time', async (t) => {
+  world(t, { groups: [CONSULTATION] });
+  const readPeak = counted(t, 'featureBySourceId', { geometry: SQUARE });
+  const queryPeak = counted(t, 'intersecting', { features: [], tooMany: false });
+  const selections = Array.from({ length: 20 }, () => ({ layer: FOOTPRINTS, id: 'F1' }));
+  const res = await ask(staff({ selections, layers: [FOOTPRINTS, AREAS] }));
+  assert.deepStrictEqual(res.body.layers.map(r => [r.layer, r.status]), [[FOOTPRINTS, 'ok'], [AREAS, 'ok']]);
+  assert.deepStrictEqual([mapFeatures.featureBySourceId.mock.callCount(), readPeak()], [20, 8]);
+  assert.deepStrictEqual([mapFeatures.intersecting.mock.callCount(), queryPeak()], [40, 8]);
 });
 
 test('a lasso of 501 vertices is 400', async (t) => {
@@ -251,32 +276,76 @@ test('a consultation match carries no contacts or row ACL and writes no contacts
   assert.strictEqual(audits.length, 0);
 });
 
-const FEATURES = JSON.stringify({ numberMatched: 1, features: [{ id: 'WHSE_W.GOOD.7', properties: { NAME: 'x' } }] });
 const SCHEMA = JSON.stringify({ featureTypes: [{ properties: [{ name: 'SHAPE', type: 'gml:MultiPolygon' }, { name: 'NAME', type: 'xsd:string' }] }] });
+const STYLE = '<sld:Rule><sld:TextSymbolizer><sld:Label><ogc:PropertyName>NAME</ogc:PropertyName></sld:Label></sld:TextSymbolizer></sld:Rule>';
+const requestOf = (url, init) => new URLSearchParams(init && init.body ? init.body : new URL(url).search).get('request');
+const featureCalls = fetch => fetch.mock.calls.filter(call => requestOf(...call.arguments) === 'GetFeature').length;
+
+/** Stubs openmaps. Label and schema caches live for the process, so each test names its own layers. */
+function warehouse(t, { features = () => ({ numberMatched: 0, features: [] }), failing = '' } = {}) {
+  return t.mock.method(globalThis, 'fetch', async (url, init) => {
+    if (failing && String(url).includes(failing)) return new Response('', { status: 500 });
+    const request = requestOf(url, init);
+    if (request === 'DescribeFeatureType') return new Response(SCHEMA);
+    if (request === 'GetStyles') return new Response(STYLE);
+    return new Response(JSON.stringify(features(String(url))));
+  });
+}
+
+const oneMatch = layer => () => ({ numberMatched: 1, features: [{ id: `${layer}.7`, properties: { NAME: 'Unit 7' } }] });
 
 test('a catalogue answer matching more than the cap is too many', async (t) => {
   world(t);
-  const overCap = JSON.stringify({ numberMatched: bcgw.MAX_MATCHES + 1, features: [{ id: 'WHSE_W.MANY.1', properties: {} }] });
-  t.mock.method(globalThis, 'fetch', async (url, init) => {
-    const request = new URLSearchParams(init && init.body ? init.body : new URL(url).search).get('request');
-    return new Response(request === 'DescribeFeatureType' ? SCHEMA : overCap);
-  });
+  warehouse(t, { features: () => ({ numberMatched: bcgw.MAX_MATCHES + 1, features: [{ id: 'WHSE_W.MANY.1', properties: {} }] }) });
   const res = await ask(staff({ selections: [LASSO], catalogue: ['WHSE_W.MANY'] }));
   assert.strictEqual(res.body.catalogue[0].status, 'too-many');
 });
 
 test('one failed catalogue target does not fail the others', async (t) => {
   world(t);
-  t.mock.method(globalThis, 'fetch', async (url, init) => {
-    if (String(url).includes('WHSE_W.BAD')) return new Response('', { status: 500 });
-    const request = new URLSearchParams(init && init.body ? init.body : new URL(url).search).get('request');
-    return new Response(request === 'DescribeFeatureType' ? SCHEMA : FEATURES);
-  });
+  warehouse(t, { features: oneMatch('WHSE_W.GOOD'), failing: 'WHSE_W.BAD' });
   const res = await ask(staff({ selections: [LASSO], catalogue: ['WHSE_W.BAD', 'WHSE_W.GOOD'] }));
   assert.deepStrictEqual(res.body.catalogue.map(r => [r.objectName, r.status, r.features.length]), [
     ['WHSE_W.BAD', 'error', 0], ['WHSE_W.GOOD', 'ok', 1]
   ]);
 });
+
+test('a catalogue match carries the name its layer labels it with, and the target its match count', async (t) => {
+  world(t);
+  warehouse(t, { features: oneMatch('WHSE_W.NAMED') });
+  const res = await ask(staff({ selections: [LASSO], catalogue: ['WHSE_W.NAMED'] }));
+  assert.deepStrictEqual(res.body.catalogue, [{
+    objectName: 'WHSE_W.NAMED', status: 'ok', matched: 1, exact: true, complete: true,
+    features: [{ id: 'WHSE_W.NAMED.7', properties: { NAME: 'Unit 7' }, name: 'Unit 7' }]
+  }]);
+});
+
+test('50 catalogue targets are answered, 51 is 400', async (t) => {
+  world(t);
+  warehouse(t);
+  const targets = count => Array.from({ length: count }, (_, i) => `WHSE_T.LIMIT_${i}`);
+  const res = await ask(staff({ selections: [LASSO], catalogue: targets(50) }));
+  assert.deepStrictEqual(res.body.catalogue.map(r => r.status), Array(50).fill('ok'));
+  assert.strictEqual((await ask(staff({ selections: [LASSO], catalogue: targets(51) }))).statusCode, 400);
+});
+
+/** A counter-clockwise lasso of `vertices` corners and no edge to cut, so `vertices + 1` positions. */
+const smallLasso = (vertices, i) => lassoOf(Array.from({ length: vertices + 1 }, (_, k) => {
+  const angle = (2 * Math.PI * (k % vertices)) / vertices;
+  return [-123 + i / 100 + Math.cos(angle) / 200, 49 + Math.sin(angle) / 200];
+}));
+
+// 4,096 positions per warehouse call and at most 4 calls per layer.
+for (const [vertices, calls, complete] of [[29, 2, true], [99, 4, false]]) {
+  test(`200 selections of ${vertices + 1} positions make ${calls} warehouse calls per catalogue layer, complete ${complete}`, async (t) => {
+    world(t);
+    const fetch = warehouse(t);
+    const layer = `WHSE_T.PACKS_${vertices}`;
+    const res = await ask(staff({ selections: Array.from({ length: 200 }, (_, i) => smallLasso(vertices, i)), catalogue: [layer] }));
+    assert.deepStrictEqual(res.body.catalogue.map(r => [r.status, r.complete]), [['ok', complete]]);
+    assert.strictEqual(featureCalls(fetch), calls);
+  });
+}
 
 test('a feature of the caller\'s own ready import selects the hosted features it overlaps; an unready or another user\'s does not', async (t) => {
   const { store } = world(t);

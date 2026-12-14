@@ -1,18 +1,20 @@
 'use strict';
 
-// What is here: hosted and catalogue features touching up to 50 selections. Each target answers on its
-// own, so one slow or failing layer leaves the others whole. A selection may be a feature of the caller's
-// own import; imports are never targets.
+// What is here: hosted and catalogue features touching up to 200 selections, each target answering on its
+// own. A selection may be a feature of the caller's own import; imports are never targets.
 
 const mapFeatures = require('../repositories/map-features');
 const bcgw = require('./bcgw');
 const imports = require('./imports');
 const { LAYERS, IMPORT_ID } = require('./settings');
 const { sameSpot, signedArea, openRing, normalise, densifyRing, selfCrosses } = require('./query-geometry');
+const { mapLimit } = require('../utils/worker-pool');
 const { logger } = require('../utils/logger');
 
-const MAX_SELECTIONS = 50;
-const MAX_CATALOGUE_TARGETS = 5;
+const MAX_SELECTIONS = 200;
+const MAX_CATALOGUE_TARGETS = 50;
+// Cosmos queries in flight per request: selection reads, then ST_INTERSECTS across all hosted targets.
+const MAX_COSMOS_IN_FLIGHT = 8;
 const MAX_LASSO_VERTICES = 500;
 const MAX_ID_LENGTH = 200;
 // The import job keeps at most 50,000 features, numbered from 0.
@@ -127,33 +129,36 @@ const outcome = (found, tooMany, cap) => {
   return { status: tooMany || features.length > cap ? 'too-many' : 'ok', features: features.slice(0, cap) };
 };
 
-async function hostedTarget(layer, shapes, ctx) {
-  const found = new Map();
-  let tooMany = false;
-  try {
-    for (const shape of shapes.flatMap(queryParts)) {
-      if (Date.now() >= ctx.deadline) return { layer, status: 'timeout', features: [] };
-      const answer = await mapFeatures.intersecting({ layer, geometry: shape, access: ctx.access, mapAccess: ctx.mapAccess });
-      tooMany = tooMany || answer.tooMany;
-      for (const feature of answer.features) found.set(feature.id, feature);
-      if (tooMany || found.size > mapFeatures.MAX_MATCHES) break;
+/** One ST_INTERSECTS per hosted layer and selection part, the layers taking turns for the shared slots. */
+async function hostedTargets(layers, shapes, ctx) {
+  const targets = layers.map(layer => ({ layer, found: new Map(), tooMany: false, failed: null }));
+  const jobs = shapes.flatMap(queryParts).flatMap(geometry => targets.map(target => ({ target, geometry })));
+  await mapLimit(jobs, MAX_COSMOS_IN_FLIGHT, async ({ target, geometry }) => {
+    if (target.failed || target.tooMany || target.found.size > mapFeatures.MAX_MATCHES) return;
+    if (Date.now() >= ctx.deadline) {
+      target.failed = 'timeout';
+      return;
     }
-  } catch (err) {
-    logger.error('[map] what is here layer failed', { layer, error: err.message, stack: err.stack });
-    return { layer, status: 'error', features: [] };
-  }
-  return { layer, ...outcome(found, tooMany, mapFeatures.MAX_MATCHES) };
+    try {
+      const answer = await mapFeatures.intersecting({ layer: target.layer, geometry, access: ctx.access, mapAccess: ctx.mapAccess });
+      target.tooMany = target.tooMany || answer.tooMany;
+      for (const feature of answer.features) target.found.set(feature.id, feature);
+    } catch (err) {
+      if (!target.failed) logger.error('[map] what is here layer failed', { layer: target.layer, error: err.message, stack: err.stack });
+      target.failed = 'error';
+    }
+  });
+  return targets.map(({ layer, found, tooMany, failed }) => (failed
+    ? { layer, status: failed, features: [] }
+    : { layer, ...outcome(found, tooMany, mapFeatures.MAX_MATCHES) }));
 }
 
-// One warehouse call per selection: joining overlapping shapes into one multi-geometry filter is
-// untested against the warehouse.
+// All selections go to the warehouse as one combined filter per pack: openmaps answers a MULTIPOLYGON or
+// GEOMETRYCOLLECTION filter with the union of the single-shape matches.
 async function catalogueTarget(objectName, shapes, ctx) {
   try {
-    const answers = await Promise.all(shapes.map(shape => bcgw.intersecting(objectName, shape, { deadline: ctx.deadline })));
-    const found = new Map();
-    // GeoServer gives no stable id to a feature of a keyless table; each such feature is kept.
-    answers.flatMap(answer => answer.features).forEach((feature, i) => found.set(feature.id ?? `unkeyed:${i}`, feature));
-    return { objectName, ...outcome(found, answers.some(answer => answer.matched > bcgw.MAX_MATCHES), bcgw.MAX_MATCHES) };
+    const { features, matched, exact, complete } = await bcgw.intersectingMany(objectName, shapes, { deadline: ctx.deadline });
+    return { objectName, status: matched > bcgw.MAX_MATCHES ? 'too-many' : 'ok', matched, exact, complete, features };
   } catch (err) {
     if (!(err instanceof bcgw.BcgwError)) logger.error('[map] what is here catalogue failed', { objectName, error: err.message, stack: err.stack });
     return { objectName, status: err.reason === 'timeout' ? 'timeout' : 'error', features: [] };
@@ -161,20 +166,18 @@ async function catalogueTarget(objectName, shapes, ctx) {
 }
 
 /**
- * Answers `input` (from parseInput). `allowed(layer)` says whether the caller may use a hosted layer;
- * a target it refuses is left out, and a selection on it is reported unavailable like an unknown id.
- * `userId` owns the imports a selection may name. Throws a 400-coded error for a selection whose
- * stored geometry Cosmos marked invalid.
+ * Answers `input` (from parseInput). A hosted layer `allowed` refuses is no target, and a selection on it is
+ * unavailable; `userId` owns the imports selections name. A Cosmos-invalid selection throws a 400-coded error.
  */
 async function whatsHere(input, { access, mapAccess, allowed, userId }) {
   const ctx = { access, mapAccess, allowed, deadline: Date.now() + bcgw.BUDGET_MS };
   ctx.importShapes = await importShapes(input.selections, userId);
-  const shapes = await Promise.all(input.selections.map((selection, i) => selectionShape(selection, i, ctx)));
+  const shapes = await mapLimit(input.selections, MAX_COSMOS_IN_FLIGHT, (selection, i) => selectionShape(selection, i, ctx));
   const usable = shapes.filter(Boolean);
   const unavailableSelections = shapes.flatMap((shape, i) => (shape ? [] : [i]));
   if (usable.length === 0) return { layers: [], catalogue: [], unavailableSelections };
   const [layers, catalogue] = await Promise.all([
-    Promise.all(input.layers.filter(allowed).map(layer => hostedTarget(layer, usable, ctx))),
+    hostedTargets(input.layers.filter(allowed), usable, ctx),
     Promise.all(input.catalogue.map(objectName => catalogueTarget(objectName, usable, ctx)))
   ]);
   return { layers, catalogue, unavailableSelections };

@@ -26,6 +26,9 @@ const archiveKey = (layer, loadId) => `${layer}/${loadId}/staff.pmtiles`;
 /** Blob name of an import's archive in `imports`, as the import job writes it. */
 const importArchiveKey = importId => `${importId}/tiles.pmtiles`;
 
+/** Blob name of an import's FlatGeobuf features in `imports`, as the import job writes it. */
+const importFeaturesKey = importId => `${importId}/features.fgb`;
+
 async function readLink(container, key, now) {
   const url = await mapBlobs(container).getDownloadUrl(key, { expirySeconds: READ_LINK_SECONDS, now });
   return { url, expiresAt: new Date(now + READ_LINK_SECONDS * 1000).toISOString() };
@@ -37,8 +40,13 @@ const archiveLink = (layer, loadId, now = Date.now()) => readLink(settings.TILES
 /** A 60-minute read-only link to one ready import's archive; the caller has checked the owner. */
 const importLink = (importId, now = Date.now()) => readLink(settings.IMPORTS_CONTAINER, importArchiveKey(importId), now);
 
+/** A 60-minute read-only link to one ready import's features; the caller has checked the owner. */
+const importFeaturesLink = (importId, now = Date.now()) => readLink(settings.IMPORTS_CONTAINER, importFeaturesKey(importId), now);
+
 /** A 15-minute write-only link to one blob in `incoming`, where Defender scans it. */
 const uploadUrl = (blob, now) =>
   mapBlobs(settings.INCOMING_CONTAINER).getUploadUrl(blob, { expirySeconds: UPLOAD_LINK_SECONDS, now });
 
-module.exports = { READ_LINK_SECONDS, mapBlobs, archiveKey, archiveLink, importArchiveKey, importLink, uploadUrl };
+module.exports = {
+  READ_LINK_SECONDS, mapBlobs, archiveKey, archiveLink, importArchiveKey, importLink, importFeaturesKey, importFeaturesLink, uploadUrl
+};

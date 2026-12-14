@@ -12,18 +12,32 @@ const ID = 'map:state';
 const MAX_APPLIED = 50;
 const MAX_FAVOURITES = 200;
 const MAX_FOLDERS = 50;
-const MAX_BYTES = 96 * 1024;
+// Every list full and every text field at its cap in 3-byte characters is about 1.04 MiB.
+const MAX_BYTES = 1280 * 1024;
 const FIELDS = ['applied', 'favourites', 'folders'];
 // A hosted layer key, a catalogue object name or an import id.
 const LAYER = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/;
 const FOLDER_ID = /^[A-Za-z0-9-]{1,64}$/;
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const EMPTY = Object.freeze({ applied: [], favourites: [], folders: [], updatedAt: null });
 
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const hasKeys = (value, keys) => isObject(value) && Object.keys(value).sort().join() === [...keys].sort().join();
 const isLayer = value => typeof value === 'string' && LAYER.test(value);
 const isOpacity = value => typeof value === 'number' && value >= 0 && value <= 1;
+const isText = max => value => typeof value === 'string' && value.length <= max;
+const isDay = value => typeof value === 'string' && DAY.test(value) && !Number.isNaN(Date.parse(value))
+  && new Date(value).toISOString().startsWith(value);
 const duplicateOf = values => values.find((value, i) => values.indexOf(value) !== i);
+
+// Catalogue snapshots saved with a layer so the list draws without a catalogue call.
+const LAYER_EXTRAS = { title: isText(200), packageId: isText(100), description: isText(1000), lastUpdated: isDay };
+const LAYER_HINT = 'title (up to 200 characters), packageId (100), description (1000), lastUpdated (YYYY-MM-DD)';
+const FOLDER_EXTRAS = { collapsed: value => typeof value === 'boolean' };
+
+/** True when `item` has every `required` key and its other keys are valid `extras`. */
+const hasShape = (item, required, extras) => isObject(item) && required.every(key => Object.hasOwn(item, key))
+  && Object.entries(item).every(([key, value]) => required.includes(key) || (Object.hasOwn(extras, key) && extras[key](value)));
 
 /** The error a PUT body is refused with, or null. */
 function stateError(body) {
@@ -33,15 +47,15 @@ function stateError(body) {
   if (!Array.isArray(applied) || applied.length > MAX_APPLIED) return `applied must be a list of at most ${MAX_APPLIED} layers.`;
   if (!Array.isArray(favourites) || favourites.length > MAX_FAVOURITES) return `favourites must be a list of at most ${MAX_FAVOURITES} layers.`;
   if (!Array.isArray(folders) || folders.length > MAX_FOLDERS) return `folders must be a list of at most ${MAX_FOLDERS} folders.`;
-  if (!applied.every(item => hasKeys(item, ['layer', 'opacity']) && isLayer(item.layer) && isOpacity(item.opacity))) {
-    return 'Each applied entry must be exactly {layer, opacity}, opacity from 0 to 1.';
+  if (!applied.every(item => hasShape(item, ['layer', 'opacity'], LAYER_EXTRAS) && isLayer(item.layer) && isOpacity(item.opacity))) {
+    return `Each applied entry must be {layer, opacity} plus any of ${LAYER_HINT}, opacity from 0 to 1.`;
   }
-  if (!folders.every(item => hasKeys(item, ['id', 'name']) && typeof item.id === 'string' && FOLDER_ID.test(item.id) && isName(item.name))) {
-    return `Each folder must be exactly {id, name}, id of letters, digits or dashes, name 1 to ${MAX_NAME} characters.`;
+  if (!folders.every(item => hasShape(item, ['id', 'name'], FOLDER_EXTRAS) && typeof item.id === 'string' && FOLDER_ID.test(item.id) && isName(item.name))) {
+    return `Each folder must be {id, name} plus an optional boolean collapsed, id of letters, digits or dashes, name 1 to ${MAX_NAME} characters.`;
   }
   const folderIds = folders.map(item => item.id);
-  if (!favourites.every(item => hasKeys(item, ['layer', 'folder']) && isLayer(item.layer) && (item.folder === null || folderIds.includes(item.folder)))) {
-    return 'Each favourite must be exactly {layer, folder}, folder null or the id of a listed folder.';
+  if (!favourites.every(item => hasShape(item, ['layer', 'folder'], LAYER_EXTRAS) && isLayer(item.layer) && (item.folder === null || folderIds.includes(item.folder)))) {
+    return `Each favourite must be {layer, folder} plus any of ${LAYER_HINT}, folder null or the id of a listed folder.`;
   }
   const repeated = duplicateOf(applied.map(item => item.layer)) || duplicateOf(favourites.map(item => item.layer)) || duplicateOf(folderIds);
   if (repeated) return `${repeated} is listed twice.`;
@@ -73,7 +87,7 @@ exports.putMapState = async (req, res) => {
   const { applied, favourites, folders } = req.body;
   const row = {
     id: ID, type: ID, applied, favourites, updatedAt: new Date().toISOString(),
-    folders: folders.map(folder => ({ id: folder.id, name: folder.name.trim() }))
+    folders: folders.map(folder => ({ ...folder, name: folder.name.trim() }))
   };
   const ifMatch = req.headers && req.headers['if-match'];
   try {

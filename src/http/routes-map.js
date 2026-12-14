@@ -10,6 +10,8 @@ const mapProjectsController = () => require('../controllers/map/projects');
 const mapLayersController = () => require('../controllers/map/layers');
 const mapWhatsHereController = () => require('../controllers/map/whats-here');
 const mapCatalogueController = () => require('../controllers/map/catalogue');
+const mapCatalogueWmsController = () => require('../controllers/map/catalogue-wms');
+const mapProjectWorksController = () => require('../controllers/map/project-works');
 const mapProjectFeaturesController = () => require('../controllers/map/project-features');
 const mapAdminDeliveriesController = () => require('../controllers/map/admin-deliveries');
 const mapAdminLoadsController = () => require('../controllers/map/admin-loads');
@@ -33,6 +35,8 @@ if (isDevOrTest(config.environmentName) || mapSettings.storageAccount) {
     { method: 'get', path: '/map/catalogue/:objectName/nearest', guards: [authMiddleware], load: () => mapCatalogueController().nearest },
     { method: 'get', path: '/map/catalogue/:objectName/features/:featureId/bounds', guards: [authMiddleware], load: () => mapCatalogueController().featureBounds },
     { method: 'post', path: '/map/catalogue/identify', guards: [authMiddleware], load: () => mapCatalogueController().identify },
+    { method: 'get', path: '/map/catalogue/:objectName/wms', guards: [authMiddleware], load: () => mapCatalogueWmsController().wmsTile },
+    { method: 'get', path: '/map/projects/:id/works', guards: [authMiddleware, credentialsMiddleware], load: () => mapProjectWorksController().getProjectWorks },
     { method: 'get', path: '/projects/:id/map-features', guards: [authMiddleware, credentialsMiddleware], load: () => mapProjectFeaturesController().getProjectMapFeatures },
     { method: 'post', path: '/admin/map/layers/:key/deliveries', guards: [authMiddleware], load: () => mapAdminDeliveriesController().createDelivery },
     { method: 'post', path: '/admin/map/layers/:key/rebuild', guards: [authMiddleware], load: () => mapAdminDeliveriesController().rebuildLayer },

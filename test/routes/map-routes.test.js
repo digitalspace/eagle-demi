@@ -4,9 +4,11 @@
 process.env.ENVIRONMENT = 'test';
 // src/config.js refuses to boot test or prod on an empty DEMI_ALLOWED_CLIENTS.
 process.env.DEMI_ALLOWED_CLIENTS = 'eagle-admin-console';
+process.env.NODE_ENV = 'test';
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const jwt = require('jsonwebtoken');
 
 const config = require('../../src/config');
 const routes = require('../../src/http/routes');
@@ -15,6 +17,8 @@ const { credentialsMiddleware } = require('../../src/middleware/credentials');
 const layers = require('../../src/controllers/map/layers');
 const whatsHere = require('../../src/controllers/map/whats-here');
 const catalogue = require('../../src/controllers/map/catalogue');
+const catalogueWms = require('../../src/controllers/map/catalogue-wms');
+const projectWorks = require('../../src/controllers/map/project-works');
 const projectFeatures = require('../../src/controllers/map/project-features');
 const adminDeliveries = require('../../src/controllers/map/admin-deliveries');
 const adminLoads = require('../../src/controllers/map/admin-loads');
@@ -22,6 +26,7 @@ const mapImports = require('../../src/controllers/map/imports');
 const mapState = require('../../src/controllers/map/state');
 const PHASE2_ROUTES = require('../helpers/map-phase2-routes');
 const { withServer } = require('../helpers/with-server');
+const { useConfig } = require('../helpers/use-config');
 
 // The handlers run their own staff-level and map-admin checks, so the route guards only authenticate.
 const HANDLERS = {
@@ -32,6 +37,8 @@ const HANDLERS = {
   'get /map/catalogue/:objectName/nearest': [catalogue.nearest, [authMiddleware]],
   'get /map/catalogue/:objectName/features/:featureId/bounds': [catalogue.featureBounds, [authMiddleware]],
   'post /map/catalogue/identify': [catalogue.identify, [authMiddleware]],
+  'get /map/catalogue/:objectName/wms': [catalogueWms.wmsTile, [authMiddleware]],
+  'get /map/projects/:id/works': [projectWorks.getProjectWorks, [authMiddleware, credentialsMiddleware]],
   'get /projects/:id/map-features': [projectFeatures.getProjectMapFeatures, [authMiddleware, credentialsMiddleware]],
   'post /admin/map/layers/:key/deliveries': [adminDeliveries.createDelivery, [authMiddleware]],
   'post /admin/map/layers/:key/rebuild': [adminDeliveries.rebuildLayer, [authMiddleware]],
@@ -66,3 +73,19 @@ for (const [method, path, url] of PHASE2_ROUTES) {
     });
   });
 }
+
+// The only route that sends a Buffer: the tile must leave the router byte for byte, not as text.
+test('in test a staff GET of a catalogue wms tile answers the upstream PNG bytes unchanged', async (t) => {
+  useConfig(t, { keycloakEnabled: false });
+  const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0xff, 0x80]);
+  t.mock.method(globalThis, 'fetch', async () => new Response(png, { headers: { 'content-type': 'image/png' } }));
+  const [, , url] = PHASE2_ROUTES.find(([, path]) => path === '/map/catalogue/:objectName/wms');
+  const token = jwt.sign({ sub: 'kc-1', realm_access: { roles: ['staff'] } }, 'suite-only');
+  await withServer(async (call) => {
+    const res = await call(url, { headers: { authorization: `Bearer ${token}` } });
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('content-type'), 'image/png');
+    assert.equal(res.headers.get('content-length'), String(png.length));
+    assert.deepEqual(Buffer.from(await res.arrayBuffer()), png);
+  });
+});
