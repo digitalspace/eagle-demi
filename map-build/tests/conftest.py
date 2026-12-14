@@ -13,6 +13,11 @@ from specs import EAO_FIELDS, PIP_CONTACT_FIELDS, PIP_FIELDS  # noqa: E402
 
 LAST_CHANGE = "2026-11-30T17:45:00.000Z"
 
+# The real EAOPoint columns, written out rather than derived from specs so a wrong mapping fails.
+POINT_FIELDS = ("TrackID", "Project_Na", "Proponent", "Category", "Sub_catego", "Component", "Amendment",
+                "Label", "Comment", "Sensitive_", "Data_restr", "Source_of_", "GIS_Adjust", "GIS_Commen",
+                "Date_recei")
+
 
 def square(lon, lat, size=0.01, clockwise=False):
     ring = [[lon, lat], [lon + size, lat], [lon + size, lat + size], [lon, lat + size], [lon, lat]]
@@ -71,14 +76,22 @@ def eao_gpkg(tmp_path):
     return write_gpkg(tmp_path / "eao.gpkg", eao_layers(poly))
 
 
-def eao_layers(poly):
-    """The three EAO classes: the given polygons plus one line and one point."""
+def eao_point(gid, track_id, geom, **over):
+    """EAOPoint as delivered: its own column names and no Footprint."""
+    props = {f: "" for f in POINT_FIELDS}
+    props.update(GlobalID=gid, TrackID=track_id, Label=f"label {gid}", Category="Application",
+                 Component="Project component", Sensitive_="No", GIS_Adjust="No")
+    props.update(over)
+    return {"type": "Feature", "properties": props, "geometry": geom}
+
+
+def eao_layers(poly, **point):
+    """The three EAO classes: the given polygons plus one line and one point (`point` overrides its fields)."""
     line = eao("L1", "101", {"type": "LineString", "coordinates": [[-123.0, 49.1], [-122.9, 49.1]]},
                GlobalID_1="L1")
-    point = eao("T1", "101", {"type": "Point", "coordinates": [-123.0, 49.2]})
-    for f in (line, point):
-        del f["properties"]["Footprint"]
-    return {"EAOPoly": poly, "EAOLine": [line], "EAOPoint": [point]}
+    del line["properties"]["Footprint"]
+    return {"EAOPoly": poly, "EAOLine": [line],
+            "EAOPoint": [eao_point("T1", "101", {"type": "Point", "coordinates": [-123.0, 49.2]}, **point)]}
 
 
 @pytest.fixture

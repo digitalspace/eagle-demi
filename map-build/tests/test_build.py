@@ -8,12 +8,16 @@ from build import BuildError, build
 LOAD = "load-1"
 
 
+def read_rows(out):
+    return {r["sourceId"]: r for r in map(json.loads, (out / "features.ndjson").read_text().splitlines())}
+
+
 @pytest.fixture
 def built(eao_gpkg, eao_link, tmp_path):
     out = tmp_path / "out"
     out.mkdir()
     report = build("eao-project-features", LOAD, eao_gpkg, eao_link, out)
-    rows = {r["sourceId"]: r for r in map(json.loads, (out / "features.ndjson").read_text().splitlines())}
+    rows = read_rows(out)
     return report, rows, archive_features(out / "staff.pmtiles")
 
 
@@ -57,6 +61,20 @@ def test_sensitive_and_adjusted_row_is_a_warning(built):
 def test_source_updated_at_is_the_geopackage_last_change(built):
     report, _, _ = built
     assert report["sourceUpdatedAt"] == LAST_CHANGE
+
+
+def test_point_row_reads_the_point_layer_column_names(tmp_path, eao_link):
+    gpkg = write_gpkg(tmp_path / "eao.gpkg", eao_layers(
+        [eao("P1", "101", square(-123.0, 49.0))], Project_Na="Point project", Sub_catego="Amendment",
+        Amendment="3", Sensitive_="Yes", Source_of_="Proponent", GIS_Adjust="Yes",
+        GIS_Commen="Moved to the road", Date_recei="2024-05-01"))
+    build("eao-project-features", LOAD, gpkg, eao_link, tmp_path)
+    point = read_rows(tmp_path)["T1"]
+    assert {k: point[k] for k in ("sourceLayer", "kind", "projectName", "subcategory", "amendmentNumber",
+                                  "sensitive", "sourceOfSpatial", "adjusted", "gisComment", "dateReceived")} == {
+        "sourceLayer": "point", "kind": "amendment", "projectName": "Point project", "subcategory": "Amendment",
+        "amendmentNumber": "3", "sensitive": True, "sourceOfSpatial": "Proponent", "adjusted": True,
+        "gisComment": "Moved to the road", "dateReceived": "2024-05-01"}
 
 
 def test_missing_field_fails_with_a_named_error(tmp_path, eao_link):
