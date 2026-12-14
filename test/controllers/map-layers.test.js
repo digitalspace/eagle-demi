@@ -44,7 +44,8 @@ function world(t, { groups = [], projects = [{ id: 'p1', read: ['staff'] }] } = 
   });
   store.features.set(`${AREAS}:load-2:G1`, {
     id: `${AREAS}:load-2:G1`, layer: AREAS, loadId: 'load-2', sourceId: 'G1', label: 'Test Area',
-    contacts: [{ contactName: 'Test Contact' }], read: ['staff']
+    contacts: [{ contactName: 'Test Contact' }], read: ['staff'],
+    _etag: '"f0"', _rid: 'rid', _self: 'self', _ts: 1, _attachments: 'attachments/'
   });
   return { store, audits };
 }
@@ -129,6 +130,13 @@ test('a contacts read with consultation access writes one audit event', async (t
   const res = await feature(staff({ layer: AREAS, id: 'G1' }));
   assert.strictEqual(res.body.contacts[0].contactName, 'Test Contact');
   assert.deepStrictEqual(audits.map(e => [e.action, e.targetId]), [['map.contacts.read', `${AREAS}:load-2:G1`]]);
+});
+
+test('a feature read returns no Cosmos system field', async (t) => {
+  world(t, { groups: [CONSULTATION] });
+  const res = await feature(staff({ layer: AREAS, id: 'G1' }));
+  assert.strictEqual(res.statusCode, 200);
+  assert.deepStrictEqual(Object.keys(res.body).filter(key => key.startsWith('_')), []);
 });
 
 test('a level-3 caller sees no contacts and writes no contacts audit', async (t) => {

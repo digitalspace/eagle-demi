@@ -1,13 +1,26 @@
 """What each hosted layer reads from its GeoPackage and how a delivered row becomes a map row."""
 import datetime as dt
+import functools
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 # Every staff map user is level 2 or narrower, so no row is wider than staff.
 STAFF_LEVEL = 2
 
 EAO_FIELDS = ("TrackID", "ProjectNam", "Proponent", "Category", "Subcategor", "Component", "Number",
               "Label", "Comment", "Sensitived", "SourceofSp", "GISAdjuste", "GISComment", "DateReceiv")
+
+# EAOPoint spells these fields its own way: EAO_FIELDS name -> point column.
+EAO_POINT_COLUMNS = {
+    "ProjectNam": "Project_Na",
+    "Subcategor": "Sub_catego",
+    "Number": "Amendment",
+    "Sensitived": "Sensitive_",
+    "SourceofSp": "Source_of_",
+    "GISAdjuste": "GIS_Adjust",
+    "GISComment": "GIS_Commen",
+    "DateReceiv": "Date_recei",
+}
 
 PIP_FIELDS = ("CNSLTN_AREA_GUID", "CNSLTN_AREA_NAME", "CNSLTN_AREA_LABEL", "CNSLTN_AREA_MAPSOURCE",
               "CNSLTN_AREA_VERIFIED_IND", "CNSLTN_AREA_LOW_CONFIDENCE_IND", "CNSLTN_AREA_SENSITIVITY",
@@ -34,6 +47,11 @@ class SourceLayer:
     id_field: str
     fields: tuple
     tag: str = ""
+    # Row field name -> this layer's column, where the layer spells it differently.
+    columns: dict = field(default_factory=dict)
+
+    def read(self, props, name):
+        return props.get(self.columns.get(name, name))
 
 
 @dataclass(frozen=True)
@@ -74,34 +92,35 @@ def date(v, earliest=dt.date(1990, 1, 1)):
     return d.isoformat() if d and earliest <= d <= dt.date.today() else None
 
 
-def eao_kind(props, source):
-    if source.tag == "poly" and (text(props.get("Footprint")) or "").lower() == "yes":
+def eao_kind(get, source):
+    if source.tag == "poly" and (text(get("Footprint")) or "").lower() == "yes":
         return "footprint"
-    if (text(props.get("Subcategor")) or "").lower() == "amendment":
+    if (text(get("Subcategor")) or "").lower() == "amendment":
         return "amendment"
-    if (text(props.get("Component")) or "").lower().startswith("value"):
+    if (text(get("Component")) or "").lower().startswith("value"):
         return "value_component"
     return "project_component"
 
 
 def eao_fields(props, source):
-    number_ = text(props.get("Number"))
+    get = functools.partial(source.read, props)
+    number_ = text(get("Number"))
     return {
-        "kind": eao_kind(props, source),
-        "label": text(props.get("Label")),
+        "kind": eao_kind(get, source),
+        "label": text(get("Label")),
         "sourceLayer": source.tag,
-        "projectName": text(props.get("ProjectNam")),
-        "proponent": text(props.get("Proponent")),
-        "category": text(props.get("Category")),
-        "subcategory": text(props.get("Subcategor")),
-        "componentType": text(props.get("Component")),
+        "projectName": text(get("ProjectNam")),
+        "proponent": text(get("Proponent")),
+        "category": text(get("Category")),
+        "subcategory": text(get("Subcategor")),
+        "componentType": text(get("Component")),
         "amendmentNumber": None if number_ in ("N/A", "No") else number_,
-        "comment": text(props.get("Comment")),
-        "sourceOfSpatial": text(props.get("SourceofSp")),
-        "sensitive": yes_no(props.get("Sensitived")) is True,
-        "adjusted": yes_no(props.get("GISAdjuste")) is True,
-        "gisComment": text(props.get("GISComment")),
-        "dateReceived": date(props.get("DateReceiv")),
+        "comment": text(get("Comment")),
+        "sourceOfSpatial": text(get("SourceofSp")),
+        "sensitive": yes_no(get("Sensitived")) is True,
+        "adjusted": yes_no(get("GISAdjuste")) is True,
+        "gisComment": text(get("GISComment")),
+        "dateReceived": date(get("DateReceiv")),
     }
 
 
@@ -134,7 +153,8 @@ SPECS = {
         sources=(
             SourceLayer("EAOPoly", "GlobalID", EAO_FIELDS + ("Footprint",), "poly"),
             SourceLayer("EAOLine", "GlobalID_1", EAO_FIELDS, "line"),
-            SourceLayer("EAOPoint", "GlobalID", EAO_FIELDS, "point"),
+            SourceLayer("EAOPoint", "GlobalID", tuple(EAO_POINT_COLUMNS.get(f, f) for f in EAO_FIELDS), "point",
+                        EAO_POINT_COLUMNS),
         ),
         linked=True,
         row_fields=eao_fields,
