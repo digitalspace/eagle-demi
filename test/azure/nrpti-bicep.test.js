@@ -6,6 +6,7 @@ const fs = require('fs');
 const path = require('path');
 const { cosmosContainer } = require('../helpers/cosmos-bicep');
 const { withoutLineComments } = require('../helpers/bicep-resource');
+const { stringParam } = require('../helpers/bicep-module');
 
 const read = (...parts) => withoutLineComments(fs.readFileSync(path.join(__dirname, '..', '..', 'azure', ...parts), 'utf8'));
 const MAIN = read('main.bicep');
@@ -48,9 +49,10 @@ test('prod runs no NRPTI sync timer', () => {
     'NRPTI sync is test only');
 });
 
-test('prod publishes no enrichment source', () => {
-  assert.ok([undefined, "param enrichmentSources = ''"].includes(prodParamLine('enrichmentSources')),
-    'prod serves Eagle and Track data only');
+test('prod publishes only the two map layers, never nrpti or wildfire', () => {
+  const sources = stringParam(PROD_PARAMS, 'enrichmentSources', '').split(',').map(s => s.trim()).sort();
+  assert.deepStrictEqual(sources, ['eao-project-features', 'pip-consultation-areas'],
+    'prod holds no NRPTI or wildfire data');
 });
 
 test('prod declares no enrichment containers', () => {

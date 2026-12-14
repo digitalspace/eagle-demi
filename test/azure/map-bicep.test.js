@@ -75,8 +75,8 @@ test('every MAP_* setting derives from mapStorageAccount, which main.bicep sets 
   assert.strictEqual(settingValue(API_MODULE, 'MAP_IMPORT_DONE_QUEUE'), "empty(mapStorageAccount) ? '' : mapQueues.importDone");
 });
 
-test('prod sets deployMap = false and test sets it true', () => {
-  assert.match(PROD_PARAMS, /^param deployMap = false$/m);
+test('prod and test both set deployMap = true', () => {
+  assert.strictEqual(boolParam(PROD_PARAMS, 'deployMap', false), true);
   assert.strictEqual(boolParam(TEST_PARAMS, 'deployMap', false), true);
 });
 
@@ -276,9 +276,10 @@ test('each map job identity is granted per container and per queue', () => {
   assert.match(JOB, /^var queueDataMessageSenderRoleId = 'c6a89b2d-59bc-44d0-9896-0f6e12d7b80a'$/m);
 });
 
-test('test pins the map jobs\' image by digest', () => {
-  assert.match(TEST_PARAMS, /^param mapBuildJobImage = 'ghcr\.io\/digitalspace\/eagle-demi\/map-build-job@sha256:[0-9a-f]{64}'$/m);
-  assert.doesNotMatch(PROD_PARAMS, /^param mapBuildJobImage\b/m);
+test('test and prod pin the map jobs\' image by the same digest', () => {
+  const image = stringParam(TEST_PARAMS, 'mapBuildJobImage', '');
+  assert.match(image, /^ghcr\.io\/digitalspace\/eagle-demi\/map-build-job@sha256:[0-9a-f]{64}$/);
+  assert.strictEqual(stringParam(PROD_PARAMS, 'mapBuildJobImage', ''), image);
 });
 
 test('mapFeatures indexes geometry with types Cosmos accepts, and loadId', () => {

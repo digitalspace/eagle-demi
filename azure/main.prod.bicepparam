@@ -77,15 +77,21 @@ param deploySecretSync = false
 // The seed loader's upstream. PROD eagle-api, reached at its public hostname.
 param eagleApiBase = 'https://projects.eao.gov.bc.ca/api/public'
 
-// Prod publishes no enrichment, so neither the API surface nor the wildfires container behind it
-// exists. `boundaries` is declared regardless — it is reference data every environment serves, and
-// an empty container is what `GET /boundaries` and `GET /db/stats` need to answer at all.
-param enrichmentSources = ''
+// Prod lists only the two hosted map layers. 'wildfire' and 'nrpti' stay off, so deployEnrichment
+// stays false and no wildfires, mines or regulatoryRecords container exists. `boundaries` is declared
+// regardless — it is reference data every environment serves, and an empty container is what
+// `GET /boundaries` and `GET /db/stats` need to answer at all.
+param enrichmentSources = 'eao-project-features,pip-consultation-areas'
 param deployEnrichment = false
 
 // ── Map ───────────────────────────────────────────────────────────────────────────────────────
-// Off until the test sign-off: no map account, containers, queues, job or MAP_* setting.
-param deployMap = false
+// The map front end is eagle-centre. The jobs run the same digest test runs. With no
+// mapPrivateEndpointSubnetId the map endpoint goes on the shared privateEndpoint subnet.
+param deployMap = true
+param mapScanCapGBPerMonth = 10
+// The eagle-centre prod rollout fills this once its prod host exists.
+param mapFrontendOrigins = []
+param mapBuildJobImage = 'ghcr.io/digitalspace/eagle-demi/map-build-job@sha256:8e30d917057d727f10b777725cbc2b8f2215c7a930982e3b3e964598aacc8759'
 
 // ── Search ────────────────────────────────────────────────────────────────────────────────────
 // demi-search-prod is already standing, deployed from azure/ai-search.prod.bicepparam, and it also
