@@ -122,7 +122,7 @@ def build(layer, load_id, gpkg, link, workdir):
             row.update(projectId=target["projectId"], trackId=track_id)
         try:
             full, repaired = geometry.normalise(geojson)
-            query, tolerance = geometry.query_geometry(full)
+            query, tolerance, parts_dropped = geometry.fit_query_geometry(full)
         except geometry.GeometryError as e:
             warnings.append({"code": "bad-geometry", "sourceId": sid, "message": str(e)})
             counts["dropped"] += 1
@@ -130,6 +130,8 @@ def build(layer, load_id, gpkg, link, workdir):
         if repaired:
             counts["repaired"] += 1
             warnings.append({"code": "repaired-geometry", "sourceId": sid})
+        if parts_dropped:
+            warnings.append({"code": "query-parts-dropped", "sourceId": sid, "count": parts_dropped})
         row.update(spec.row_fields(props, source), level=level)
         if row.get("sensitive") and row.get("adjusted"):
             warnings.append({"code": "sensitive-and-adjusted", "sourceId": sid})

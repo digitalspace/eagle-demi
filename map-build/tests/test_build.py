@@ -70,11 +70,11 @@ def test_point_row_reads_the_point_layer_column_names(tmp_path, eao_link):
         GIS_Commen="Moved to the road", Date_recei="2024-05-01"))
     build("eao-project-features", LOAD, gpkg, eao_link, tmp_path)
     point = read_rows(tmp_path)["T1"]
-    assert {k: point[k] for k in ("sourceLayer", "kind", "projectName", "subcategory", "amendmentNumber",
-                                  "sensitive", "sourceOfSpatial", "adjusted", "gisComment", "dateReceived")} == {
+    expected = {
         "sourceLayer": "point", "kind": "amendment", "projectName": "Point project", "subcategory": "Amendment",
         "amendmentNumber": "3", "sensitive": True, "sourceOfSpatial": "Proponent", "adjusted": True,
         "gisComment": "Moved to the road", "dateReceived": "2024-05-01"}
+    assert {k: point[k] for k in expected} == expected
 
 
 def test_missing_field_fails_with_a_named_error(tmp_path, eao_link):
@@ -101,6 +101,17 @@ def test_non_finite_area_numbers_load_as_null(tmp_path):
           {}, tmp_path)
     row = json.loads((tmp_path / "features.ndjson").read_text())
     assert (row["areaLabel"], row["areaSqm"]) == (None, None)
+
+
+def test_area_of_many_islands_loads_with_a_dropped_parts_warning(tmp_path):
+    islands = [square(-130 + (i % 100) * 0.01, 52 + (i // 100) * 0.01, 0.001)["coordinates"]
+               for i in range(1100)]
+    gpkg = write_gpkg(tmp_path / "pip.gpkg", {"FirstNationsOutlines": [
+        pip("G1", "Area one", "C1", {"type": "MultiPolygon", "coordinates": islands})]})
+    report = build("pip-consultation-areas", LOAD, gpkg, {}, tmp_path)
+    [warning] = [w for w in report["warnings"] if w["code"] == "query-parts-dropped"]
+    assert report["counts"]["rows"] == 1
+    assert warning["sourceId"] == "G1" and warning["count"] > 0
 
 
 def test_consultation_area_contacts_stay_out_of_the_archive(tmp_path):

@@ -32,25 +32,66 @@ def test_overlapping_parts_are_dissolved():
     assert full.area == 7
 
 
-def test_ten_thousand_points_fit_the_cap_and_report_tolerance():
+def circle(points):
     ring = [[-125 + 2 * math.cos(t), 54 + 2 * math.sin(t)]
-            for t in (2 * math.pi * i / 10_000 for i in range(10_000))]
-    full, _ = geometry.normalise({"type": "Polygon", "coordinates": [ring + [ring[0]]]})
+            for t in (2 * math.pi * i / points for i in range(points))]
+    return [ring + [ring[0]]]
+
+
+def same(_i):
+    return 0.001
+
+
+def growing(i):
+    return 0.001 + i * 0.000001
+
+
+def islands(n, size=same):
+    """n squares on a grid west of the circle; square i is size(i) degrees across."""
+    return [square(-131 + (i % 100) * 0.01, 51 + (i // 100) * 0.01, size(i))["coordinates"]
+            for i in range(n)]
+
+
+def kept(query, n, size=same):
+    """Indexes of the islands the query geometry still touches."""
+    return [i for i, coords in enumerate(islands(n, size)) if query.intersects(shapely.Polygon(coords[0]))]
+
+
+def test_ten_thousand_points_fit_the_cap_and_report_tolerance():
+    full, _ = geometry.normalise({"type": "Polygon", "coordinates": circle(10_000)})
     query, tolerance = geometry.query_geometry(full)
     assert shapely.get_num_coordinates(query) <= 4096
     assert tolerance > 0
 
 
-def test_area_of_many_islands_keeps_its_large_parts_within_the_cap():
+def test_many_islands_drop_smallest_first_and_only_as_many_as_needed():
     # Each part keeps at least 4 points when simplified, so 1,100 islands can never fit 4096 points.
-    islands = [square(-130 + (i % 100) * 0.05, 52 + (i // 100) * 0.05, 0.001)["coordinates"]
-               for i in range(1100)]
-    mainland = square(-128.0, 49.0, 1.0)["coordinates"]
-    full, _ = geometry.normalise({"type": "MultiPolygon", "coordinates": [mainland, *islands]})
-    query, tolerance = geometry.query_geometry(full)
+    second = square(-128.0, 49.0, 0.5)["coordinates"]
+    full, _ = geometry.normalise({"type": "MultiPolygon", "coordinates": [
+        circle(10_000), second, *islands(1100, growing)]})
+    query, tolerance, dropped = geometry.fit_query_geometry(full)
+    left = kept(query, 1100, growing)
+    # Only parts smaller than the tolerance go: simplifying further is preferred to dropping more.
+    assert growing(dropped - 1) < tolerance / geometry.M_PER_DEG
     assert shapely.get_num_coordinates(query) <= 4096
+    assert query.contains(shapely.Point(-125, 54)) and query.contains(shapely.Point(-127.75, 49.25))
+    assert left == list(range(1100 - len(left), 1100))
+    assert dropped == 1100 - len(left) > 0
+    # One more island back would not fit.
+    assert shapely.get_num_coordinates(query) + 5 > 4096
+
+
+def half_metre(_i):
+    return 0.000005
+
+
+def test_islands_stay_when_simplifying_alone_fits():
+    # At 1 m the shape is over the cap and the islands are droppable; 2 m fits with every island.
+    full, _ = geometry.normalise({"type": "MultiPolygon", "coordinates": [
+        circle(10_000), *islands(700, half_metre)]})
+    query, tolerance, dropped = geometry.fit_query_geometry(full)
     assert tolerance > 0
-    assert query.contains(shapely.Point(-127.5, 49.5))
+    assert (dropped, kept(query, 700, half_metre)) == (0, list(range(700)))
 
 
 def test_no_edge_is_longer_than_ten_km_after_densifying():
