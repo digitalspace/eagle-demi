@@ -68,21 +68,21 @@ test('a feature id from another layer is refused before any call', async (t) => 
 test('an outline with a non-number position is refused before any call', async (t) => {
   const fetch = t.mock.method(globalThis, 'fetch', async (url, init) => warehouse(url, init));
   const outline = [[-123, 49], ['-122)) OR 1=1 --', 49], [-122, 50], [-123, 49]];
-  await assert.rejects(bcgw.intersecting('WHSE_A.RING', outline), { reason: 'invalid' });
+  await assert.rejects(bcgw.intersectingMany('WHSE_A.RING', [outline]), { reason: 'invalid' });
   assert.equal(fetch.mock.callCount(), 0);
 });
 
 test('a GeoJSON geometry with a non-number position is refused before any call', async (t) => {
   const fetch = t.mock.method(globalThis, 'fetch', async (url, init) => warehouse(url, init));
   const geometry = { type: 'MultiLineString', coordinates: [[[-123, 49], [-122, 49]], [[-122, 49], ['50) OR 1=1 --', 49]]] };
-  await assert.rejects(bcgw.intersecting('WHSE_A.GEOJSON', geometry), { reason: 'invalid' });
+  await assert.rejects(bcgw.intersectingMany('WHSE_A.GEOJSON', [geometry]), { reason: 'invalid' });
   assert.equal(fetch.mock.callCount(), 0);
 });
 
 test('a GeoJSON multipolygon becomes a longitude-first MULTIPOLYGON filter', async (t) => {
   const fetch = t.mock.method(globalThis, 'fetch', async (url, init) => warehouse(url, init));
   const ring = [[-123, 49], [-122, 49], [-122, 50], [-123, 49]];
-  await bcgw.intersecting('WHSE_A.MULTI', { type: 'MultiPolygon', coordinates: [[ring], [ring]] });
+  await bcgw.intersectingMany('WHSE_A.MULTI', [{ type: 'MultiPolygon', coordinates: [[ring], [ring]] }]);
   const [filter] = postedFilters(fetch);
   const wkt = '((-123 49, -122 49, -122 50, -123 49))';
   assert.equal(filter, `INTERSECTS(SHAPE, SRID=4326;MULTIPOLYGON(${wkt}, ${wkt}))`);
@@ -90,7 +90,7 @@ test('a GeoJSON multipolygon becomes a longitude-first MULTIPOLYGON filter', asy
 
 test('a stored geometry with heights is accepted and filtered on longitude and latitude only', async (t) => {
   const fetch = t.mock.method(globalThis, 'fetch', async (url, init) => warehouse(url, init));
-  await bcgw.intersecting('WHSE_A.HEIGHT', { type: 'LineString', coordinates: [[-123, 49, 10], [-122, 49, 12]] });
+  await bcgw.intersectingMany('WHSE_A.HEIGHT', [{ type: 'LineString', coordinates: [[-123, 49, 10], [-122, 49, 12]] }]);
   const [filter] = postedFilters(fetch);
   assert.equal(filter, 'INTERSECTS(SHAPE, SRID=4326;LINESTRING(-123 49, -122 49))');
 });
@@ -120,7 +120,7 @@ test('every operation calls the fixed openmaps host over https', async (t) => {
   await bcgw.nearest('WHSE_A.HOST', -123, 49);
   await bcgw.featureBounds('WHSE_A.HOST', 'WHSE_A.HOST.7');
   await bcgw.identify('WHSE_A.HOST', [-123, 49, -122.9, 49.1]);
-  await bcgw.intersecting('WHSE_A.HOST', [[-123, 49], [-122, 49], [-122, 50], [-123, 49]]);
+  await bcgw.intersectingMany('WHSE_A.HOST', [[[-123, 49], [-122, 49], [-122, 50], [-123, 49]]]);
   const origins = new Set(fetch.mock.calls.map(call => new URL(call.arguments[0]).origin));
   assert.deepEqual([...origins], ['https://openmaps.gov.bc.ca']);
 });
@@ -252,6 +252,19 @@ test('intersectingMany merges matches by id across packs and keeps the matched c
   assert.equal(answer.matched, 1);
   assert.equal(answer.exact, true);
   assert.equal(answer.complete, true);
+});
+
+test('intersectingMany count is not exact when packs match more features than they list', async (t) => {
+  let pack = 0;
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    if (!(init && init.body)) return warehouse(url, init);
+    pack++;
+    return new Response(JSON.stringify({ numberMatched: 150, features: [{ id: `WHSE_A.PARTIAL.${pack}`, properties: {} }] }));
+  });
+  const answer = await bcgw.intersectingMany('WHSE_A.PARTIAL', [ringOf(3000), ringOf(3000)]);
+  assert.equal(answer.matched, 150);
+  assert.equal(answer.complete, true);
+  assert.equal(answer.exact, false);
 });
 
 test('intersectingMany checks at most four packs and says the rest went unchecked', async (t) => {

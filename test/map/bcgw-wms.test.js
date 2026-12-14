@@ -79,6 +79,20 @@ test('an XML exception with status 200 answers 502 with cache-control no-store',
   assert.match(res.headers['cache-control'], /no-store/);
 });
 
+test('a seventeenth concurrent tile waits for a slot and runs once one frees', async (t) => {
+  const held = [];
+  const fetch = t.mock.method(globalThis, 'fetch', () => new Promise(resolve => held.push(resolve)));
+  const tiles = Array.from({ length: 17 }, () => getTile({ bbox: VICTORIA }));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(fetch.mock.callCount(), 16);
+  held.shift()(pngAnswer());
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(fetch.mock.callCount(), 17);
+  held.forEach(answer => answer(pngAnswer()));
+  const answers = await Promise.all(tiles);
+  assert.deepEqual(answers.map(res => res.statusCode), Array(17).fill(200));
+});
+
 test('an upstream 404 answers 404 and a timeout answers 504', async (t) => {
   const fetch = t.mock.method(globalThis, 'fetch', async () => new Response('{}', { status: 404 }));
   assert.equal((await getTile({ bbox: VICTORIA })).statusCode, 404);

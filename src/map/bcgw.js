@@ -50,30 +50,34 @@ class BcgwError extends Error {
 
 const isObjectName = name => typeof name === 'string' && OBJECT_NAME.test(name);
 
-let inFlight = 0;
-const waiting = [];
-
-function acquire(deadline) {
-  if (inFlight < MAX_IN_FLIGHT) {
-    inFlight++;
-    return Promise.resolve();
-  }
-  return new Promise((resolve, reject) => {
-    const waiter = {};
-    const timer = setTimeout(() => {
-      waiting.splice(waiting.indexOf(waiter), 1);
-      reject(new BcgwError('timeout', 'no free slot before the deadline'));
-    }, Math.max(0, deadline - Date.now()));
-    waiter.resolve = () => { clearTimeout(timer); resolve(); };
-    waiting.push(waiter);
-  });
+/** At most `max` calls at once; `acquire` waits for a free slot until the deadline. */
+function limiter(max) {
+  let inFlight = 0;
+  const waiting = [];
+  const acquire = (deadline) => {
+    if (inFlight < max) {
+      inFlight++;
+      return Promise.resolve();
+    }
+    return new Promise((resolve, reject) => {
+      const waiter = {};
+      const timer = setTimeout(() => {
+        waiting.splice(waiting.indexOf(waiter), 1);
+        reject(new BcgwError('timeout', 'no free slot before the deadline'));
+      }, Math.max(0, deadline - Date.now()));
+      waiter.resolve = () => { clearTimeout(timer); resolve(); };
+      waiting.push(waiter);
+    });
+  };
+  const release = () => {
+    const next = waiting.shift();
+    if (next) next.resolve();
+    else inFlight--;
+  };
+  return { acquire, release };
 }
 
-function release() {
-  const next = waiting.shift();
-  if (next) next.resolve();
-  else inFlight--;
-}
+const slots = limiter(MAX_IN_FLIGHT);
 
 async function readCappedBuffer(res, maxBytes) {
   if (Number(res.headers.get('content-length')) > maxBytes) {
@@ -103,7 +107,7 @@ async function call(objectName, op, params, { maxBytes, deadline, post = false }
   const query = new URLSearchParams(params).toString();
   let acquired = false;
   try {
-    await acquire(deadline);
+    await slots.acquire(deadline);
     acquired = true;
     const remaining = Math.min(CALL_TIMEOUT_MS, deadline - Date.now());
     if (remaining <= 0) throw new BcgwError('timeout', 'budget spent before the call');
@@ -131,7 +135,7 @@ async function call(objectName, op, params, { maxBytes, deadline, post = false }
     logger.warn('[bcgw] call failed', { objectName, op, reason: failure.reason, error: failure.message });
     throw failure;
   } finally {
-    if (acquired) release();
+    if (acquired) slots.release();
   }
 }
 
@@ -383,13 +387,7 @@ async function intersectingMany(objectName, shapes, { deadline = Date.now() + BU
   return { features, matched: checked === 1 ? largest : Math.max(found.size, largest), exact, complete };
 }
 
-/** `intersectingMany` for one shape. */
-async function intersecting(objectName, shape, options) {
-  const { features, matched } = await intersectingMany(objectName, [shape], options);
-  return { features, matched };
-}
-
 module.exports = {
-  BUDGET_MS, MAX_MATCHES, BcgwError, isObjectName, call, readCappedBuffer,
-  minZoom, nearest, featureBounds, identify, intersecting, intersectingMany
+  HOST, FEATURE_ID_SUFFIX, BUDGET_MS, MAX_MATCHES, BcgwError, isObjectName, limiter, readCappedBuffer,
+  minZoom, nearest, featureBounds, identify, intersectingMany
 };

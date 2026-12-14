@@ -6,11 +6,8 @@
  */
 
 const { logger } = require('../utils/logger');
-const { BcgwError, isObjectName, readCappedBuffer } = require('./bcgw');
+const { HOST, FEATURE_ID_SUFFIX, BcgwError, isObjectName, limiter, readCappedBuffer } = require('./bcgw');
 
-const HOST = 'openmaps.gov.bc.ca';
-// The same rule bcgw.featureBounds applies to the part after `SCHEMA.OBJECT.`.
-const FEATURE_ID_SUFFIX = /^[A-Za-z0-9_-]{1,100}$/;
 const COLOR = /^#[0-9a-fA-F]{6}$/;
 const TILE_PX = 512;
 const MAX_BYTES = 2 * 1024 * 1024;
@@ -28,30 +25,7 @@ const CASING_WIDTH_PX = 6;
 const FILL_OPACITY = 0.2;
 const POINT_SIZE_PX = 12;
 
-let inFlight = 0;
-const waiting = [];
-
-function acquire(deadline) {
-  if (inFlight < MAX_IN_FLIGHT) {
-    inFlight++;
-    return Promise.resolve();
-  }
-  return new Promise((resolve, reject) => {
-    const waiter = {};
-    const timer = setTimeout(() => {
-      waiting.splice(waiting.indexOf(waiter), 1);
-      reject(new BcgwError('timeout', 'no free tile slot before the deadline'));
-    }, Math.max(0, deadline - Date.now()));
-    waiter.resolve = () => { clearTimeout(timer); resolve(); };
-    waiting.push(waiter);
-  });
-}
-
-function release() {
-  const next = waiting.shift();
-  if (next) next.resolve();
-  else inFlight--;
-}
+const slots = limiter(MAX_IN_FLIGHT);
 
 /** `minx,miny,maxx,maxy` in EPSG:3857 metres, inside the projection's bounds; null when not. */
 function parseBbox(raw) {
@@ -115,7 +89,7 @@ async function tile(objectName, query) {
   const deadline = Date.now() + TIMEOUT_MS;
   let acquired = false;
   try {
-    await acquire(deadline);
+    await slots.acquire(deadline);
     acquired = true;
     // A redirect could lead off the fixed host, so it fails the call.
     const res = await fetch(`https://${HOST}/geo/pub/${objectName}/ows?${new URLSearchParams(params)}`, {
@@ -141,7 +115,7 @@ async function tile(objectName, query) {
     logger.warn('[bcgw-wms] tile failed', { objectName, reason: failure.reason, error: failure.message });
     throw failure;
   } finally {
-    if (acquired) release();
+    if (acquired) slots.release();
   }
 }
 
