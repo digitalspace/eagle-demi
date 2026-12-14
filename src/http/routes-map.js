@@ -4,6 +4,7 @@ const config = require('../config');
 const authMiddleware = require('../middleware/auth');
 const { credentialsMiddleware } = require('../middleware/credentials');
 const { isDevOrTest } = require('../domain/track-work-staff');
+const { map: mapSettings } = require('../map/settings');
 
 const mapProjectsController = () => require('../controllers/map/projects');
 const mapLayersController = () => require('../controllers/map/layers');
@@ -21,9 +22,9 @@ const routes = [
   { method: 'get', path: '/map/reference', guards: [authMiddleware], load: () => mapProjectsController().getMapReference }
 ];
 
-// Off prod until the map is signed off on test. The handlers run their own staff-level, consultation,
-// map-admin and owner checks, so these guards only authenticate.
-if (isDevOrTest(config.environmentName)) {
+// Prod registers these only once infra has set the map store, and answers 404 until then. The handlers
+// run their own staff-level, consultation, map-admin and owner checks, so these guards only authenticate.
+if (isDevOrTest(config.environmentName) || mapSettings.storageAccount) {
   routes.push(
     { method: 'get', path: '/map/layers', guards: [authMiddleware], load: () => mapLayersController().getMapLayers },
     { method: 'get', path: '/map/features/:layer/:id', guards: [authMiddleware], load: () => mapLayersController().getMapFeature },

@@ -4,6 +4,8 @@
 process.env.ENVIRONMENT = 'prod';
 // src/config.js refuses to boot test or prod on an empty DEMI_ALLOWED_CLIENTS.
 process.env.DEMI_ALLOWED_CLIENTS = 'eagle-admin-console';
+// The map store setting also opens these routes; prod without it must keep them off.
+delete process.env.MAP_STORAGE_ACCOUNT;
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -24,7 +26,7 @@ test('every dev and test map route is declared in the route source', () => {
 });
 
 for (const [method, , url] of PHASE2_ROUTES) {
-  test(`in prod ${method.toUpperCase()} ${url} answers the router's 404`, async () => {
+  test(`in prod without MAP_STORAGE_ACCOUNT ${method.toUpperCase()} ${url} answers the router's 404`, async () => {
     await withServer(async (call) => {
       const res = await call(url, { method: method.toUpperCase(), headers: { 'content-type': 'application/json' }, body: ['get', 'delete'].includes(method) ? undefined : '{}' });
       assert.equal(res.status, 404);
