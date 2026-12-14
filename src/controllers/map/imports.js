@@ -14,7 +14,11 @@ const { logger } = require('../../utils/logger');
 // Ends the blob name, so no path separator; the extension picks the import job's reader.
 const FILE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,199}\.(geojson|json|kml|gpkg|zip)$/i;
 const MAX_NAME = 120;
-const CREATE_FIELDS = new Set(['fileName', 'size', 'name']);
+const MAX_DESCRIPTION = 1000;
+const EDIT_FIELDS = ['name', 'description', 'sensitive'];
+const CREATE_FIELDS = new Set(['fileName', 'size', ...EDIT_FIELDS]);
+const UPDATE_FIELDS = new Set(EDIT_FIELDS);
+const SENSITIVE = 'Select whether this layer contains sensitive information';
 const NO_STORE = 'private, no-store';
 const NOT_FOUND = { error: 'Import not found.' };
 
@@ -41,18 +45,51 @@ const importIdOf = req => {
   return settings.IMPORT_ID.test(id) ? id : null;
 };
 
-function createError(body) {
+const isDescription = value => value === null || (typeof value === 'string' && value.trim().length <= MAX_DESCRIPTION);
+
+function shapeError(body, allowed) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return 'The body must be a JSON object.';
-  const unknown = Object.keys(body).find(key => !CREATE_FIELDS.has(key));
-  if (unknown) return `unknown field: ${unknown}`;
+  const unknown = Object.keys(body).find(key => !allowed.has(key));
+  return unknown ? `unknown field: ${unknown}` : null;
+}
+
+/** What is wrong with the `name`, `description` and `sensitive` the body sends, or null. */
+function editError(body) {
+  if (body.name !== undefined && !isName(body.name)) return `name must be 1 to ${MAX_NAME} characters.`;
+  if (body.description !== undefined && !isDescription(body.description)) {
+    return `description must be ${MAX_DESCRIPTION} characters or fewer.`;
+  }
+  if (body.sensitive !== undefined && typeof body.sensitive !== 'boolean') return SENSITIVE;
+  return null;
+}
+
+/** The sent fields, trimmed; a blank description is stored as none. */
+function editsOf(body) {
+  const edits = {};
+  if (body.name !== undefined) edits.name = body.name.trim();
+  if (body.description !== undefined) edits.description = (body.description && body.description.trim()) || null;
+  if (body.sensitive !== undefined) edits.sensitive = body.sensitive;
+  return edits;
+}
+
+function createError(body) {
+  const shape = shapeError(body, CREATE_FIELDS);
+  if (shape) return shape;
   if (typeof body.fileName !== 'string' || !FILE_NAME.test(body.fileName)) {
     return 'fileName must end .geojson, .json, .kml, .gpkg or .zip and use only letters, digits, dot, dash or underscore.';
   }
   if (!Number.isInteger(body.size) || body.size < 1 || body.size > imports.MAX_BYTES) {
     return `size must be a whole number of bytes from 1 to ${imports.MAX_BYTES}.`;
   }
-  if (body.name !== undefined && !isName(body.name)) return `name must be 1 to ${MAX_NAME} characters.`;
-  return null;
+  if (body.sensitive === undefined) return SENSITIVE;
+  return editError(body);
+}
+
+function updateError(body) {
+  const shape = shapeError(body, UPDATE_FIELDS);
+  if (shape) return shape;
+  if (Object.keys(body).length === 0) return 'Send a name, description or sensitive.';
+  return editError(body);
 }
 
 exports.listImports = async (req, res) => {
@@ -72,10 +109,10 @@ exports.createImport = async (req, res) => {
   if (error) return res.status(400).json({ error });
   if (!settings.map.storageAccount || !settings.map.importQueue) return res.status(503).json({ error: 'Map imports are not configured.' });
   try {
-    const { fileName, size, name } = req.body;
-    const created = await imports.createImport(owner, { fileName, size, name: name && name.trim() });
-    if (created.status) return res.status(created.status).json({ error: created.error });
-    audit.auditEvent(req, { action: 'map.import.create', targetType: 'mapImport', targetId: created.id, detail: { fileName, size } });
+    const { fileName, size, sensitive } = req.body;
+    const created = await imports.createImport(owner, { fileName, size, ...editsOf(req.body) });
+    if (created.error) return res.status(created.status).json({ error: created.error });
+    audit.auditEvent(req, { action: 'map.import.create', targetType: 'mapImport', targetId: created.id, detail: { fileName, size, sensitive } });
     logger.info('[map] import link issued', { importId: created.id, expiresAt: created.expiresAt });
     return res.status(201).json(created);
   } catch (err) {
@@ -86,20 +123,22 @@ exports.createImport = async (req, res) => {
 exports.updateImport = async (req, res) => {
   const owner = ownerOf(req, res);
   if (!owner) return undefined;
-  const body = req.body;
-  const keys = body && typeof body === 'object' && !Array.isArray(body) ? Object.keys(body) : null;
-  if (!keys || keys.join() !== 'name' || !isName(body.name)) {
-    return res.status(400).json({ error: `The body must be exactly {name}, 1 to ${MAX_NAME} characters.` });
-  }
+  const error = updateError(req.body);
+  if (error) return res.status(400).json({ error });
   const importId = importIdOf(req);
   if (!importId) return res.status(404).json(NOT_FOUND);
   try {
-    const updated = await imports.renameImport(owner, importId, body.name.trim());
+    const edits = editsOf(req.body);
+    const updated = await imports.updateImport(owner, importId, edits);
     if (!updated) return res.status(404).json(NOT_FOUND);
-    audit.auditEvent(req, { action: 'map.import.update', targetType: 'mapImport', targetId: importId, detail: { name: updated.name } });
+    if (updated.error) return res.status(updated.status).json({ error: updated.error });
+    audit.auditEvent(req, {
+      action: 'map.import.update', targetType: 'mapImport', targetId: importId,
+      detail: { name: updated.name, changed: Object.keys(edits) }
+    });
     return res.status(200).json(updated);
   } catch (err) {
-    return serverError(res, err, '[map] import rename failed');
+    return serverError(res, err, '[map] import update failed');
   }
 };
 

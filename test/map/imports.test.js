@@ -18,6 +18,7 @@ const controller = require('../../src/controllers/map/imports');
 const { mockRes } = require('../helpers/mock-res');
 const { useEnv } = require('../helpers/sync-out-eagle');
 const { fakeAccount, recordLogs } = require('../intake/fakes');
+const { stubDelegationKeys } = require('../helpers/delegation-key');
 
 const NOW = Date.parse('2026-12-11T20:00:00Z');
 const MINUTE = 60 * 1000;
@@ -25,6 +26,7 @@ const ago = ms => new Date(NOW - ms).toISOString();
 const ALICE = '0a0a0a0a-0000-4000-8000-000000000001';
 const BOB = '0b0b0b0b-0000-4000-8000-000000000002';
 const ID = '11111111-2222-4333-8444-555555555555';
+const id = n => `${String(n).padStart(8, '0')}-2222-4333-8444-555555555555`;
 
 /** An upload made 10 minutes ago and tagged by Defender a minute later. */
 function uploaded(result, { scanTime = ago(9 * MINUTE) } = {}) {
@@ -51,9 +53,14 @@ function userdataStore(t, rows) {
     const listed = row => !statuses || (row.type === 'mapImport' && (statuses.includes(row.status) || row.incomingLeft === true));
     return { items: inPartition(opts.partitionKey).filter(listed).map(row => structuredClone(row)) };
   });
-  t.mock.method(cosmos, 'queryValue', async (c, spec, opts = {}) => (param(spec, '@id')
-    ? inPartition().filter(row => row.id === param(spec, '@id')).length
-    : inPartition(opts.partitionKey).filter(row => row.type === 'mapImport' && row.status !== 'deleted').length));
+  t.mock.method(cosmos, 'queryValue', async (c, spec, opts = {}) => {
+    if (param(spec, '@id')) return inPartition().filter(row => row.id === param(spec, '@id')).length;
+    const kept = inPartition(opts.partitionKey).filter(row => row.type === 'mapImport' && row.status !== 'deleted');
+    const name = param(spec, '@name');
+    if (name === undefined) return kept.length;
+    return kept.filter(row => param(spec, '@held').includes(row.status) && row.name.toLowerCase() === name
+      && row.importId !== param(spec, '@except')).length;
+  });
   t.mock.method(cosmos, 'patch', async (c, id, partition, operations, condition) => {
     const row = items.get(key(id, partition));
     if (!row) throw Object.assign(new Error('Not Found'), { code: 404 });
@@ -84,6 +91,7 @@ function world(t, { rows = [], incoming = {} } = {}) {
   t.mock.method(imports.storage, 'removeIncoming', async (blob) => { seen.removed.push(`incoming/${blob}`); account.containers.incoming.delete(blob); });
   t.mock.method(imports.storage, 'removeImportBlob', async (key) => { seen.removed.push(`imports/${key}`); account.containers.imports.delete(key); });
   t.mock.method(imports.storage, 'uploadUrl', async (blob) => `https://eaglemaptest.blob.core.windows.net/incoming/${blob}?sig=redacted`);
+  stubDelegationKeys(t);
   const audits = [];
   t.mock.method(audit, 'auditEvent', (req, event) => audits.push(event));
   const logs = recordLogs(t);
@@ -178,9 +186,9 @@ test('delete removes the upload, the source and every output, and hides the impo
 
 test('the import id is made by the server, and the per-user cap holds', async (t) => {
   const w = world(t, {
-    rows: Array.from({ length: imports.MAX_IMPORTS - 1 }, (_, i) => record(`${String(i).padStart(8, '0')}-2222-4333-8444-555555555555`, ALICE))
+    rows: Array.from({ length: imports.MAX_IMPORTS - 1 }, (_, i) => record(id(i), ALICE))
   });
-  const body = { fileName: 'sites.geojson', size: 100 };
+  const body = { fileName: 'sites.geojson', size: 100, sensitive: false };
 
   assert.strictEqual((await call(controller.createImport, caller(ALICE, { body: { ...body, id: ID } }))).statusCode, 400);
   const created = await call(controller.createImport, caller(ALICE, { body }));
@@ -188,10 +196,88 @@ test('the import id is made by the server, and the per-user cap holds', async (t
   assert.notStrictEqual(created.body.id, ID);
   assert.strictEqual(w.store.get(ALICE, created.body.id).status, 'scanning');
   assert.match(created.body.uploadUrl, new RegExp(`/incoming/imports/${created.body.id}/sites\\.geojson\\?`));
+  const capped = await call(controller.createImport, caller(ALICE, { body: { ...body, name: 'Roads' } }));
+  assert.strictEqual(capped.statusCode, 409);
+  assert.match(capped.body.error, /at most 100 imports/);
+});
+
+test('create without sensitive answers 400, and description and sensitive are kept', async (t) => {
+  const w = world(t);
+  const body = { fileName: 'sites.geojson', size: 100 };
+
+  const missing = await call(controller.createImport, caller(ALICE, { body }));
+  assert.strictEqual(missing.statusCode, 400);
+  assert.strictEqual(missing.body.error, 'Select whether this layer contains sensitive information');
+  const long = await call(controller.createImport, caller(ALICE, { body: { ...body, sensitive: true, description: 'x'.repeat(1001) } }));
+  assert.strictEqual(long.statusCode, 400);
+
+  const created = await call(controller.createImport, caller(ALICE, { body: { ...body, sensitive: true, description: '  Survey sites  ' } }));
+  assert.strictEqual(created.statusCode, 201);
+  const [listed] = (await call(controller.listImports, caller(ALICE))).body.imports;
+  assert.strictEqual(listed.sensitive, true);
+  assert.strictEqual(listed.description, 'Survey sites');
+  assert.strictEqual(w.audits[0].detail.sensitive, true);
+});
+
+test('update sets sensitive and description, and a blank description clears it', async (t) => {
+  const w = world(t, { rows: [record(ID, ALICE, { status: 'failed', sensitive: false, description: 'Old' })] });
+  const update = body => call(controller.updateImport, caller(ALICE, { params: { id: ID }, body }));
+
+  const res = await update({ sensitive: true, description: 'Field survey, 2026' });
+  assert.strictEqual(res.statusCode, 200);
+  assert.strictEqual(res.body.sensitive, true);
+  assert.strictEqual(res.body.description, 'Field survey, 2026');
+  assert.strictEqual(res.body.name, 'Sites');
+
+  assert.strictEqual((await update({ description: '   ' })).body.description, null);
+  assert.strictEqual(w.store.get(ALICE, ID).sensitive, true);
+  assert.strictEqual((await update({})).statusCode, 400);
+  assert.strictEqual((await update({ sensitive: 'yes' })).statusCode, 400);
+  assert.strictEqual((await update({ status: 'ready' })).statusCode, 400);
+});
+
+test('second import with the same name answers 409, on create and on rename', async (t) => {
+  const w = world(t, { rows: [record(id(1), ALICE, { status: 'ready', name: 'Sites' }), record(id(2), ALICE, { status: 'ready', name: 'Roads' })] });
+  const body = { fileName: 'sites.geojson', size: 100, sensitive: false };
+
+  const dup = await call(controller.createImport, caller(ALICE, { body: { ...body, name: 'SITES' } }));
+  assert.strictEqual(dup.statusCode, 409);
+  assert.strictEqual(dup.body.error, 'You already have a layer named "SITES". Enter a different name.');
+  assert.strictEqual(w.store.items.size, 2);
+  assert.strictEqual((await call(controller.createImport, caller(BOB, { body: { ...body, name: 'Sites' } }))).statusCode, 201);
+
+  const rename = name => call(controller.updateImport, caller(ALICE, { params: { id: id(2) }, body: { name } }));
+  assert.strictEqual((await rename('sites')).statusCode, 409);
+  assert.strictEqual(w.store.get(ALICE, id(2)).name, 'Roads');
+  assert.strictEqual((await rename('ROADS')).statusCode, 200);
+});
+
+test('re-upload after a failed or refused import with the same name is accepted', async (t) => {
+  world(t, {
+    rows: [
+      record(id(1), ALICE, { status: 'failed', reason: 'scan-timeout', name: 'sites.geojson' }),
+      record(id(2), ALICE, { status: 'refused', reason: 'malicious', name: 'Sites' })
+    ]
+  });
+  const body = { fileName: 'sites.geojson', size: 100, sensitive: false };
+
+  assert.strictEqual((await call(controller.createImport, caller(ALICE, { body }))).statusCode, 201);
+  assert.strictEqual((await call(controller.createImport, caller(ALICE, { body: { ...body, name: 'Sites' } }))).statusCode, 201);
   assert.strictEqual((await call(controller.createImport, caller(ALICE, { body }))).statusCode, 409);
 });
 
-const id = n => `${String(n).padStart(8, '0')}-2222-4333-8444-555555555555`;
+test('ready import lists featuresUrl ending /features.fgb with sig, and only a ready one', async (t) => {
+  world(t, { rows: [record(id(1), ALICE, { status: 'ready' }), record(id(2), ALICE, { status: 'building', createdAt: ago(MINUTE) })] });
+  const { imports: listed } = (await call(controller.listImports, caller(ALICE))).body;
+  const byId = Object.fromEntries(listed.map(row => [row.id, row]));
+
+  const url = new URL(byId[id(1)].featuresUrl);
+  assert.strictEqual(url.pathname, `/imports/${id(1)}/features.fgb`);
+  assert.ok(url.searchParams.get('sig'));
+  assert.strictEqual(url.searchParams.get('sp'), 'r');
+  assert.strictEqual(new URL(byId[id(1)].url).pathname, `/imports/${id(1)}/tiles.pmtiles`);
+  assert.strictEqual(byId[id(2)].featuresUrl, null);
+});
 
 test('the tick fails a build past its timeout and puts an import back to scanning when the queue fails', async (t) => {
   const w = world(t, {

@@ -10,7 +10,7 @@ const userdata = require('../repositories/userdata');
 const queueClient = require('../jobs/queue-client');
 const { decide, UPLOAD_LINK_SECONDS } = require('../intake/decision');
 const { changedSinceScan } = require('../intake/blobs');
-const { mapBlobs: store, importLink, uploadUrl } = require('./tile-grants');
+const { mapBlobs: store, importLink, importFeaturesKey, importFeaturesLink, uploadUrl } = require('./tile-grants');
 const { SCAN_TIMEOUT_MS, guarded } = require('./deliveries');
 const { logger } = require('../utils/logger');
 const scan = require('./scan');
@@ -18,8 +18,8 @@ const settings = require('./settings');
 
 const { CONTAINER } = userdata;
 const TYPE = 'mapImport';
-// Decision 9.
-const MAX_IMPORTS = 20;
+// EPIC.map has no cap; this only bounds one owner's list.
+const MAX_IMPORTS = 100;
 const MAX_BYTES = 50 * 1024 * 1024;
 // The job's message comes back after 1 hour hidden and poisons on its 3rd dequeue, with no done message.
 const BUILD_TIMEOUT_MS = 4 * 60 * 60 * 1000;
@@ -27,6 +27,8 @@ const BUILD_TIMEOUT_MS = 4 * 60 * 60 * 1000;
 const TOMBSTONE_MS = 60 * 60 * 1000;
 // `deleted` is a tombstone: hidden from the owner, purged by the settle step.
 const SETTLED_BY_TICK = Object.freeze(['scanning', 'building', 'deleted']);
+// A refused or failed import stays listed but frees its name, so the owner can upload the same file again.
+const HOLDS_NAME = Object.freeze(['scanning', 'building', 'ready']);
 // Everything the import job writes under `imports/<id>/` besides the source.
 const OUTPUTS = Object.freeze(['tiles.pmtiles', 'features.fgb', 'result.json']);
 
@@ -40,6 +42,7 @@ const NOT_DELETED = "FROM c WHERE c.status != 'deleted'";
 const storage = {
   uploadUrl,
   importLink,
+  importFeaturesLink,
   keep(blob, stat, source) {
     return store(settings.INCOMING_CONTAINER).copyObject(blob, source, { destContainer: settings.IMPORTS_CONTAINER, ifSourceEtag: stat.etag });
   },
@@ -55,18 +58,19 @@ const storage = {
       .sendMessage(JSON.stringify({ importId, userId }));
   },
   async featureStream(importId) {
-    return Readable.toWeb(await store(settings.IMPORTS_CONTAINER).getObjectStream(`${importId}/features.fgb`));
+    return Readable.toWeb(await store(settings.IMPORTS_CONTAINER).getObjectStream(importFeaturesKey(importId)));
   }
 };
+
+const setAll = fields => Object.entries(fields).map(([key, value]) => ({ op: 'set', path: `/${key}`, value }));
 
 /**
  * Patches an import only while it is still `from`. Answers false when the owner deleted it or another
  * step moved it on, so a racing tick, done message or delete never undoes the other.
  */
 async function moveOn(record, from, fields) {
-  const operations = Object.entries(fields).map(([key, value]) => ({ op: 'set', path: `/${key}`, value }));
   try {
-    await cosmos.patch(CONTAINER, record.id, record.userId, operations, `FROM c WHERE c.status = '${from}'`);
+    await cosmos.patch(CONTAINER, record.id, record.userId, setAll(fields), `FROM c WHERE c.status = '${from}'`);
     return true;
   } catch (err) {
     if (err.code === 404 || err.code === 412) return false;
@@ -74,12 +78,17 @@ async function moveOn(record, from, fields) {
   }
 }
 
-/** The owner's view of one import, with a read link when it is ready. */
+/** The owner's view of one import, with read links to its tiles and features when it is ready. */
 async function present(record, now) {
-  const link = record.status === 'ready' ? await storage.importLink(record.importId, now) : { url: null, expiresAt: null };
+  const ready = record.status === 'ready';
+  const [link, features] = ready
+    ? await Promise.all([storage.importLink(record.importId, now), storage.importFeaturesLink(record.importId, now)])
+    : [{ url: null, expiresAt: null }, { url: null }];
   return {
     id: record.importId,
     name: record.name,
+    description: record.description ?? null,
+    sensitive: record.sensitive ?? null,
     fileName: record.fileName,
     size: record.size,
     status: record.status,
@@ -89,7 +98,8 @@ async function present(record, now) {
     message: record.message ?? null,
     counts: record.counts ?? null,
     bounds: record.bounds ?? null,
-    ...link
+    ...link,
+    featuresUrl: features.url
   };
 }
 
@@ -98,8 +108,26 @@ const getImport = (userId, importId) => userdata.getItem(userId, recordId(import
 /** Removes every blob the import job may have written for `importId`. */
 const removeOutputs = importId => Promise.all(OUTPUTS.map(file => storage.removeImportBlob(`${importId}/${file}`)));
 
-/** A `scanning` import and its 15-minute write-only link, or `{ status, error }` at the per-user cap. */
-async function createImport(userId, { fileName, size, name }, now = Date.now()) {
+/** True when another of the owner's imports holds `name`, compared without case. */
+async function nameTaken(userId, name, exceptImportId = '') {
+  const held = await cosmos.queryValue(CONTAINER, {
+    query: 'SELECT VALUE COUNT(1) FROM c WHERE c.userId = @me AND c.type = @type AND ARRAY_CONTAINS(@held, c.status)'
+      + ' AND LOWER(c.name) = @name AND c.importId != @except',
+    parameters: [
+      { name: '@me', value: String(userId) }, { name: '@type', value: TYPE }, { name: '@held', value: [...HOLDS_NAME] },
+      { name: '@name', value: name.toLowerCase() }, { name: '@except', value: exceptImportId }
+    ]
+  }, { partitionKey: String(userId) });
+  return (held || 0) > 0;
+}
+
+const nameInUse = name => ({ status: 409, error: `You already have a layer named "${name}". Enter a different name.` });
+
+/**
+ * A `scanning` import and its 15-minute write-only link, or `{ status, error }` at the per-user cap or
+ * when the name is in use.
+ */
+async function createImport(userId, { fileName, size, name, description = null, sensitive }, now = Date.now()) {
   const kept = await cosmos.queryValue(CONTAINER, {
     query: "SELECT VALUE COUNT(1) FROM c WHERE c.userId = @me AND c.type = @type AND c.status != 'deleted'",
     parameters: [{ name: '@me', value: String(userId) }, { name: '@type', value: TYPE }]
@@ -107,12 +135,14 @@ async function createImport(userId, { fileName, size, name }, now = Date.now()) 
   if ((kept || 0) >= MAX_IMPORTS) {
     return { status: 409, error: `You can keep at most ${MAX_IMPORTS} imports. Delete one first.` };
   }
+  const shown = name || fileName;
+  if (await nameTaken(userId, shown)) return nameInUse(shown);
   const importId = crypto.randomUUID();
   const blob = `imports/${importId}/${fileName}`;
   // Signed before the record exists, so a signing failure leaves nothing for the settle step.
   const url = await storage.uploadUrl(blob, now);
   await userdata.put(userId, {
-    id: recordId(importId), type: TYPE, importId, name: name || fileName, fileName, size, blob,
+    id: recordId(importId), type: TYPE, importId, name: shown, description, sensitive, fileName, size, blob,
     status: 'scanning', createdAt: iso(now)
   });
   return { id: importId, uploadUrl: url, expiresAt: iso(now + UPLOAD_LINK_SECONDS * 1000) };
@@ -125,11 +155,15 @@ async function listImports(userId, now = Date.now()) {
   return Promise.all(records.map(record => present(record, now)));
 }
 
-/** Renames one of the owner's imports; null when the owner has no such import. */
-async function renameImport(userId, importId, name, now = Date.now()) {
+/**
+ * Sets any of `name`, `description` and `sensitive` on one of the owner's imports; null when the owner
+ * has no such import, `{ status, error }` when the name is in use.
+ */
+async function updateImport(userId, importId, fields, now = Date.now()) {
+  if (fields.name !== undefined && await nameTaken(userId, fields.name, importId)) return nameInUse(fields.name);
   let saved;
   try {
-    saved = await cosmos.patch(CONTAINER, recordId(importId), String(userId), [{ op: 'set', path: '/name', value: name }], NOT_DELETED);
+    saved = await cosmos.patch(CONTAINER, recordId(importId), String(userId), setAll(fields), NOT_DELETED);
   } catch (err) {
     if (err.code === 404 || err.code === 412) return null;
     throw err;
@@ -296,5 +330,5 @@ async function importShapes(userId, importId, indexes) {
 
 module.exports = {
   storage, MAX_IMPORTS, MAX_BYTES, TYPE, recordId, getImport, moveOn, removeOutputs,
-  createImport, listImports, renameImport, deleteImport, settleTick, importShapes
+  createImport, listImports, updateImport, deleteImport, settleTick, importShapes
 };
