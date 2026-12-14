@@ -70,19 +70,37 @@ def normalise(geojson):
         raise GeometryError(str(e)) from e
 
 
+def _without_small_parts(geom, tolerance):
+    """Polygon parts that fit in a tolerance-sized box dropped; the largest part always stays."""
+    size = tolerance / M_PER_DEG
+    parts = _parts_of(geom, POLYGONAL)
+    largest = max(parts, key=lambda p: p.area)
+    def big(p):
+        x0, y0, x1, y1 = p.bounds
+        return max(x1 - x0, y1 - y0) >= size
+
+    kept = [p for p in parts if p is largest or big(p)]
+    return kept[0] if len(kept) == 1 else shapely.MultiPolygon(kept)
+
+
 def query_geometry(full):
     """The Cosmos copy: at most MAX_POINTS points, no edge over MAX_EDGE_M. Returns (geometry,
     tolerance in metres, 0 when unsimplified); densifying after simplifying keeps both limits."""
     family = _family(full.geom_type)
     if family not in (POLYGONAL, LINEAR):
         return full, 0
-    tolerance = 0
+    tolerance, drop_small = 0, False
     while True:
         geom = full if tolerance == 0 else _tidy(
             shapely.simplify(full, tolerance / M_PER_DEG, preserve_topology=True), family)
+        if drop_small:
+            geom = _without_small_parts(geom, tolerance)
         geom = shapely.segmentize(geom, SEGMENT_DEG)
         if shapely.get_num_coordinates(geom) <= MAX_POINTS:
             return geom, tolerance
         tolerance = 1 if tolerance == 0 else tolerance * 2
         if tolerance > MAX_TOLERANCE_M:
-            raise GeometryError(f"cannot fit {MAX_POINTS} points within {MAX_TOLERANCE_M} m")
+            # Simplifying never removes a part, so an area of 1,000+ islands needs a pass that drops them.
+            if drop_small or family is not POLYGONAL:
+                raise GeometryError(f"cannot fit {MAX_POINTS} points within {MAX_TOLERANCE_M} m")
+            tolerance, drop_small = 1, True

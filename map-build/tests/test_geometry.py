@@ -41,6 +41,18 @@ def test_ten_thousand_points_fit_the_cap_and_report_tolerance():
     assert tolerance > 0
 
 
+def test_area_of_many_islands_keeps_its_large_parts_within_the_cap():
+    # Each part keeps at least 4 points when simplified, so 1,100 islands can never fit 4096 points.
+    islands = [square(-130 + (i % 100) * 0.05, 52 + (i // 100) * 0.05, 0.001)["coordinates"]
+               for i in range(1100)]
+    mainland = square(-128.0, 49.0, 1.0)["coordinates"]
+    full, _ = geometry.normalise({"type": "MultiPolygon", "coordinates": [mainland, *islands]})
+    query, tolerance = geometry.query_geometry(full)
+    assert shapely.get_num_coordinates(query) <= 4096
+    assert tolerance > 0
+    assert query.contains(shapely.Point(-127.5, 49.5))
+
+
 def test_no_edge_is_longer_than_ten_km_after_densifying():
     # About 300 km east to west at 49 N, the case where a geodesic edge bows furthest from the line.
     full, _ = geometry.normalise({"type": "Polygon", "coordinates": [
