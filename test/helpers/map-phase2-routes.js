@@ -1,6 +1,6 @@
 'use strict';
 
-// Map routes served only on dev and test: [method, route path, a URL that path matches].
+// Map routes served on dev and test, and elsewhere only once MAP_STORAGE_ACCOUNT is set: [method, route path, a URL that path matches].
 module.exports = [
   ['get', '/map/layers', '/api/map/layers'],
   ['get', '/map/features/:layer/:id', '/api/map/features/eao-project-features/src-1'],
