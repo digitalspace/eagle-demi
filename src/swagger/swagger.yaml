@@ -11366,8 +11366,9 @@ paths:
         Signed-in staff (`authMiddleware`). One entry per layer in `ENRICHMENT_SOURCES` with a committed
         version whose map entitlement the caller holds; consultation areas are left out, not marked, for a
         caller without consultation access. A project-scoped key or a caller above level 2 gets an empty
-        list. A staff caller gets a read-only archive link valid for 60 minutes. Each call that hands out a
-        link writes one `map.tiles.grant` audit event. No query parameters.
+        list. A staff caller gets a read-only archive link valid for 60 minutes; read the manifest again
+        before `expiresAt`. Each call that hands out a link writes one `map.tiles.grant` audit event. No
+        query parameters.
       security:
         - ApiKeyAuth: []
         - BearerAuth: []
@@ -11473,7 +11474,7 @@ paths:
                 selections:
                   type: array
                   minItems: 1
-                  maxItems: 50
+                  maxItems: 200
                   description: >-
                     Each is exactly `{layer, id}` (a hosted feature by source id), exactly `{importId,
                     featureIndex}` (a feature of one of the caller's own ready imports, by the `featureIndex`
@@ -11490,8 +11491,10 @@ paths:
                   items: { type: string, enum: [eao-project-features, pip-consultation-areas] }
                 catalogue:
                   type: array
-                  maxItems: 5
-                  description: BC Geographic Warehouse `SCHEMA.OBJECT` names to search.
+                  maxItems: 50
+                  description: >-
+                    BC Geographic Warehouse `SCHEMA.OBJECT` names to search. All selections go to the warehouse as
+                    one combined filter per pack of up to 4,096 positions; at most 4 packs per layer are checked.
                   items: { type: string }
       responses:
         '200':
@@ -11516,8 +11519,38 @@ paths:
                       type: object
                       properties:
                         objectName: { type: string }
-                        status: { type: string, enum: [ok, too-many, timeout, error] }
-                        features: { type: array, items: { type: object } }
+                        status:
+                          type: string
+                          enum: [ok, too-many, timeout, error]
+                          description: '`too-many`: more than 100 matched; `features` still holds the first 100.'
+                        matched:
+                          type: integer
+                          description: Features touching the selections. Left out on `timeout` and `error`.
+                        exact:
+                          type: boolean
+                          description: >-
+                            False when `matched` is only a lower bound: not every pack was checked, or several were
+                            and one listed fewer features than it matched or one without a stable id. Left out on
+                            `timeout` and `error`.
+                        complete:
+                          type: boolean
+                          description: >-
+                            False when packs past the fourth, or past the time budget, went unchecked. Left out on
+                            `timeout` and `error`.
+                        features:
+                          type: array
+                          maxItems: 100
+                          items:
+                            type: object
+                            properties:
+                              id: { type: string, nullable: true, description: '`SCHEMA.OBJECT.<key>`; null for a feature with no stable id.' }
+                              name:
+                                type: string
+                                nullable: true
+                                description: >-
+                                  Built from the layer's style labels as in `POST /api/map/catalogue/identify`; null
+                                  when the style gives none.
+                              properties: { type: object }
                   unavailableSelections:
                     type: array
                     description: >-
@@ -11527,7 +11560,8 @@ paths:
                     items: { type: integer }
         '400':
           description: >-
-            A query parameter was sent, or the body is invalid (more than 50 selections, no target, an unknown
+            A query parameter was sent, or the body is invalid (more than 200 selections, more than 50 catalogue
+            targets, no target, an unknown
             key, a lasso that crosses itself or passes 4,096 positions once cut to 10 km), or a `{layer, id}`
             selection names a feature whose stored geometry the database marked invalid
             (`selection <n>: the feature's geometry cannot be used for selection.`).
@@ -11564,7 +11598,7 @@ paths:
         '403':
           description: Forbidden. The caller holds no staff or admin role.
         '404':
-          description: Not routed in this environment.
+          description: The warehouse has no such layer, or not routed in this environment.
         '502':
           description: The warehouse did not answer.
         '504':
@@ -11602,7 +11636,7 @@ paths:
         '403':
           description: Forbidden. The caller holds no staff or admin role.
         '404':
-          description: No feature near the point, or not routed in this environment.
+          description: No feature near the point, the warehouse has no such layer, or not routed in this environment.
         '502':
           description: The warehouse did not answer.
         '504':
@@ -11637,11 +11671,69 @@ paths:
         '403':
           description: Forbidden. The caller holds no staff or admin role.
         '404':
-          description: No such feature, or not routed in this environment.
+          description: No such feature, the warehouse has no such layer, or not routed in this environment.
         '502':
           description: The warehouse did not answer.
         '504':
           description: The warehouse timed out.
+
+  /api/map/catalogue/{objectName}/wms:
+    get:
+      summary: One WMS tile of a BC Geographic Warehouse layer
+      description: >-
+        Routed on `dev` and `test`, and elsewhere only when the map store is configured (`MAP_STORAGE_ACCOUNT` set).
+        Signed-in staff (`authMiddleware`). The warehouse sends no CORS headers, so the browser draws catalogue
+        layers through this route. Answers one 512 by 512 px transparent PNG in EPSG:3857, the warehouse's bytes
+        unchanged. Every GetMap parameter is built by the server; the caller sends only the box and, to highlight
+        one feature, its id and a colour. With `featureId` the tile shows only that feature, in a server-built
+        style that also ignores the layer's own scale limits.
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: objectName
+          in: path
+          required: true
+          description: A warehouse `SCHEMA.OBJECT` name.
+          schema: { type: string }
+        - name: bbox
+          in: query
+          required: true
+          description: '`minx,miny,maxx,maxy` in EPSG:3857 metres, inside the projection bounds, min below max.'
+          schema: { type: string }
+        - name: featureId
+          in: query
+          required: false
+          description: >-
+            Draw only this feature: the object name, a dot, then 1 to 100 letters, digits, `_` or `-`, as
+            `id` from `POST /api/map/catalogue/identify` gives it.
+          schema: { type: string }
+        - name: color
+          in: query
+          required: false
+          description: >-
+            Highlight colour `#rrggbb`; needs `featureId`. Default `#FCBA19`, drawn with a navy `#013366` casing.
+          schema: { type: string, pattern: '^#[0-9a-fA-F]{6}$' }
+      responses:
+        '200':
+          description: The tile. `Cache-Control` is `private, max-age=86400`.
+          content:
+            image/png:
+              schema: { type: string, format: binary }
+        '400':
+          description: >-
+            An unknown parameter (`SLD_BODY`, `SLD` and `STYLES` included), `bbox` missing or invalid, a bad
+            `featureId` or `color`, `color` without `featureId`, or an invalid object name.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Forbidden. The caller holds no staff or admin role.
+        '404':
+          description: The warehouse has no such layer, or not routed in this environment.
+        '502':
+          description: The warehouse failed, answered something other than a PNG, or sent more than 2 MB.
+        '504':
+          description: The warehouse did not answer within 8 seconds.
 
   /api/map/catalogue/identify:
     post:
@@ -11666,13 +11758,13 @@ paths:
                 objectNames:
                   type: array
                   minItems: 1
-                  maxItems: 10
+                  maxItems: 50
                   items: { type: string, description: A warehouse `SCHEMA.OBJECT` name. }
                 bbox:
                   type: array
                   minItems: 4
                   maxItems: 4
-                  description: '`[west, south, east, north]` in degrees, at most 1 degree each way.'
+                  description: '`[west, south, east, north]` in degrees, at most 2 degrees each way.'
                   items: { type: number }
       responses:
         '200':
@@ -11689,7 +11781,25 @@ paths:
                       properties:
                         objectName: { type: string }
                         status: { type: string, enum: [ok, timeout, error] }
-                        feature: { type: object, nullable: true }
+                        feature:
+                          type: object
+                          nullable: true
+                          description: The layer's first feature touching the box, or null.
+                          properties:
+                            id:
+                              type: string
+                              nullable: true
+                              description: '`SCHEMA.OBJECT.<key>`, as `featureId` on the wms and bounds routes takes it.'
+                            name:
+                              type: string
+                              nullable: true
+                              description: >-
+                                The values of the columns the layer's published style labels features with, joined by
+                                a space. Null when the style labels nothing, its style is over 512 KB or cannot be
+                                read in time, or the columns are empty.
+                            properties: { type: object }
+                            geometry: { type: object, nullable: true, description: Null when the feature was too large to carry. }
+                            bounds: { type: array, nullable: true, items: { type: number } }
         '400':
           description: An unknown body key, a bad layer list, or a box that is invalid or too wide.
         '401':
@@ -11734,6 +11844,78 @@ paths:
             `ENRICHMENT_SOURCES` does not list `eao-project-features`, the project is missing or not
             readable, or not routed in this environment.
 
+  /api/map/projects/{id}/works:
+    get:
+      summary: One project's Track works for the staff map
+      description: >-
+        Routed on `dev` and `test`, and elsewhere only when the map store is configured (`MAP_STORAGE_ACCOUNT` set).
+        Signed-in staff (`authMiddleware`); a project-scoped key or a caller above level 2 gets 403. Every
+        work Track's works summary lists for the project, of every work type, read live from Track and held
+        in memory for 5 minutes; nothing is stored. In-progress works come first, newest start first, then
+        the rest, newest decision first. No query parameters.
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: DEMI project id, or an Eagle ObjectId as `GET /api/projects/{id}` takes it.
+          schema: { type: string }
+      responses:
+        '200':
+          description: The works. `Cache-Control` is `private, no-store`.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  projectId: { type: string, description: The DEMI project id. }
+                  trackProjectId:
+                    oneOf:
+                      - { type: integer }
+                      - { type: string }
+                    description: The Track project id as the project record holds it.
+                  works:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: integer, nullable: true, description: Track work id. }
+                        title:
+                          type: string
+                          nullable: true
+                          description: Work type name and Track's simple title joined by ` - `, else Track's title.
+                        state: { type: string, nullable: true, description: Track work state, such as `IN_PROGRESS`. }
+                        phaseName: { type: string, nullable: true, description: Name of the current work phase. }
+                        startDate: { type: string, nullable: true, description: Track timestamp as Track sends it. }
+                        decisionDate: { type: string, nullable: true, description: Track timestamp as Track sends it. }
+                        description:
+                          type: string
+                          nullable: true
+                          description: >-
+                            Track's report description, else its EPIC description; one equal to the project
+                            description is left out.
+                        decision:
+                          type: string
+                          nullable: true
+                          description: Track's decision, such as `Amendment Granted`; only when the work has a decision date.
+        '400':
+          description: A query parameter was sent.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Forbidden. No staff or admin role, a project-scoped key, or a caller above level 2.
+        '404':
+          description: >-
+            The project is missing or not readable, has no Track project id, or not routed in this environment.
+        '502':
+          description: Track or its token service failed.
+        '503':
+          description: The Track feed is not configured (`TRACK_API_BASE`, `TRACK_CLIENT_ID` or `TRACK_CLIENT_SECRET` unset).
+        '504':
+          description: Track or its token service did not answer in time (15 s for Track, 5 s for the token).
+
   /api/map/imports:
     get:
       summary: The caller's imported map layers
@@ -11741,10 +11923,10 @@ paths:
         Routed on `dev` and `test`, and elsewhere only when the map store is configured (`MAP_STORAGE_ACCOUNT` set).
         Signed-in staff users (`authMiddleware`); a
         project-scoped key, a caller above level 2 or a token with no `sub` gets 403. Lists only the
-        caller's own imports, newest first. A `ready` import carries a read-only link to its PMTiles
-        archive (one tile layer `import`, each feature with a `featureIndex` property), valid for 60
-        minutes. Feature attributes are the uploader's text: render them as text, never as markup. No
-        query parameters.
+        caller's own imports, newest first. A `ready` import carries read-only links to its PMTiles
+        archive (one tile layer `import`, each feature with a `featureIndex` property) and to its
+        FlatGeobuf features, valid for 60 minutes; read the list again before `expiresAt`. Feature
+        attributes are the uploader's text: render them as text, never as markup. No query parameters.
       security:
         - ApiKeyAuth: []
         - BearerAuth: []
@@ -11775,8 +11957,9 @@ paths:
         Same callers as the list. Creates an import in
         `scanning` with a server-made id and returns a 15-minute write-only link the browser PUTs the file
         to (`x-ms-blob-type: BlockBlob`). The file is virus scanned before anything reads it, then built on
-        its own; poll the list for the result. At most 20 imports per user. Writes one `map.import.create`
-        audit event.
+        its own; poll the list for the result. At most 100 imports per user. The display name must not
+        match, ignoring case, another of the caller's imports that is `scanning`, `building` or `ready`.
+        Writes one `map.import.create` audit event.
       security:
         - ApiKeyAuth: []
         - BearerAuth: []
@@ -11787,19 +11970,25 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [fileName, size]
+              required: [fileName, size, sensitive]
               properties:
                 fileName:
                   type: string
                   pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,199}\.(geojson|json|kml|gpkg|zip)$'
                   description: The extension picks the reader; `.zip` holds one Shapefile set with its `.prj`.
                 size: { type: integer, minimum: 1, maximum: 52428800 }
-                name: { type: string, minLength: 1, maxLength: 120, description: Display name; defaults to `fileName`. }
+                name: { type: string, minLength: 1, maxLength: 120, description: Display name, trimmed; defaults to `fileName`. }
+                description:
+                  type: string
+                  nullable: true
+                  maxLength: 1000
+                  description: Trimmed; blank or null stores none.
+                sensitive: { type: boolean, description: Whether the layer holds sensitive information. }
       responses:
         '201':
           description: '`{ id, uploadUrl, expiresAt }`. `Cache-Control` is `private, no-store`.'
         '400':
-          description: The body is invalid, or a query parameter was sent.
+          description: The body is invalid (`sensitive` missing or not a boolean included), or a query parameter was sent.
         '401':
           description: Unauthorized.
         '403':
@@ -11807,17 +11996,18 @@ paths:
         '404':
           description: Not routed in this environment.
         '409':
-          description: The caller already has 20 imports.
+          description: The caller already has 100 imports, or the display name is in use.
         '503':
           description: '`MAP_STORAGE_ACCOUNT` or `MAP_IMPORT_QUEUE` is not set.'
 
   /api/map/imports/{id}:
     put:
-      summary: Rename a map import
+      summary: Edit a map import's name, description or sensitive flag
       description: >-
         Routed on `dev` and `test`, and elsewhere only when the map store is configured (`MAP_STORAGE_ACCOUNT` set).
         Same callers as the list; only the owner's
-        imports. Writes one `map.import.update` audit event.
+        imports. Sets only the fields sent; the name rule is the one `POST` applies, this import aside.
+        Writes one `map.import.update` audit event.
       security:
         - ApiKeyAuth: []
         - BearerAuth: []
@@ -11833,9 +12023,15 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [name]
+              minProperties: 1
               properties:
-                name: { type: string, minLength: 1, maxLength: 120 }
+                name: { type: string, minLength: 1, maxLength: 120, description: Trimmed. }
+                description:
+                  type: string
+                  nullable: true
+                  maxLength: 1000
+                  description: Trimmed; blank or null clears it.
+                sensitive: { type: boolean }
       responses:
         '200':
           description: The import. `Cache-Control` is `private, no-store`.
@@ -11844,13 +12040,17 @@ paths:
               schema:
                 $ref: '#/components/schemas/MapImport'
         '400':
-          description: The body is not exactly `{name}`, or a query parameter was sent.
+          description: >-
+            The body is empty, holds a key other than `name`, `description` and `sensitive`, or one of them is
+            invalid; or a query parameter was sent.
         '401':
           description: Unauthorized.
         '403':
           description: Forbidden. Not a staff user, a project-scoped key, a caller above level 2, or no `sub`.
         '404':
           description: No such import of the caller's (another user's import looks the same), or not routed in this environment.
+        '409':
+          description: Another of the caller's imports holds the name.
     delete:
       summary: Delete a map import
       description: >-
@@ -11915,8 +12115,8 @@ paths:
         Routed on `dev` and `test`, and elsewhere only when the map store is configured (`MAP_STORAGE_ACCOUNT` set).
         Same callers as the read. Replaces the whole
         state. The first save sends no `If-Match`; every later save sends `If-Match` with the `ETag` from
-        the last read or save. At most 50 applied layers, 200 favourites and 50 folders, and 96 KB in
-        all. Writes one `map.state.update` audit event.
+        the last read or save. At most 50 applied layers, 200 favourites and 50 folders, and 1,310,720
+        bytes of JSON in all. Writes one `map.state.update` audit event.
       security:
         - ApiKeyAuth: []
         - BearerAuth: []
@@ -12514,6 +12714,26 @@ components:
         properties:
           layer: { $ref: '#/components/schemas/MapLayerRef' }
           opacity: { type: number, minimum: 0, maximum: 1 }
+          title: { $ref: '#/components/schemas/MapStateLayerTitle' }
+          packageId: { $ref: '#/components/schemas/MapStateLayerPackageId' }
+          description: { $ref: '#/components/schemas/MapStateLayerDescription' }
+          lastUpdated: { $ref: '#/components/schemas/MapStateLayerLastUpdated' }
+    MapStateLayerTitle:
+      type: string
+      maxLength: 200
+      description: Optional catalogue title saved with the layer, so the list draws without a catalogue call.
+    MapStateLayerPackageId:
+      type: string
+      maxLength: 100
+      description: Optional catalogue package id saved with the layer.
+    MapStateLayerDescription:
+      type: string
+      maxLength: 1000
+      description: Optional catalogue description saved with the layer.
+    MapStateLayerLastUpdated:
+      type: string
+      format: date
+      description: Optional catalogue last-updated day saved with the layer, `YYYY-MM-DD`.
     MapStateFavourites:
       type: array
       maxItems: 200
@@ -12528,6 +12748,10 @@ components:
             type: string
             nullable: true
             description: The `id` of a folder in `folders`, or null.
+          title: { $ref: '#/components/schemas/MapStateLayerTitle' }
+          packageId: { $ref: '#/components/schemas/MapStateLayerPackageId' }
+          description: { $ref: '#/components/schemas/MapStateLayerDescription' }
+          lastUpdated: { $ref: '#/components/schemas/MapStateLayerLastUpdated' }
     MapStateFolders:
       type: array
       maxItems: 50
@@ -12541,6 +12765,7 @@ components:
             pattern: '^[A-Za-z0-9-]{1,64}$'
             description: Made by the client, unique in the list.
           name: { type: string, minLength: 1, maxLength: 120 }
+          collapsed: { type: boolean, description: Optional; whether the folder is shown closed. }
     MapLayerRef:
       type: string
       pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$'
@@ -12550,6 +12775,8 @@ components:
       properties:
         id: { type: string, format: uuid }
         name: { type: string }
+        description: { type: string, nullable: true }
+        sensitive: { type: boolean, nullable: true, description: Null on an import made before the flag existed. }
         fileName: { type: string }
         size: { type: integer, description: Declared size in bytes. }
         status:
@@ -12579,7 +12806,11 @@ components:
             repaired: { type: integer }
         bounds: { type: array, nullable: true, items: { type: number }, description: '`[minLon, minLat, maxLon, maxLat]`' }
         url: { type: string, nullable: true, description: Read-only PMTiles link; only when `ready`. }
-        expiresAt: { type: string, format: date-time, nullable: true }
+        expiresAt: { type: string, format: date-time, nullable: true, description: When `url` and `featuresUrl` stop working. }
+        featuresUrl:
+          type: string
+          nullable: true
+          description: Read-only link to the import's features as FlatGeobuf; only when `ready`.
     CentreSearchColumns:
       type: object
       required: [order, shown]
