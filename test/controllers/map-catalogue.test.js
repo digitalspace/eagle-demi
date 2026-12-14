@@ -66,12 +66,26 @@ test('a warehouse timeout answers 504', async (t) => {
   assert.equal(res.statusCode, 504);
 });
 
-test('identify takes a box up to one degree wide and refuses a wider one', async (t) => {
+test('identify takes 50 layers and a 2 degree box, refuses 51', async (t) => {
   t.mock.method(globalThis, 'fetch', async (url) => new Response(url.includes('DescribeFeatureType') ? SCHEMA : FEATURES));
-  const oneDegree = mockRes();
-  await catalogue.identify({ body: { objectNames: ['WHSE_A.UP'], bbox: [-123, 49, -122, 50] } }, oneDegree);
-  const wider = mockRes();
-  await catalogue.identify({ body: { objectNames: ['WHSE_A.UP'], bbox: [-123, 49, -121.99, 50] } }, wider);
-  assert.equal(oneDegree.statusCode, 200);
-  assert.equal(wider.statusCode, 400);
+  const fifty = Array.from({ length: 50 }, (_, i) => `WHSE_A.UP${i}`);
+  const allowed = mockRes();
+  await catalogue.identify({ body: { objectNames: fifty, bbox: [-123, 49, -121, 51] } }, allowed);
+  const tooMany = mockRes();
+  await catalogue.identify({ body: { objectNames: [...fifty, 'WHSE_A.UP50'], bbox: [-123, 49, -121, 51] } }, tooMany);
+  const tooWide = mockRes();
+  await catalogue.identify({ body: { objectNames: ['WHSE_A.UP'], bbox: [-123, 49, -120.99, 51] } }, tooWide);
+  assert.equal(allowed.statusCode, 200);
+  assert.equal(allowed.body.results.length, 50);
+  assert.equal(tooMany.statusCode, 400);
+  assert.equal(tooWide.statusCode, 400);
+});
+
+test('an upstream 404 with openmaps\' JSON body answers 404 not 502', async (t) => {
+  t.mock.method(globalThis, 'fetch', async () => new Response('{"error":"Not Found"}',
+    { status: 404, headers: { 'content-type': 'application/json' } }));
+  const res = mockRes();
+  await catalogue.minZoom({ params: { objectName: 'WHSE_NOPE.NOT_REAL' }, query: {} }, res);
+  assert.equal(res.statusCode, 404);
+  assert.equal(res.headers['cache-control'], 'private, no-store');
 });

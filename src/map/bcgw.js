@@ -6,6 +6,7 @@
  */
 
 const { logger } = require('../utils/logger');
+const { labelColumns, nameOf } = require('./bcgw-labels');
 
 const HOST = 'openmaps.gov.bc.ca';
 const OBJECT_NAME = /^[A-Z0-9_]{1,64}\.[A-Z0-9_]{1,128}$/;
@@ -16,7 +17,7 @@ const COLUMN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const CALL_TIMEOUT_MS = 8000;
 // Under APIM's 30 s, for an operation that makes several calls.
 const BUDGET_MS = 20000;
-const MAX_IN_FLIGHT = 4;
+const MAX_IN_FLIGHT = 8;
 const MAX_BYTES = {
   capabilities: 256 * 1024,
   schema: 64 * 1024,
@@ -27,6 +28,8 @@ const MAX_BYTES = {
 const MAX_MATCHES = 100;
 // A stored hosted-layer geometry, the largest selection, holds at most 4,096 points.
 const MAX_OUTLINE_POSITIONS = 4096;
+// Packs a layer may take from one request's budget; the shapes past them are reported unchecked.
+const MAX_PACKS = 4;
 const SCHEMA_TTL_MS = 24 * 60 * 60 * 1000;
 const NEAREST_WINDOWS_DEGREES = [0.5, 4, 32];
 // OGC 0.28 mm pixel; halved for MapLibre's 512 px tiles.
@@ -38,7 +41,7 @@ const OWS_EXCEPTION = /<(?:\w+:)?ExceptionReport\b/;
 const MAX_SCALE = /<MaxScaleDenominator>\s*([\d.eE+-]+)\s*<\/MaxScaleDenominator>/g;
 
 class BcgwError extends Error {
-  /** `reason`: `invalid` (refused before any call), `timeout`, `too-large` or `error`. */
+  /** `reason`: `invalid` (refused before any call), `unknown` (no such layer), `timeout`, `too-large` or `error`. */
   constructor(reason, message) {
     super(message);
     this.reason = reason;
@@ -72,7 +75,7 @@ function release() {
   else inFlight--;
 }
 
-async function readCapped(res, maxBytes) {
+async function readCappedBuffer(res, maxBytes) {
   if (Number(res.headers.get('content-length')) > maxBytes) {
     await res.body?.cancel();
     throw new BcgwError('too-large', `answer over ${maxBytes} bytes`);
@@ -85,7 +88,7 @@ async function readCapped(res, maxBytes) {
     if (size > maxBytes) throw new BcgwError('too-large', `answer over ${maxBytes} bytes`);
     chunks.push(chunk);
   }
-  return Buffer.concat(chunks).toString('utf8');
+  return Buffer.concat(chunks);
 }
 
 function failureOf(err) {
@@ -114,9 +117,10 @@ async function call(objectName, op, params, { maxBytes, deadline, post = false }
     });
     if (!res.ok) {
       await res.body?.cancel();
-      throw new BcgwError('error', `HTTP ${res.status}`);
+      // openmaps answers a layer it does not publish with 404 on the layer's own endpoint.
+      throw new BcgwError(res.status === 404 ? 'unknown' : 'error', `HTTP ${res.status}`);
     }
-    const text = await readCapped(res, maxBytes);
+    const text = (await readCappedBuffer(res, maxBytes)).toString('utf8');
     if (OWS_EXCEPTION.test(text)) {
       const code = /exceptionCode="([^"]+)"/.exec(text);
       throw new BcgwError('error', `exception report ${code ? code[1] : ''}`.trim());
@@ -271,9 +275,11 @@ async function identify(objectName, bbox, { deadline = Date.now() + BUDGET_MS } 
     feature = await firstFeature(objectName, 'identify', { ...filter, propertyName: attributes.join(',') }, options);
   }
   if (!feature) return null;
+  const properties = feature.properties || {};
   return {
     id: stableId(objectName, feature),
-    properties: feature.properties || {},
+    name: nameOf(await labelColumns(objectName, call, deadline), properties),
+    properties,
     geometry: measured ? feature.geometry || null : null,
     bounds: measured ? boundsOf(feature.geometry) : null
   };
@@ -305,14 +311,31 @@ function wktOf(shape) {
   return kind.text(shape.coordinates);
 }
 
-/**
- * Up to `MAX_MATCHES` features touching `shape` (closed [lon, lat] ring or GeoJSON geometry), attributes
- * only, and the warehouse's match count. POSTed: a long outline can pass openmaps' URL length limit.
- */
-async function intersecting(objectName, shape, { deadline = Date.now() + BUDGET_MS } = {}) {
-  requireObjectName(objectName);
-  const wkt = wktOf(Array.isArray(shape) ? { type: 'Polygon', coordinates: [shape] } : shape);
-  const { geometry, attributes } = await schemaOf(objectName, deadline);
+const asGeometry = shape => (Array.isArray(shape) ? { type: 'Polygon', coordinates: [shape] } : shape);
+
+function packText(items) {
+  if (items.length === 1) return items[0].text;
+  if (items.every(({ shape }) => shape.type === 'Polygon' || shape.type === 'MultiPolygon')) {
+    return WKT.MultiPolygon.text(items.flatMap(({ shape }) => (shape.type === 'Polygon' ? [shape.coordinates] : shape.coordinates)));
+  }
+  return `GEOMETRYCOLLECTION(${items.map(item => item.text).join(', ')})`;
+}
+
+/** WKT filters for `shapes`, each joining as many shapes as fit `MAX_OUTLINE_POSITIONS`. */
+function packsOf(shapes) {
+  if (!Array.isArray(shapes) || shapes.length === 0) throw new BcgwError('invalid', 'shapes must list at least one outline');
+  const packs = [];
+  let open = null;
+  for (const shape of shapes.map(asGeometry)) {
+    const item = { shape, text: wktOf(shape), count: WKT[shape.type].count(shape.coordinates) };
+    if (!open || open.count + item.count > MAX_OUTLINE_POSITIONS) packs.push(open = { items: [], count: 0 });
+    open.items.push(item);
+    open.count += item.count;
+  }
+  return packs.map(pack => packText(pack.items));
+}
+
+async function matchesOf(objectName, { geometry, attributes }, wkt, deadline) {
   const body = parseJson(await call(objectName, 'intersecting', getFeatureParams(objectName, {
     count: String(MAX_MATCHES),
     cql_filter: `INTERSECTS(${geometry}, SRID=4326;${wkt})`,
@@ -323,4 +346,50 @@ async function intersecting(objectName, shape, { deadline = Date.now() + BUDGET_
   return { features, matched: Number.isInteger(body && body.numberMatched) ? body.numberMatched : features.length };
 }
 
-module.exports = { BUDGET_MS, MAX_MATCHES, BcgwError, isObjectName, minZoom, nearest, featureBounds, identify, intersecting };
+/**
+ * Up to `MAX_MATCHES` features touching any of `shapes` (closed [lon, lat] rings or GeoJSON geometries), attributes
+ * only, one POST per pack of shapes; a long outline can pass openmaps' URL length limit. `complete` is false when
+ * packs past `MAX_PACKS` or the budget went unchecked. `exact` is false when `matched` is only a lower bound.
+ */
+async function intersectingMany(objectName, shapes, { deadline = Date.now() + BUDGET_MS } = {}) {
+  requireObjectName(objectName);
+  const packs = packsOf(shapes);
+  const schema = await schemaOf(objectName, deadline);
+  const found = new Map();
+  let checked = 0;
+  let largest = 0;
+  let listedAll = true;
+  for (const wkt of packs.slice(0, MAX_PACKS)) {
+    let answer;
+    try {
+      answer = await matchesOf(objectName, schema, wkt, deadline);
+    } catch (err) {
+      if (checked === 0 || err.reason !== 'timeout') throw err;
+      break;
+    }
+    checked++;
+    largest = Math.max(largest, answer.matched);
+    listedAll = listedAll && answer.features.length === answer.matched && answer.features.every(feature => feature.id);
+    // GeoServer gives no stable id to a feature of a keyless table; each such feature is kept.
+    answer.features.forEach(feature => found.set(feature.id ?? Symbol('unkeyed'), feature));
+  }
+  const complete = checked === packs.length;
+  const exact = complete && (checked === 1 || listedAll);
+  const features = [...found.values()].slice(0, MAX_MATCHES);
+  if (features.length > 0) {
+    const columns = await labelColumns(objectName, call, deadline);
+    features.forEach(feature => { feature.name = nameOf(columns, feature.properties); });
+  }
+  return { features, matched: checked === 1 ? largest : Math.max(found.size, largest), exact, complete };
+}
+
+/** `intersectingMany` for one shape. */
+async function intersecting(objectName, shape, options) {
+  const { features, matched } = await intersectingMany(objectName, [shape], options);
+  return { features, matched };
+}
+
+module.exports = {
+  BUDGET_MS, MAX_MATCHES, BcgwError, isObjectName, call, readCappedBuffer,
+  minZoom, nearest, featureBounds, identify, intersecting, intersectingMany
+};

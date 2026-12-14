@@ -10,18 +10,24 @@ const CAPABILITIES = '<WMS_Capabilities><MaxScaleDenominator>50000</MaxScaleDeno
 const SCHEMA = JSON.stringify({
   featureTypes: [{ properties: [{ name: 'SHAPE', type: 'gml:MultiPolygon' }, { name: 'NAME', type: 'xsd:string' }] }]
 });
-const FEATURES = JSON.stringify({
+const featuresOf = objectName => JSON.stringify({
   numberMatched: 1,
-  features: [{ id: 'WHSE_A.B.7', properties: { NAME: 'x' }, geometry: { type: 'Point', coordinates: [-123, 49] } }]
+  features: [{ id: `${objectName}.7`, properties: { NAME: 'x', CODE: 7 }, geometry: { type: 'Point', coordinates: [-123, 49] } }]
 });
+const styleLabelling = (...columns) => '<sld:StyledLayerDescriptor><sld:Rule><sld:TextSymbolizer><sld:Label>' +
+  columns.map(column => `<ogc:PropertyName>${column}</ogc:PropertyName>`).join(' ') +
+  '</sld:Label></sld:TextSymbolizer></sld:Rule></sld:StyledLayerDescriptor>';
+const STYLE = styleLabelling('NAME', 'CODE');
 
 /** Answers each request kind the warehouse would, by its `request` parameter. */
 function warehouse(url, init) {
   const params = new URLSearchParams(init && init.body ? init.body : new URL(url).search);
   const request = params.get('request');
+  const objectName = /\/geo\/pub\/([^/]+)\/ows/.exec(url)[1];
   if (request === 'GetCapabilities') return new Response(CAPABILITIES);
   if (request === 'DescribeFeatureType') return new Response(SCHEMA);
-  return new Response(FEATURES);
+  if (request === 'GetStyles') return new Response(STYLE);
+  return new Response(featuresOf(objectName));
 }
 
 // AbortSignal.timeout's timer does not hold the event loop open; a real socket would, so this does.
@@ -29,6 +35,17 @@ const hang = (_url, init) => new Promise((_resolve, reject) => {
   const socket = setInterval(() => {}, 1000);
   init.signal.addEventListener('abort', () => { clearInterval(socket); reject(init.signal.reason); });
 });
+
+const requestOf = (url, init) => new URLSearchParams(init && init.body ? init.body : new URL(url).search).get('request');
+const postedFilters = fetch => fetch.mock.calls.filter(call => call.arguments[1].body)
+  .map(call => new URLSearchParams(call.arguments[1].body).get('cql_filter'));
+const stylesAsked = fetch => fetch.mock.calls.filter(call => requestOf(...call.arguments) === 'GetStyles').length;
+
+/** A closed ring of exactly `positions` [lon, lat] positions. */
+function ringOf(positions) {
+  const open = Array.from({ length: positions - 1 }, (_, i) => [-123 + Math.cos(i) / 100, 49 + Math.sin(i) / 100]);
+  return [...open, open[0]];
+}
 
 test('min zoom is the first zoom at least as fine as the loosest published scale', async (t) => {
   t.mock.method(globalThis, 'fetch', async (url, init) => warehouse(url, init));
@@ -66,7 +83,7 @@ test('a GeoJSON multipolygon becomes a longitude-first MULTIPOLYGON filter', asy
   const fetch = t.mock.method(globalThis, 'fetch', async (url, init) => warehouse(url, init));
   const ring = [[-123, 49], [-122, 49], [-122, 50], [-123, 49]];
   await bcgw.intersecting('WHSE_A.MULTI', { type: 'MultiPolygon', coordinates: [[ring], [ring]] });
-  const filter = new URLSearchParams(fetch.mock.calls.at(-1).arguments[1].body).get('cql_filter');
+  const [filter] = postedFilters(fetch);
   const wkt = '((-123 49, -122 49, -122 50, -123 49))';
   assert.equal(filter, `INTERSECTS(SHAPE, SRID=4326;MULTIPOLYGON(${wkt}, ${wkt}))`);
 });
@@ -74,7 +91,7 @@ test('a GeoJSON multipolygon becomes a longitude-first MULTIPOLYGON filter', asy
 test('a stored geometry with heights is accepted and filtered on longitude and latitude only', async (t) => {
   const fetch = t.mock.method(globalThis, 'fetch', async (url, init) => warehouse(url, init));
   await bcgw.intersecting('WHSE_A.HEIGHT', { type: 'LineString', coordinates: [[-123, 49, 10], [-122, 49, 12]] });
-  const filter = new URLSearchParams(fetch.mock.calls.at(-1).arguments[1].body).get('cql_filter');
+  const [filter] = postedFilters(fetch);
   assert.equal(filter, 'INTERSECTS(SHAPE, SRID=4326;LINESTRING(-123 49, -122 49))');
 });
 
@@ -92,7 +109,7 @@ test('identify returns attributes without geometry when the feature is too heavy
     return warehouse(url, init);
   });
   const feature = await bcgw.identify('WHSE_A.HEAVY', [-123, 49, -122.9, 49.1]);
-  assert.deepEqual(feature.properties, { NAME: 'x' });
+  assert.deepEqual(feature.properties, { NAME: 'x', CODE: 7 });
   assert.equal(feature.geometry, null);
   assert.equal(feature.bounds, null);
 });
@@ -143,12 +160,116 @@ test('an upstream 500 is an error', async (t) => {
   await assert.rejects(bcgw.minZoom('WHSE_A.DOWN'), { reason: 'error' });
 });
 
-test('at most four calls are in flight; the rest wait and time out at the deadline', async (t) => {
+test('a ninth concurrent warehouse call waits for a slot', async (t) => {
   const fetch = t.mock.method(globalThis, 'fetch', hang);
   const deadline = Date.now() + 200;
-  const calls = Array.from({ length: 6 }, (_, i) => bcgw.minZoom(`WHSE_A.QUEUE${i}`, { deadline }));
+  const calls = Array.from({ length: 9 }, (_, i) => bcgw.minZoom(`WHSE_A.QUEUE${i}`, { deadline }));
   await new Promise(resolve => setImmediate(resolve));
-  assert.equal(fetch.mock.callCount(), 4);
+  assert.equal(fetch.mock.callCount(), 8);
   const outcomes = await Promise.allSettled(calls);
-  assert.deepEqual(outcomes.map(outcome => outcome.reason.reason), Array(6).fill('timeout'));
+  assert.deepEqual(outcomes.map(outcome => outcome.reason.reason), Array(9).fill('timeout'));
+});
+
+test('readCappedBuffer returns the upstream bytes unchanged', async () => {
+  const bytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0xff, 0xfe, 0x00, 0xc3]);
+  assert.deepEqual(await bcgw.readCappedBuffer(new Response(bytes), 1024), bytes);
+});
+
+test('identify feature carries name from the style\'s label column', async (t) => {
+  t.mock.method(globalThis, 'fetch', async (url, init) => warehouse(url, init));
+  const feature = await bcgw.identify('WHSE_A.NAMED', [-123, 49, -122.9, 49.1]);
+  assert.equal(feature.name, 'x 7');
+});
+
+test('identify feature name is null when the style labels nothing', async (t) => {
+  t.mock.method(globalThis, 'fetch', async (url, init) =>
+    (requestOf(url, init) === 'GetStyles' ? new Response('<sld:StyledLayerDescriptor/>') : warehouse(url, init)));
+  const feature = await bcgw.identify('WHSE_A.UNLABELLED', [-123, 49, -122.9, 49.1]);
+  assert.equal(feature.name, null);
+});
+
+test('label lookup is kept between requests', async (t) => {
+  const fetch = t.mock.method(globalThis, 'fetch', async (url, init) => warehouse(url, init));
+  await bcgw.identify('WHSE_A.KEPT', [-123, 49, -122.9, 49.1]);
+  await bcgw.identify('WHSE_A.KEPT', [-123, 49, -122.9, 49.1]);
+  assert.equal(stylesAsked(fetch), 1);
+});
+
+test('a style over 512 KB gives name null and is asked for again next time', async (t) => {
+  const fetch = t.mock.method(globalThis, 'fetch', async (url, init) =>
+    (requestOf(url, init) === 'GetStyles' ? new Response(STYLE + ' '.repeat(512 * 1024)) : warehouse(url, init)));
+  const first = await bcgw.identify('WHSE_A.BIGSTYLE', [-123, 49, -122.9, 49.1]);
+  await bcgw.identify('WHSE_A.BIGSTYLE', [-123, 49, -122.9, 49.1]);
+  assert.equal(first.name, null);
+  assert.equal(stylesAsked(fetch), 2);
+});
+
+test('a label lookup that times out gives name null, is not kept, and the layer still answers', async (t) => {
+  let styleAnswers = 0;
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    if (requestOf(url, init) === 'GetStyles' && styleAnswers++ === 0) throw new DOMException('timed out', 'TimeoutError');
+    return warehouse(url, init);
+  });
+  const first = await bcgw.identify('WHSE_A.SLOWSTYLE', [-123, 49, -122.9, 49.1]);
+  const second = await bcgw.identify('WHSE_A.SLOWSTYLE', [-123, 49, -122.9, 49.1]);
+  assert.equal(first.id, 'WHSE_A.SLOWSTYLE.7');
+  assert.equal(first.name, null);
+  assert.equal(second.name, 'x 7');
+});
+
+test('no label lookup is made with under 2 s of the budget left', async (t) => {
+  const fetch = t.mock.method(globalThis, 'fetch', async (url, init) => warehouse(url, init));
+  const feature = await bcgw.identify('WHSE_A.HURRIED', [-123, 49, -122.9, 49.1], { deadline: Date.now() + 1500 });
+  assert.equal(feature.name, null);
+  assert.equal(stylesAsked(fetch), 0);
+});
+
+test('intersectingMany sends one call for shapes under 4096 positions and two above', async (t) => {
+  const fetch = t.mock.method(globalThis, 'fetch', async (url, init) => warehouse(url, init));
+  await bcgw.intersectingMany('WHSE_A.PACK', [ringOf(2000), ringOf(2000)]);
+  const one = postedFilters(fetch).length;
+  await bcgw.intersectingMany('WHSE_A.PACK', [ringOf(2000), ringOf(2000), ringOf(2000)]);
+  assert.equal(one, 1);
+  assert.equal(postedFilters(fetch).length - one, 2);
+});
+
+test('intersectingMany joins polygons into one MULTIPOLYGON and mixed shapes into a GEOMETRYCOLLECTION', async (t) => {
+  const fetch = t.mock.method(globalThis, 'fetch', async (url, init) => warehouse(url, init));
+  const ring = [[-123, 49], [-122, 49], [-122, 50], [-123, 49]];
+  await bcgw.intersectingMany('WHSE_A.JOIN', [ring, { type: 'Polygon', coordinates: [ring] }]);
+  await bcgw.intersectingMany('WHSE_A.JOIN', [ring, { type: 'Point', coordinates: [-123, 49] }]);
+  const wkt = '((-123 49, -122 49, -122 50, -123 49))';
+  assert.deepEqual(postedFilters(fetch), [
+    `INTERSECTS(SHAPE, SRID=4326;MULTIPOLYGON(${wkt}, ${wkt}))`,
+    `INTERSECTS(SHAPE, SRID=4326;GEOMETRYCOLLECTION(POLYGON${wkt}, POINT(-123 49)))`
+  ]);
+});
+
+test('intersectingMany merges matches by id across packs and keeps the matched count and names', async (t) => {
+  t.mock.method(globalThis, 'fetch', async (url, init) => warehouse(url, init));
+  const answer = await bcgw.intersectingMany('WHSE_A.MERGE', [ringOf(3000), ringOf(3000)]);
+  assert.deepEqual(answer.features.map(feature => [feature.id, feature.name]), [['WHSE_A.MERGE.7', 'x 7']]);
+  assert.equal(answer.matched, 1);
+  assert.equal(answer.exact, true);
+  assert.equal(answer.complete, true);
+});
+
+test('intersectingMany checks at most four packs and says the rest went unchecked', async (t) => {
+  const fetch = t.mock.method(globalThis, 'fetch', async (url, init) => warehouse(url, init));
+  const answer = await bcgw.intersectingMany('WHSE_A.MANY', Array.from({ length: 6 }, () => ringOf(4000)));
+  assert.equal(postedFilters(fetch).length, 4);
+  assert.equal(answer.complete, false);
+  assert.equal(answer.features.length, 1);
+});
+
+test('intersectingMany returns what it found when a later pack runs out of time', async (t) => {
+  let packs = 0;
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    if (init && init.body && packs++ > 0) throw new DOMException('timed out', 'TimeoutError');
+    return warehouse(url, init);
+  });
+  const answer = await bcgw.intersectingMany('WHSE_A.LATEPACK', [ringOf(4000), ringOf(4000)]);
+  assert.equal(answer.features[0].id, 'WHSE_A.LATEPACK.7');
+  assert.equal(answer.complete, false);
+  assert.equal(answer.exact, false);
 });
