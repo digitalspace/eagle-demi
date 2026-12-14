@@ -22,7 +22,7 @@ Not scheduled. Added 2026-08-26.
 - **Geo syncs as their own managed group.** Wildfire (DataBC WFS → `wildfires` + `sources.wildfire`),
   boundaries (checked-in GeoJSON → `boundaries`), the map's live DataBC layer. Same engine as
   above, geo-flavoured: bbox/centroid validation, `[lon, lat]` invariant, staleness shown on `/map`
-  (`lastCalculatedAt` already rendered). Test-only until prod wants any enrichment.
+  (`lastCalculatedAt` already rendered), test-only until prod lists wildfire.
 - **Key Vault as credential truth.** Today OpenShift `demi-app-secrets` / `demi-keycloak-admin` hold
   the values and a person copies them into Key Vault from the devbox, because human logins hold no
   Key Vault data-plane role (`demi-kv-prod` answers Forbidden). Target, part of the key manager
