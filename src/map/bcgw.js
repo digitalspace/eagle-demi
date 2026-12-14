@@ -350,11 +350,8 @@ async function matchesOf(objectName, { geometry, attributes }, wkt, deadline) {
   return { features, matched: Number.isInteger(body && body.numberMatched) ? body.numberMatched : features.length };
 }
 
-/**
- * Up to `MAX_MATCHES` features touching any of `shapes` (closed [lon, lat] rings or GeoJSON geometries), attributes
- * only, one POST per pack of shapes; a long outline can pass openmaps' URL length limit. `complete` is false when
- * packs past `MAX_PACKS` or the budget went unchecked. `exact` is false when `matched` is only a lower bound.
- */
+/** Up to `MAX_MATCHES` features touching `shapes`, attributes only, one POST per pack (long outlines pass the URL limit).
+ * `complete` is false when packs past `MAX_PACKS` or the budget went unchecked; `exact` false when `matched` is a lower bound. */
 async function intersectingMany(objectName, shapes, { deadline = Date.now() + BUDGET_MS } = {}) {
   requireObjectName(objectName);
   const packs = packsOf(shapes);
