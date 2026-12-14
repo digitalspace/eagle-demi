@@ -558,7 +558,7 @@ test('deployEnrichment gates the wildfires container but not boundaries', () => 
   const wildfires = cosmosContainer('wildfires');
   assert.ok(wildfires, 'no wildfires container declared in cosmos-nosql.bicep');
   assert.match(wildfires.split('\n')[0], /= if \(deployEnrichment\)/,
-    'wildfires must be gated on deployEnrichment — prod publishes no enrichment');
+    'wildfires must be gated on deployEnrichment — prod publishes no wildfire');
 
   const boundaries = cosmosContainer('boundaries');
   assert.ok(boundaries, 'no boundaries container declared in cosmos-nosql.bicep');
