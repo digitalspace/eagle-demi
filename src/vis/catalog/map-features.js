@@ -56,5 +56,6 @@ module.exports = {
   _self: { defaultVis: 0, maxVis: 0 },
   _attachments: { defaultVis: 0, maxVis: 0 },
   _ts: { defaultVis: 0, maxVis: 0 },
-  _etag: { defaultVis: 2, maxVis: 2 }
+  // Unlike writable entities: only the build job writes map rows, so no caller needs the concurrency token.
+  _etag: { defaultVis: 0, maxVis: 0 }
 };
