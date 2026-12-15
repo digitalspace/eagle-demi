@@ -101,17 +101,30 @@ def _drop_small_pieces(geom, tolerance):
     return (kept[0] if len(kept) == 1 else shapely.MultiPolygon(kept)), len(dropped), holes
 
 
+def _without_doubled_edges(line):
+    """Cosmos marks a line that runs back over itself invalid, so its doubled edges are merged."""
+    union = shapely.unary_union(line)
+    # The margin covers float rounding at the nodes the union adds where a line only crosses itself.
+    if line.length - union.length > 1e-9 * line.length:
+        return shapely.line_merge(union)
+    return line
+
+
 def fit_query_geometry(full):
     """The Cosmos copy: at most MAX_POINTS points, no edge over MAX_EDGE_M (densified after simplifying).
     Returns (geometry, tolerance in metres, 0 when unsimplified, parts dropped, holes filled)."""
     family = _family(full.geom_type)
     if family not in (POLYGONAL, LINEAR):
         return full, 0, 0, 0
+    if family is LINEAR:
+        full = _without_doubled_edges(full)
     tolerance, drop_small = 0, False
     while True:
         geom = full if tolerance == 0 else _tidy(
             shapely.simplify(full, tolerance / M_PER_DEG, preserve_topology=True), family)
         geom = shapely.segmentize(geom, SEGMENT_DEG)
+        if family is LINEAR:
+            geom = _without_doubled_edges(geom)
         if shapely.get_num_coordinates(geom) <= MAX_POINTS:
             return geom, tolerance, 0, 0
         if drop_small and (fitted := _drop_small_pieces(geom, tolerance)):

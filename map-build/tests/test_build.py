@@ -1,7 +1,10 @@
 import json
+import math
 
 import pytest
+import shapely
 from conftest import LAST_CHANGE, archive_features, eao, eao_layers, pip, square, write_gpkg
+from shapely.geometry import shape
 
 from build import BuildError, build
 
@@ -136,6 +139,21 @@ def test_area_with_many_small_holes_loads_with_holes_filled_and_its_tile_input_f
                        "tolerance": row["geometryTolerance"]}
     assert warning["count"] > 0 and warning["tolerance"] > 0
     assert len(tile_input(tmp_path)["G1"]["geometry"]["coordinates"]) - 1 == 1100
+
+
+def test_footprint_line_that_retraces_itself_has_no_doubled_edge_and_its_tile_input_feature_is_as_delivered(
+        tmp_path, eao_link):
+    delivered = [[-123.0, 49.1], [-122.9, 49.1], [-123.0, 49.1], [-123.0, 49.2]]
+    layers = eao_layers([eao("P1", "101", square(-123.0, 49.0))])
+    layers["EAOLine"][0]["geometry"] = {"type": "LineString", "coordinates": delivered}
+    build("eao-project-features", LOAD, write_gpkg(tmp_path / "eao.gpkg", layers), eao_link, tmp_path)
+    query = shape(read_rows(tmp_path)["L1"]["geometry"])
+    tile = tile_input(tmp_path)["L1"]["geometry"]
+    assert math.isclose(query.length, shapely.unary_union(query).length, rel_tol=1e-9)
+    # The GeoPackage holds BC Albers, so the delivered line is the one the build read back in EPSG:4326.
+    [read] = [json.loads(f)["geometry"] for f in (tmp_path / "EAOLine.geojsonl").read_text().splitlines()]
+    assert tile["type"] == "LineString" and len(tile["coordinates"]) == len(delivered)
+    assert tile["coordinates"] == [pytest.approx(p, abs=1e-9) for p in read["coordinates"]]
 
 
 def test_consultation_area_contacts_stay_out_of_the_archive(tmp_path):

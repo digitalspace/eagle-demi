@@ -1,4 +1,5 @@
 import math
+import random
 
 import pytest
 import shapely
@@ -148,3 +149,41 @@ def test_no_edge_is_longer_than_ten_km_after_densifying():
     ring = list(query.exterior.coords)
     longest = max(haversine_m(a, b) for a, b in zip(ring, ring[1:]))
     assert longest <= 10_000
+
+
+def line(coords):
+    full, _ = geometry.normalise({"type": "LineString", "coordinates": coords})
+    return full, geometry.query_geometry(full)[0]
+
+
+def drawn_once(query):
+    return math.isclose(query.length, shapely.unary_union(query).length, rel_tol=1e-9)
+
+
+def test_a_line_that_retraces_itself_keeps_its_coverage_as_one_line_with_no_edge_drawn_twice():
+    full, query = line([[-123, 49], [-122.99, 49], [-123, 49], [-123, 49.01]])
+    assert query.equals(full) and drawn_once(query)
+    assert query.geom_type == "LineString"
+
+
+def test_a_line_that_partly_runs_back_over_itself_keeps_its_coverage_with_no_edge_drawn_twice():
+    full, query = line([[-123, 49], [-122.98, 49], [-122.99, 49], [-122.99, 49.01]])
+    assert query.equals(full) and drawn_once(query)
+
+
+def test_a_line_that_only_crosses_itself_is_returned_unchanged():
+    coords = [[-123, 49], [-122.99, 49.01], [-122.99, 49], [-123, 49.01]]
+    _, query = line(coords)
+    assert query.geom_type == "LineString" and [list(c) for c in query.coords] == coords
+
+
+def test_a_thousand_random_lines_that_only_cross_themselves_are_returned_unchanged():
+    rng, crossing, changed = random.Random(17), 0, 0
+    while crossing < 1000:
+        coords = [[-123 + rng.random() * 0.05, 49 + rng.random() * 0.05] for _ in range(8)]
+        full, query = line(coords)
+        if full.is_simple:
+            continue
+        crossing += 1
+        changed += query.geom_type != "LineString" or [list(c) for c in query.coords] != coords
+    assert changed == 0
