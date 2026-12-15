@@ -11843,7 +11843,7 @@ paths:
                 type: object
                 properties:
                   projectId: { type: string }
-                  complete: { type: boolean, description: False when the read stopped at 20,000 stored rows and the list is cut. }
+                  complete: { type: boolean, description: 'False when the read stopped at 20,000 stored rows and the list is cut.' }
                   features: { type: array, items: { type: object } }
         '400':
           description: An unknown parameter, or `geometry` other than `true` or `false`.
@@ -11898,7 +11898,7 @@ paths:
                           type: string
                           nullable: true
                           description: Work type name and Track's simple title joined by ` - `, else Track's title.
-                        state: { type: string, nullable: true, description: Track work state, such as `IN_PROGRESS`. }
+                        state: { type: string, nullable: true, description: 'Track work state, such as `IN_PROGRESS`.' }
                         phaseName: { type: string, nullable: true, description: Name of the current work phase. }
                         startDate: { type: string, nullable: true, description: Track timestamp as Track sends it. }
                         decisionDate: { type: string, nullable: true, description: Track timestamp as Track sends it. }
@@ -11989,7 +11989,7 @@ paths:
                   pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,199}\.(geojson|json|kml|gpkg|zip)$'
                   description: The extension picks the reader; `.zip` holds one Shapefile set with its `.prj`.
                 size: { type: integer, minimum: 1, maximum: 52428800 }
-                name: { type: string, minLength: 1, maxLength: 120, description: Display name, trimmed; defaults to `fileName`. }
+                name: { type: string, minLength: 1, maxLength: 120, description: 'Display name, trimmed; defaults to `fileName`.' }
                 description:
                   type: string
                   nullable: true
