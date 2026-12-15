@@ -1,6 +1,7 @@
 """Geometry rules for map rows. Input is a GeoJSON geometry in EPSG:4326, [lon, lat]; output is shapely."""
 import math
 
+import numpy as np
 import shapely
 from shapely.errors import ShapelyError
 from shapely.geometry import shape
@@ -14,9 +15,9 @@ M_PER_DEG = EARTH_RADIUS_M * math.pi / 180
 # is at most MAX_EDGE_M on the ground in any direction. The margin covers float rounding.
 SEGMENT_DEG = (MAX_EDGE_M - 50) / M_PER_DEG
 MAX_TOLERANCE_M = 100_000
-# A line that runs back on a diagonal misses its own edge by float rounding, so a union sees no overlap.
-# Snapping to this grid (about 1 cm) joins them.
-DOUBLED_EDGE_GRID_DEG = 1e-7
+# A line that runs back over itself misses its own edge by rounding, up to about 1.4e-7 degrees at the
+# 7 decimals ogr2ogr writes, so a union sees no overlap. Snapping within this (about 2 cm) joins them.
+DOUBLED_EDGE_SNAP_DEG = 2e-7
 
 POLYGONAL = ("Polygon", "MultiPolygon")
 LINEAR = ("LineString", "MultiLineString")
@@ -106,10 +107,18 @@ def _drop_small_pieces(geom, tolerance):
 
 def _without_doubled_edges(line):
     """Cosmos marks a line that runs back over itself invalid, so its doubled edges are merged."""
-    snapped = shapely.set_precision(line, DOUBLED_EDGE_GRID_DEG)
-    union = shapely.unary_union(snapped, grid_size=DOUBLED_EDGE_GRID_DEG)
+    edges = shapely.linestrings(np.concatenate([np.stack([c[:-1], c[1:]], axis=1) for c in map(
+        shapely.get_coordinates, _parts_of(line, LINEAR))]))
+    edges = edges[shapely.length(edges) > 0]
+    vertices = shapely.points(shapely.get_coordinates(line))
+    # Snap leaves a line alone at a point that is already its vertex, so each edge is snapped on its own
+    # to the vertices near it.
+    e, v = shapely.STRtree(vertices).query(edges, predicate="dwithin", distance=DOUBLED_EDGE_SNAP_DEG)
+    snapped = shapely.snap(edges, shapely.multipoints(vertices[v], indices=e), DOUBLED_EDGE_SNAP_DEG)
+    union = shapely.unary_union(snapped)
+    length = shapely.length(snapped).sum()
     # The margin covers float rounding at the nodes the union adds where a line only crosses itself.
-    if snapped.length - union.length > 1e-9 * snapped.length:
+    if length - union.length > 1e-9 * length:
         return shapely.line_merge(union)
     return line
 

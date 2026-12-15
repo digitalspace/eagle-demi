@@ -172,11 +172,19 @@ def test_a_line_that_partly_runs_back_over_itself_keeps_its_coverage_with_no_edg
 
 
 def test_a_line_that_runs_back_on_a_diagonal_has_the_doubled_stretch_merged():
-    # The third point is on the first edge only up to float rounding, so a plain union sees no overlap.
-    full, query = line([[-123.0, 49.0], [-122.9963, 49.0029], [-122.99889, 49.00087], [-123.00089, 49.00387]])
+    # At 7 decimals the third point is on the first edge only up to rounding, so a plain union sees no overlap.
+    full, query = line([[-122.993771, 49.0074179], [-122.9920481, 49.0094245], [-122.9933964, 49.0078541],
+                        [-122.992601, 49.0092232]])
     back = shapely.LineString(list(full.coords)[1:3]).length
-    assert math.isclose(query.length, full.length - back, abs_tol=1e-5)
-    assert query.hausdorff_distance(full) < geometry.DOUBLED_EDGE_GRID_DEG
+    assert math.isclose(query.length, full.length - back, abs_tol=1e-6)
+    assert query.hausdorff_distance(full) <= geometry.DOUBLED_EDGE_SNAP_DEG
+
+
+def test_a_line_that_runs_back_5_cm_beside_itself_is_kept_as_delivered():
+    # The third point is 5e-7 degrees (about 5 cm) off the first edge: two passes, not one drawn twice.
+    coords = [[-123.0, 49.0], [-122.99, 49.0], [-122.995, 49.0000005], [-122.995, 49.01]]
+    _, query = line(coords)
+    assert query.geom_type == "LineString" and [list(c) for c in query.coords] == coords
 
 
 def test_a_long_line_that_gains_a_doubled_edge_when_simplified_has_it_merged():
