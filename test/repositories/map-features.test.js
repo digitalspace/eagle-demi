@@ -13,6 +13,8 @@ const path = require('node:path');
 const mapFeatures = require('../../src/repositories/map-features');
 const { resolveAccess } = require('../../src/helpers/access-sql');
 const { mapStore } = require('../helpers/map-store');
+const { logger } = require('../../src/utils/logger');
+const cosmos = require('../../src/db/cosmos-nosql');
 
 const FOOTPRINTS = 'eao-project-features';
 const AREAS = 'pip-consultation-areas';
@@ -46,25 +48,62 @@ test("a project's features carry bbox, and no geometry is read unless asked", as
   const store = stored(t, FOOTPRINTS, [{
     id: `${FOOTPRINTS}:load-1:A`, sourceId: 'A', projectId: 'p1', bbox: [-123, 49, -122.99, 49.01], geometry: { type: 'Polygon', coordinates: square }
   }]);
-  const [feature] = await mapFeatures.projectFeatures({ layer: FOOTPRINTS, projectId: 'p1', access: staff(), mapAccess: { level: 0 } });
+  const { features: [feature] } = await mapFeatures.projectFeatures({ layer: FOOTPRINTS, projectId: 'p1', access: staff(), mapAccess: { level: 0 } });
   assert.deepStrictEqual([feature.bbox, feature.geometry], [[-123, 49, -122.99, 49.01], undefined]);
   assert.ok(store.specs.every(({ spec }) => !spec.query.includes('c["geometry"]')));
 });
 
-test("a project's feature cut off by the 101-feature stop still comes back with every part", async (t) => {
+const projectRead = (extra = {}) => mapFeatures.projectFeatures({ layer: FOOTPRINTS, projectId: 'p1', access: staff(), mapAccess: { level: 0 }, ...extra });
+const plainRows = (n, extra = {}) => Array.from({ length: n }, (_, i) => ({
+  id: `${FOOTPRINTS}:load-1:B${i}`, sourceId: `B${i}`, projectId: 'p1', ...extra
+}));
+
+test('a project of 427 features returns all 427 and complete true', async (t) => {
+  stored(t, FOOTPRINTS, plainRows(427));
+  const { features, complete } = await projectRead();
+  assert.strictEqual(new Set(features.map(f => f.sourceId)).size, 427);
+  assert.strictEqual(complete, true);
+});
+
+test('geometry=true returns every feature of a 200-feature project with its geometry, a part split across pages whole', async (t) => {
   const line = n => ({ type: 'LineString', coordinates: [[-123 + n, 49], [-122.9 + n, 49]] });
-  const part = (n, extra) => ({ id: `${FOOTPRINTS}:load-1:A~${n}`, sourceId: 'A', projectId: 'p1', part: n, geometry: line(n), ...extra });
-  const others = Array.from({ length: 199 }, (_, i) => ({
-    id: `${FOOTPRINTS}:load-1:B${i}`, sourceId: `B${i}`, projectId: 'p1', geometry: line(0)
-  }));
+  const part = n => ({ id: `${FOOTPRINTS}:load-1:A~${n}`, sourceId: 'A', projectId: 'p1', part: n, geometry: line(n) });
   const later = Array.from({ length: 150 }, (_, i) => part(i + 1));
-  // A's later parts sit past the first page, which the 101-feature stop never reads, and fill more
-  // than one page of the geometry read.
-  stored(t, FOOTPRINTS, [part(0), ...others, ...later]);
-  const features = await mapFeatures.projectFeatures({ layer: FOOTPRINTS, projectId: 'p1', access: staff(), mapAccess: { level: 0 }, geometry: true });
-  const a = features.find(f => f.sourceId === 'A');
-  assert.strictEqual(features.length, 100);
-  assert.deepStrictEqual(a.geometry.coordinates, [part(0), ...later].map(p => p.geometry.coordinates));
+  // A's later parts sit two pages after its first one.
+  stored(t, FOOTPRINTS, [part(0), ...plainRows(199, { geometry: line(0) }), ...later]);
+  const { features, complete } = await projectRead({ geometry: true });
+  assert.strictEqual(features.length, 200);
+  assert.ok(features.every(f => f.geometry));
+  assert.deepStrictEqual(features.find(f => f.sourceId === 'A').geometry.coordinates, [part(0), ...later].map(p => p.geometry.coordinates));
+  assert.strictEqual(complete, true);
+});
+
+test('past the row bound the answer has complete false and a warn is logged', async (t) => {
+  const warn = t.mock.method(logger, 'warn', () => {});
+  stored(t, FOOTPRINTS, []);
+  // A plain pager over 20,001 rows: the store's per-page filter makes this read take seconds.
+  const rows = plainRows(20001);
+  const storeQuery = cosmos.query;
+  t.mock.method(cosmos, 'query', async (container, spec, options = {}) => {
+    if (container !== 'mapFeatures') return storeQuery(container, spec, options);
+    const from = Number(options.continuationToken || 0);
+    const to = from + options.maxItemCount;
+    return { items: rows.slice(from, to), continuationToken: to < rows.length ? String(to) : undefined };
+  });
+  const { features, complete } = await projectRead();
+  assert.strictEqual(complete, false);
+  assert.strictEqual(features.length, 20000);
+  assert.strictEqual(warn.mock.callCount(), 1);
+});
+
+test('features come newest dateReceived first, missing dates last, then label, then sourceId', async (t) => {
+  const row = (sourceId, dateReceived, label) => ({ id: `${FOOTPRINTS}:load-1:${sourceId}`, sourceId, projectId: 'p1', dateReceived, label });
+  stored(t, FOOTPRINTS, [
+    row('S6', undefined, 'a'), row('S4', '2024-05-01', 'b'), row('S5', '2023-01-01', 'a'),
+    row('S2', '2024-05-01', 'b'), row('S3', '2024-05-01', 'a'), row('S1', '2025-01-01', 'z')
+  ]);
+  const { features } = await projectRead();
+  assert.deepStrictEqual(features.map(f => f.sourceId), ['S1', 'S3', 'S2', 'S4', 'S5', 'S6']);
 });
 
 test('consultation areas need the map consultation entitlement', async (t) => {
@@ -131,6 +170,19 @@ test('101 split lines are too many, with 100 distinct features returned', async 
   const { features, tooMany } = await intersect({ type: 'Polygon', coordinates: square });
   assert.strictEqual(new Set(features.map(f => f.id)).size, 100);
   assert.strictEqual(tooMany, true);
+});
+
+test("a project's split-part rows across many pages merge into one feature each", async (t) => {
+  stored(t, FOOTPRINTS, interleaved(ids(150).map(id => splitLine(id, 3))).map(row => ({ ...row, projectId: 'p1' })));
+  const { features } = await projectRead();
+  assert.deepStrictEqual(features.map(f => f.id).sort(), ids(150).map(id => `${FOOTPRINTS}:load-1:${id}`).sort());
+});
+
+test("a project's split feature read without geometry is invalid when a later part is", async (t) => {
+  const [first, second] = splitLine('L1', 2).map(row => ({ ...row, projectId: 'p1' }));
+  stored(t, FOOTPRINTS, [first, { ...second, geometryValid: false }]);
+  const { features: [feature] } = await projectRead();
+  assert.strictEqual(feature.geometryValid, false);
 });
 
 test('no map repository query puts an ST_ function inside an aggregate', () => {

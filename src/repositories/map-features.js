@@ -19,6 +19,7 @@ const PAGE_ROWS = 200;
 // A read stops after this many rows even short of 101 features; a 4,096-point line splits into at most
 // 2,048 rows, so 100 ordinary features fit well inside it.
 const MAX_ROWS_READ = 5000;
+const MAX_PROJECT_ROWS = 20000;
 
 // The spatial index covers Point, LineString, Polygon and MultiPolygon only, so multi-part lines and
 // points are stored one part per row (`<id>~<n>`) and merged again on read.
@@ -119,7 +120,6 @@ async function versionCriteria(layer, version, access) {
 
 const valueOf = fields => `VALUE { ${fields.map(f => `${JSON.stringify(f)}: c[${JSON.stringify(f)}]`).join(', ')} }`;
 const SLIM_SELECT = valueOf(SLIM);
-const GEOMETRY_SELECT = valueOf(['id', 'sourceId', 'part', 'geometry']);
 
 /** One row per source id; split parts join back into their multi-part geometry, in part order, invalid when any part is. */
 function mergeParts(rows) {
@@ -133,9 +133,9 @@ function mergeParts(rows) {
     const { part, ...first } = parts[0];
     if (part === undefined) return first;
     const id = first.id.replace(/~\d+$/, '');
-    if (!first.geometry) return { ...first, id };
-    const sorted = [...parts].sort((a, b) => a.part - b.part);
     const validity = parts.some(p => p.geometryValid === false) ? { geometryValid: false } : {};
+    if (!first.geometry) return { ...first, id, ...validity };
+    const sorted = [...parts].sort((a, b) => a.part - b.part);
     return { ...first, id, ...validity, geometry: { type: MERGE[first.geometry.type], coordinates: sorted.map(p => p.geometry.coordinates) } };
   });
 }
@@ -154,8 +154,8 @@ async function featureBySourceId({ layer, sourceId, access, mapAccess }) {
  * At most 100 features from a row query without geometry, counted after parts merge: pages until 101
  * distinct features, the rows run out, or MAX_ROWS_READ rows (then `tooMany`, since the count is unknown).
  */
-async function distinctFeatures(layer, criteria, access, select = SLIM_SELECT) {
-  const spec = selectWhere({ access, partitionField: PARTITION_FIELD, criteria, select });
+async function distinctFeatures(layer, criteria, access) {
+  const spec = selectWhere({ access, partitionField: PARTITION_FIELD, criteria, select: SLIM_SELECT });
   const rows = [];
   const sources = new Set();
   let continuationToken;
@@ -173,34 +173,35 @@ async function distinctFeatures(layer, criteria, access, select = SLIM_SELECT) {
   return { features: mergeParts(rows).slice(0, MAX_MATCHES), tooMany: sources.size > MAX_MATCHES || Boolean(continuationToken) };
 }
 
-/** Every part's geometry of the named features, merged, by source id. Pages to the end, so no part is missed. */
-async function geometriesOf(layer, criteria, access, sourceIds) {
-  const bySource = { clause: 'ARRAY_CONTAINS(@sourceIds, c.sourceId)', params: [{ name: '@sourceIds', value: sourceIds }] };
-  const spec = selectWhere({ access, partitionField: PARTITION_FIELD, criteria: [...criteria, bySource], select: GEOMETRY_SELECT });
+const missing = value => value === undefined || value === null || value === '';
+/** Ascending text order, missing values last (SQL's NULLS LAST). */
+const ascending = (a, b) => (missing(a) - missing(b)) || (missing(a) ? 0 : String(a).localeCompare(String(b)));
+/** EPIC.map's component order: `dateReceived` newest first with missing last, then `label`, then `sourceId`. */
+const projectOrder = (a, b) => (missing(a.dateReceived) - missing(b.dateReceived)) ||
+  ascending(b.dateReceived, a.dateReceived) || ascending(a.label, b.label) || ascending(a.sourceId, b.sourceId);
+
+/**
+ * Every feature of one project in the current version, geometry only when asked. Past MAX_PROJECT_ROWS
+ * `complete` is false: a feature with a part beyond the bound is missing or lacks the parts not read.
+ */
+async function projectFeatures({ layer, projectId, access, mapAccess, geometry = false }) {
+  const version = await readableVersion(layer, mapAccess);
+  if (!version) return { features: [], complete: true };
+  const criteria = [...await versionCriteria(layer, version, access), eq('projectId', projectId, '@projectId')];
+  const select = selectFor(ENTITY, access, PARTITION_FIELD);
+  const spec = selectWhere({
+    access, partitionField: PARTITION_FIELD, criteria,
+    select: geometry ? select : select.replace('"geometry": c["geometry"], ', '')
+  });
   const rows = [];
   let continuationToken;
   do {
     const page = await cosmos.query(CONTAINER, spec, { partitionKey: layer, maxItemCount: PAGE_ROWS, continuationToken });
     rows.push(...page.items);
     continuationToken = page.continuationToken;
-  } while (continuationToken);
-  return new Map(mergeParts(rows).map(row => [row.sourceId, row.geometry]));
-}
-
-/**
- * Features of one project in the current version, at most 100, with every field the caller's level may
- * see except geometry; `geometry: true` adds each feature's whole geometry from a second read.
- */
-async function projectFeatures({ layer, projectId, access, mapAccess, geometry = false }) {
-  const version = await readableVersion(layer, mapAccess);
-  if (!version) return [];
-  const criteria = [...await versionCriteria(layer, version, access), eq('projectId', projectId, '@projectId')];
-  // Geometry is most of a row's size, so the paged read leaves it out.
-  const select = selectFor(ENTITY, access, PARTITION_FIELD).replace('"geometry": c["geometry"], ', '');
-  const { features } = await distinctFeatures(layer, criteria, access, select);
-  if (!geometry || features.length === 0) return features;
-  const geometries = await geometriesOf(layer, criteria, access, features.map(f => f.sourceId));
-  return features.map(f => ({ ...f, geometry: geometries.get(f.sourceId) }));
+  } while (continuationToken && rows.length < MAX_PROJECT_ROWS);
+  if (continuationToken) logger.warn('[map] project feature read stopped at the row bound', { layer, projectId, rows: rows.length });
+  return { features: mergeParts(rows).sort(projectOrder), complete: !continuationToken };
 }
 
 function geometryError(code, message) {
