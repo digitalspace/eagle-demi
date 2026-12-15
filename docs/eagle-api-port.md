@@ -747,7 +747,7 @@ Business rules (eagle-api `api/controllers/cac.js` at `b072e79^`, the last versi
 - Removing a member pulls it and deletes it. In DEMI that is eagle-notify `POST /api/cac/{eagleId}/members/unsubscribe` only; no project field changes.
 - eagle-notify is the member store and never hard-deletes (decision 5). Both calls run before the DEMI write, and a failed call fails it (502). Unset `NOTIFY_API_BASE` or `NOTIFY_API_KEY` fails it closed (503), and a 404 `not_found` on member removal counts as already removed.
 - `GET` and every write answer `projectCAC`, `projectCACPublished` and `cacEmail` only (`bodyOf` in `src/domain/cac.js`). eagle-notify has no list route and DEMI holds no member store.
-- Sign-up is anonymous and unconfirmed in eagle-api. A confirm step belongs in eagle-notify, not here.
+- Sign-up in eagle-api at `b072e79^` is anonymous and unconfirmed. A confirm step belongs in eagle-notify, not here.
 
 Deviations: delete also sets `projectCACPublished` false, so a deleted CAC's `cacEmail` stops showing to the public. Publish refuses with 409 a project with no CAC or no `cacEmail`, and `cacEmail` and `address` must be email addresses. An unknown project is 404, where eagle-api answers 400 on create.
 
@@ -999,7 +999,7 @@ Status: dead handlers done (eagle-api 681b483, slice R1); per-object retire todo
 
 Handlers with no caller in any repo (external callers unverified where noted):
 - `cac` admin handlers (`protectedPublishCAC`, `protectedUnPublishCAC`, `protectedCreateCAC`, `protectedCACDelete`, `protectedCACRemoveMember`): removed from eagle-api (b072e79)
-- `PUT /public/project/{projId}/cacRemoveMember`: removed from eagle-api (e10dfa9). `POST /public/project/{projId}/cacSignUp` stays
+- `PUT /public/project/{projId}/cacRemoveMember` and `POST /public/project/{projId}/cacSignUp`: both public CAC routes removed from eagle-api (cacRemoveMember e10dfa9, cacSignUp a8e5644)
 - `inspection` POSTs: removed from eagle-api (b072e79). `protectedElementItemGet` remains.
 - `materialized-view` `protectedRefresh`: removed from eagle-api (b072e79)
 - `POST /public/comment`, `POST /public/document`: removed from eagle-api (18dc425)
