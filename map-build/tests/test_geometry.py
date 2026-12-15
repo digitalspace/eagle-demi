@@ -171,6 +171,18 @@ def test_a_line_that_partly_runs_back_over_itself_keeps_its_coverage_with_no_edg
     assert query.equals(full) and drawn_once(query)
 
 
+def test_a_long_line_that_gains_a_doubled_edge_when_simplified_has_it_merged():
+    # At 4 m the head loses its third point and runs back over its first edge; the 2 m zigzag tail
+    # puts the line over the cap until 4 m.
+    head = [[-122.99993, 49.00006], [-122.99999, 49.0], [-122.99996, 49.00007], [-122.99994, 49.00005],
+            [-123.0, 49.00006]]
+    tail = [[-123.0 - 0.00005 * i, 49.00006 + 0.00002 * (i % 2)] for i in range(1, 4200)]
+    full, _ = geometry.normalise({"type": "LineString", "coordinates": head + tail})
+    query, tolerance = geometry.query_geometry(full)
+    assert tolerance > 0 and drawn_once(query)
+    assert shapely.get_num_coordinates(query) <= 4096
+
+
 def test_a_line_that_only_crosses_itself_is_returned_unchanged():
     coords = [[-123, 49], [-122.99, 49.01], [-122.99, 49], [-123, 49.01]]
     _, query = line(coords)
