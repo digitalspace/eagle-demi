@@ -999,6 +999,7 @@ Status: dead handlers done (eagle-api 681b483, slice R1); per-object retire todo
 
 Handlers with no caller in any repo (external callers unverified where noted):
 - `cac` admin handlers (`protectedPublishCAC`, `protectedUnPublishCAC`, `protectedCreateCAC`, `protectedCACDelete`, `protectedCACRemoveMember`): removed from eagle-api (b072e79)
+- `PUT /public/project/{projId}/cacRemoveMember`: removed from eagle-api (e10dfa9). `POST /public/project/{projId}/cacSignUp` stays
 - `inspection` POSTs: removed from eagle-api (b072e79). `protectedElementItemGet` remains.
 - `materialized-view` `protectedRefresh`: removed from eagle-api (b072e79)
 - `POST /public/comment`, `POST /public/document`: removed from eagle-api (18dc425)
