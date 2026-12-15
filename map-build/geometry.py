@@ -14,6 +14,9 @@ M_PER_DEG = EARTH_RADIUS_M * math.pi / 180
 # is at most MAX_EDGE_M on the ground in any direction. The margin covers float rounding.
 SEGMENT_DEG = (MAX_EDGE_M - 50) / M_PER_DEG
 MAX_TOLERANCE_M = 100_000
+# A line that runs back on a diagonal misses its own edge by float rounding, so a union sees no overlap.
+# Snapping to this grid (about 1 cm) joins them.
+DOUBLED_EDGE_GRID_DEG = 1e-7
 
 POLYGONAL = ("Polygon", "MultiPolygon")
 LINEAR = ("LineString", "MultiLineString")
@@ -103,9 +106,10 @@ def _drop_small_pieces(geom, tolerance):
 
 def _without_doubled_edges(line):
     """Cosmos marks a line that runs back over itself invalid, so its doubled edges are merged."""
-    union = shapely.unary_union(line)
+    snapped = shapely.set_precision(line, DOUBLED_EDGE_GRID_DEG)
+    union = shapely.unary_union(snapped, grid_size=DOUBLED_EDGE_GRID_DEG)
     # The margin covers float rounding at the nodes the union adds where a line only crosses itself.
-    if line.length - union.length > 1e-9 * line.length:
+    if snapped.length - union.length > 1e-9 * snapped.length:
         return shapely.line_merge(union)
     return line
 

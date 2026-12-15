@@ -171,6 +171,14 @@ def test_a_line_that_partly_runs_back_over_itself_keeps_its_coverage_with_no_edg
     assert query.equals(full) and drawn_once(query)
 
 
+def test_a_line_that_runs_back_on_a_diagonal_has_the_doubled_stretch_merged():
+    # The third point is on the first edge only up to float rounding, so a plain union sees no overlap.
+    full, query = line([[-123.0, 49.0], [-122.9963, 49.0029], [-122.99889, 49.00087], [-123.00089, 49.00387]])
+    back = shapely.LineString(list(full.coords)[1:3]).length
+    assert math.isclose(query.length, full.length - back, abs_tol=1e-5)
+    assert query.hausdorff_distance(full) < geometry.DOUBLED_EDGE_GRID_DEG
+
+
 def test_a_long_line_that_gains_a_doubled_edge_when_simplified_has_it_merged():
     # At 4 m the head loses its third point and runs back over its first edge; the 2 m zigzag tail
     # puts the line over the cap until 4 m.
