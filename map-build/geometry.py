@@ -110,7 +110,7 @@ def _without_doubled_edges(line):
     edges = shapely.linestrings(np.concatenate([np.stack([c[:-1], c[1:]], axis=1) for c in map(
         shapely.get_coordinates, _parts_of(line, LINEAR))]))
     edges = edges[shapely.length(edges) > 0]
-    vertices = shapely.points(shapely.get_coordinates(line))
+    vertices = shapely.points(np.unique(shapely.get_coordinates(line), axis=0))
     # Snap leaves a line alone at a point that is already its vertex, so each edge is snapped on its own
     # to the vertices near it.
     e, v = shapely.STRtree(vertices).query(edges, predicate="dwithin", distance=DOUBLED_EDGE_SNAP_DEG)
