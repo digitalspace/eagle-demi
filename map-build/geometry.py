@@ -70,48 +70,60 @@ def normalise(geojson):
         raise GeometryError(str(e)) from e
 
 
-def _drop_smallest_parts(geom, tolerance):
-    """Drops polygon parts smallest first, only those inside a tolerance-sized box, until the shape
-    fits MAX_POINTS. Returns (geometry, parts dropped), or None when it still does not fit."""
+def _drop_small_pieces(geom, tolerance):
+    """Removes parts and holes inside a tolerance-sized box, smallest first, until the shape fits
+    MAX_POINTS. Returns (geometry, parts dropped, holes filled), or None when it still does not fit."""
     size = tolerance / M_PER_DEG
     parts = _parts_of(geom, POLYGONAL)
     points = [shapely.get_num_coordinates(p) for p in parts]
-    total, dropped = sum(points), set()
-    for i in sorted(range(len(parts)), key=lambda i: parts[i].area):
+    pieces = [(p.area, i, None, p.exterior) for i, p in enumerate(parts)]
+    pieces += [(shapely.Polygon(r).area, i, j, r)
+               for i, p in enumerate(parts) for j, r in enumerate(p.interiors)]
+    total, dropped, filled = sum(points), set(), set()
+    for _, i, j, ring in sorted(pieces, key=lambda piece: piece[0]):
         if total <= MAX_POINTS:
             break
-        x0, y0, x1, y1 = parts[i].bounds
-        if max(x1 - x0, y1 - y0) >= size:
-            return None
-        total -= points[i]
-        dropped.add(i)
-    kept = [p for i, p in enumerate(parts) if i not in dropped]
-    return (kept[0] if len(kept) == 1 else shapely.MultiPolygon(kept)), len(dropped)
+        x0, y0, x1, y1 = ring.bounds
+        if i in dropped or max(x1 - x0, y1 - y0) >= size:
+            continue
+        if j is None:
+            total -= points[i]
+            dropped.add(i)
+        else:
+            n = len(ring.coords)
+            total, points[i] = total - n, points[i] - n
+            filled.add((i, j))
+    if total > MAX_POINTS:
+        return None
+    kept = [shapely.Polygon(p.exterior, [r for j, r in enumerate(p.interiors) if (i, j) not in filled])
+            for i, p in enumerate(parts) if i not in dropped]
+    holes = sum(i not in dropped for i, _ in filled)
+    return (kept[0] if len(kept) == 1 else shapely.MultiPolygon(kept)), len(dropped), holes
 
 
 def fit_query_geometry(full):
     """The Cosmos copy: at most MAX_POINTS points, no edge over MAX_EDGE_M (densified after simplifying).
-    Returns (geometry, tolerance in metres, 0 when unsimplified, parts dropped)."""
+    Returns (geometry, tolerance in metres, 0 when unsimplified, parts dropped, holes filled)."""
     family = _family(full.geom_type)
     if family not in (POLYGONAL, LINEAR):
-        return full, 0, 0
+        return full, 0, 0, 0
     tolerance, drop_small = 0, False
     while True:
         geom = full if tolerance == 0 else _tidy(
             shapely.simplify(full, tolerance / M_PER_DEG, preserve_topology=True), family)
         geom = shapely.segmentize(geom, SEGMENT_DEG)
         if shapely.get_num_coordinates(geom) <= MAX_POINTS:
-            return geom, tolerance, 0
-        if drop_small and (fitted := _drop_smallest_parts(geom, tolerance)):
-            return fitted[0], tolerance, fitted[1]
+            return geom, tolerance, 0, 0
+        if drop_small and (fitted := _drop_small_pieces(geom, tolerance)):
+            return fitted[0], tolerance, *fitted[1:]
         tolerance = 1 if tolerance == 0 else tolerance * 2
         if tolerance > MAX_TOLERANCE_M:
-            # Simplifying never removes a part, so an area of 1,000+ islands needs a pass that drops them.
+            # Simplifying never removes a part or a hole, so 1,000+ of them need a pass that drops them.
             if drop_small or family is not POLYGONAL:
                 raise GeometryError(f"cannot fit {MAX_POINTS} points within {MAX_TOLERANCE_M} m")
             tolerance, drop_small = 1, True
 
 
 def query_geometry(full):
-    """fit_query_geometry without the dropped-part count."""
+    """fit_query_geometry without the dropped-part and filled-hole counts."""
     return fit_query_geometry(full)[:2]

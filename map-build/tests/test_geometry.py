@@ -1,5 +1,6 @@
 import math
 
+import pytest
 import shapely
 from conftest import square
 
@@ -46,9 +47,9 @@ def growing(i):
     return 0.001 + i * 0.000001
 
 
-def islands(n, size=same):
-    """n squares on a grid west of the circle; square i is size(i) degrees across."""
-    return [square(-131 + (i % 100) * 0.01, 51 + (i // 100) * 0.01, size(i))["coordinates"]
+def islands(n, size=same, lon=-131, lat=51):
+    """n squares on a grid, by default west of the circle; square i is size(i) degrees across."""
+    return [square(lon + (i % 100) * 0.01, lat + (i // 100) * 0.01, size(i))["coordinates"]
             for i in range(n)]
 
 
@@ -69,7 +70,7 @@ def test_many_islands_drop_smallest_first_and_only_as_many_as_needed():
     second = square(-128.0, 49.0, 0.5)["coordinates"]
     full, _ = geometry.normalise({"type": "MultiPolygon", "coordinates": [
         circle(10_000), second, *islands(1100, growing)]})
-    query, tolerance, dropped = geometry.fit_query_geometry(full)
+    query, tolerance, dropped, _ = geometry.fit_query_geometry(full)
     left = kept(query, 1100, growing)
     # Only parts smaller than the tolerance go: simplifying further is preferred to dropping more.
     assert growing(dropped - 1) < tolerance / geometry.M_PER_DEG
@@ -89,9 +90,54 @@ def test_islands_stay_when_simplifying_alone_fits():
     # At 1 m the shape is over the cap and the islands are droppable; 2 m fits with every island.
     full, _ = geometry.normalise({"type": "MultiPolygon", "coordinates": [
         circle(10_000), *islands(700, half_metre)]})
-    query, tolerance, dropped = geometry.fit_query_geometry(full)
+    query, tolerance, dropped, _ = geometry.fit_query_geometry(full)
     assert tolerance > 0
     assert (dropped, kept(query, 700, half_metre)) == (0, list(range(700)))
+
+
+def test_holes_inside_the_tolerance_are_filled_smallest_first_only_as_many_as_needed_and_larger_holes_stay():
+    # Simplifying keeps every hole, so 1,100 holes can never fit 4096 points that way.
+    small = [c[0] for c in islands(1100, growing, lon=-126.5, lat=53.5)]
+    large = [square(-124.0, 54.5, 0.1)["coordinates"][0], square(-124.5, 55.0, 0.1)["coordinates"][0]]
+    full, _ = geometry.normalise({"type": "Polygon", "coordinates": [circle(10_000)[0], *small, *large]})
+    query, tolerance, dropped, filled = geometry.fit_query_geometry(full)
+    open_holes = shapely.STRtree(shapely.polygons(query.interiors))
+    open_small = sorted(set(open_holes.query(shapely.polygons(small), predicate="intersects")[0]))
+    assert dropped == 0 and filled == 1100 - len(open_small) > 0
+    assert growing(filled - 1) < tolerance / geometry.M_PER_DEG
+    assert open_small == list(range(1100 - len(open_small), 1100))
+    assert len(set(open_holes.query(shapely.polygons(large), predicate="intersects")[0])) == 2
+    # One more hole back would not fit.
+    assert shapely.get_num_coordinates(query) + 5 > 4096 >= shapely.get_num_coordinates(query)
+
+
+def test_a_part_whose_box_is_over_the_tolerance_is_skipped_and_smaller_parts_after_it_still_go():
+    # The sliver is first in area order, but its box is 55 km, far over the tolerance the islands need.
+    sliver = [[-128.0, 50.0], [-127.5, 50.0], [-127.5, 50.000001], [-128.0, 50.000001], [-128.0, 50.0]]
+    full, _ = geometry.normalise({"type": "MultiPolygon", "coordinates": [
+        circle(10_000), [sliver], *islands(1100, growing)]})
+    query, tolerance, dropped, _ = geometry.fit_query_geometry(full)
+    assert shapely.Polygon(sliver).area < shapely.Polygon(islands(1, growing)[0][0]).area
+    assert query.intersects(shapely.Polygon(sliver))
+    assert dropped == 1100 - len(kept(query, 1100, growing)) > 0
+    assert tolerance < 1_000
+
+
+def test_removing_a_part_removes_its_holes_and_counts_their_points_once():
+    # Each holed island is 10 points; its hole is filled first, so dropping the island frees only 5 more.
+    holed = [[c[0], square(c[0][0][0] + 0.0004, c[0][0][1] + 0.0004, 0.0002)["coordinates"][0]]
+             for c in islands(1100)]
+    full, _ = geometry.normalise({"type": "MultiPolygon", "coordinates": [circle(10_000), *holed]})
+    query, _, dropped, filled = geometry.fit_query_geometry(full)
+    assert dropped > 0 and filled == 1100 - dropped
+    assert shapely.get_num_coordinates(query) + 5 > 4096 >= shapely.get_num_coordinates(query)
+
+
+def test_a_shape_that_cannot_fit_at_100_km_still_raises():
+    degree_squares = [square(-180 + (i % 100) * 2, -60 + (i // 100) * 2, 1)["coordinates"] for i in range(1100)]
+    full, _ = geometry.normalise({"type": "MultiPolygon", "coordinates": degree_squares})
+    with pytest.raises(geometry.GeometryError):
+        geometry.fit_query_geometry(full)
 
 
 def test_no_edge_is_longer_than_ten_km_after_densifying():

@@ -112,6 +112,30 @@ def test_area_of_many_islands_loads_with_a_dropped_parts_warning(tmp_path):
     [warning] = [w for w in report["warnings"] if w["code"] == "query-parts-dropped"]
     assert report["counts"]["rows"] == 1
     assert warning["sourceId"] == "G1" and warning["count"] > 0
+    assert warning["tolerance"] == read_rows(tmp_path)["G1"]["geometryTolerance"] > 0
+
+
+def tile_input(workdir):
+    """Features as handed to tippecanoe, by source id."""
+    lines = (workdir / "tiles.geojsonl").read_text().splitlines()
+    return {f["properties"]["id"]: f for f in map(json.loads, lines)}
+
+
+def test_area_with_many_small_holes_loads_with_holes_filled_and_its_tile_input_feature_keeps_every_hole(tmp_path):
+    holes = [square(-129.5 + (i % 100) * 0.01, 52.5 + (i // 100) * 0.01, 0.001)["coordinates"][0]
+             for i in range(1100)]
+    outer = square(-130.0, 52.0, 2)["coordinates"][0]
+    gpkg = write_gpkg(tmp_path / "pip.gpkg", {"FirstNationsOutlines": [
+        pip("G1", "Area one", "C1", {"type": "Polygon", "coordinates": [outer, *holes]})]})
+    report = build("pip-consultation-areas", LOAD, gpkg, {}, tmp_path)
+    [warning] = [w for w in report["warnings"] if w["code"] == "query-holes-filled"]
+    row = read_rows(tmp_path)["G1"]
+    assert report["counts"]["rows"] == 1
+    assert warning == {"code": "query-holes-filled", "sourceId": "G1",
+                       "count": 1100 - (len(row["geometry"]["coordinates"]) - 1),
+                       "tolerance": row["geometryTolerance"]}
+    assert warning["count"] > 0 and warning["tolerance"] > 0
+    assert len(tile_input(tmp_path)["G1"]["geometry"]["coordinates"]) - 1 == 1100
 
 
 def test_consultation_area_contacts_stay_out_of_the_archive(tmp_path):
