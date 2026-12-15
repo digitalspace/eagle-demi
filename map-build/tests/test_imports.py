@@ -1,6 +1,7 @@
 """Import mode against synthetic uploads. The only network peer is a local server that records requests."""
 import http.server
 import json
+import math
 import stat
 import subprocess
 import threading
@@ -8,6 +9,8 @@ import zipfile
 from types import SimpleNamespace
 
 import pytest
+import shapely
+from shapely.geometry import shape
 
 import imports
 from conftest import square
@@ -34,12 +37,16 @@ def run(upload, blobs=None):
     return r
 
 
-def fgb_index_values(data, tmp_path):
+def fgb_features(data, tmp_path):
     fgb = tmp_path / "out.fgb"
     fgb.write_bytes(data)
     out = subprocess.run(["ogr2ogr", "-f", "GeoJSONSeq", "/vsistdout/", str(fgb)],
                          check=True, capture_output=True, text=True).stdout
-    return sorted(json.loads(line)["properties"][imports.INDEX_FIELD] for line in out.splitlines() if line)
+    return [json.loads(line) for line in out.splitlines() if line]
+
+
+def fgb_index_values(data, tmp_path):
+    return sorted(f["properties"][imports.INDEX_FIELD] for f in fgb_features(data, tmp_path))
 
 
 @pytest.fixture
@@ -146,3 +153,13 @@ def test_one_feature_over_the_cap_fails_with_a_named_reason(tmp_path):
 def test_file_outside_bc_fails_with_a_named_reason(tmp_path):
     r = run(geojson(tmp_path / "far.geojson", [point(10.0, 50.0)]))
     assert (r.message["status"], r.message["reason"]) == ("failed", "outside-bc")
+
+
+def test_imported_line_that_retraces_itself_gets_a_query_copy_with_no_doubled_edge(tmp_path):
+    retrace = {"type": "LineString", "coordinates": [[-123.0, 49.0], [-122.99, 49.0], [-123.0, 49.0], [-123.0, 49.01]]}
+    r = run(geojson(tmp_path / "route.geojson", [{"type": "Feature", "properties": {}, "geometry": retrace}]))
+    [feature] = fgb_features(r.blobs.files[("imports", f"{IMPORT_ID}/features.fgb")], tmp_path)
+    query = shape(feature["geometry"])
+    assert r.message["status"] == "ready"
+    assert math.isclose(query.length, shapely.unary_union(query).length, rel_tol=1e-9)
+    assert query.equals(shape(retrace))
