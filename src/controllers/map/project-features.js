@@ -1,6 +1,6 @@
 'use strict';
 
-// GET /projects/:id/map-features: one project's footprints and components in the current version, with
+// GET /projects/:id/map-features: every footprint and component of one project in the current version, with
 // each feature's bbox; geometry only with `?geometry=true`. 404 unless ENRICHMENT_SOURCES lists the layer.
 
 const config = require('../../config');
@@ -28,12 +28,12 @@ exports.getProjectMapFeatures = async (req, res) => {
       : await projects.getById(access, req.params.id);
     if (!project) return res.status(404).json({ error: 'Project not found' });
     // Footprints need no map entitlement, so no Keycloak group read.
-    const rows = await mapFeatures.projectFeatures({
+    const { features: rows, complete } = await mapFeatures.projectFeatures({
       layer: LAYER, projectId: String(project.id), access, mapAccess: NO_MAP_ENTITLEMENT, geometry: geometry === 'true'
     });
     const features = redactAllForAccess('mapFeatures', rows, access);
     res.set('Cache-Control', 'private, no-store');
-    return res.status(200).json({ projectId: project.id, features });
+    return res.status(200).json({ projectId: project.id, complete, features });
   } catch (err) {
     return serverError(res, err, '[map] project features failed');
   }

@@ -97,7 +97,6 @@ function mapStore(t, { projects = [], invalid = [] } = {}) {
       !hidden.includes(row.projectId) &&
       (bound['@sourceId'] === undefined || row.sourceId === bound['@sourceId']) &&
       (bound['@projectId'] === undefined || row.projectId === bound['@projectId']) &&
-      (bound['@sourceIds'] === undefined || bound['@sourceIds'].includes(row.sourceId)) &&
       (bound['@loadId'] === undefined || row.loadId === bound['@loadId']))
       .map(row => (spec.query.startsWith('SELECT VALUE c.id ') ? row.id : projected(spec.query, row)));
     if (!options.maxItemCount) return { items: structuredClone(items) };

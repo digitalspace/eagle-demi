@@ -11814,9 +11814,13 @@ paths:
       summary: One project's map footprints and components
       description: >-
         Routed on `dev` and `test`, and elsewhere only when the map store is configured (`MAP_STORAGE_ACCOUNT` set).
-        Signed-in staff (`authMiddleware`). The current
-        version's `eao-project-features` rows for the project, each with its bbox; geometry only with
-        `geometry=true`. Rows of a project the caller cannot read are never returned.
+        Signed-in staff (`authMiddleware`). Every feature of the current version's `eao-project-features`
+        rows for the project, with no cap and no paging, each with its bbox; geometry only with
+        `geometry=true`. Rows of a project the caller cannot read are never returned. Features come
+        newest `dateReceived` first, those without one last, then by `label`, then by `sourceId`.
+        `complete` is false only when the read stopped at its bound of 20,000 stored rows; the list then
+        misses features, or parts of a feature's geometry, past that bound. With no current version of the
+        layer the answer is an empty list with `complete` true.
       security:
         - ApiKeyAuth: []
         - BearerAuth: []
@@ -11832,7 +11836,15 @@ paths:
           schema: { type: string, enum: ['true', 'false'] }
       responses:
         '200':
-          description: '`{ projectId, features }`, redacted for the caller. `Cache-Control` is `private, no-store`.'
+          description: '`{ projectId, complete, features }`, redacted for the caller. `Cache-Control` is `private, no-store`.'
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  projectId: { type: string }
+                  complete: { type: boolean, description: False when the read stopped at 20,000 stored rows and the list is cut. }
+                  features: { type: array, items: { type: object } }
         '400':
           description: An unknown parameter, or `geometry` other than `true` or `false`.
         '401':

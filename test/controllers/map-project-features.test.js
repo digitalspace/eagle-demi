@@ -33,6 +33,7 @@ function world(t, sources = [LAYER]) {
   });
   store.features.set(`${LAYER}:load-1:F1`, row('F1', 'p1'));
   store.features.set(`${LAYER}:load-1:T1`, row('T1', 'p-team'));
+  return store;
 }
 
 async function list(id, query = {}) {
@@ -55,8 +56,17 @@ test('the footprint layer missing from ENRICHMENT_SOURCES is 404', async (t) => 
 
 test('features carry their bbox, and geometry only when asked', async (t) => {
   world(t);
-  const plain = (await list('p1')).body.features;
+  const plain = (await list('p1')).body;
   const full = (await list('p1', { geometry: 'true' })).body.features;
-  assert.deepStrictEqual(plain.map(f => [f.sourceId, f.bbox, f.geometry]), [['F1', [-123, 49, -122.99, 49.01], undefined]]);
+  assert.deepStrictEqual([plain.projectId, plain.complete], ['p1', true]);
+  assert.deepStrictEqual(plain.features.map(f => [f.sourceId, f.bbox, f.geometry]), [['F1', [-123, 49, -122.99, 49.01], undefined]]);
   assert.strictEqual(full[0].geometry.type, 'Polygon');
+});
+
+test('a footprint layer with no current version answers 200 with no features, complete', async (t) => {
+  const store = world(t);
+  store.layers.get(LAYER).currentVersion = null;
+  const res = await list('p1');
+  assert.strictEqual(res.statusCode, 200);
+  assert.deepStrictEqual(res.body, { projectId: 'p1', complete: true, features: [] });
 });
