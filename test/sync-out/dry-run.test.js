@@ -320,16 +320,20 @@ test('a consumer added later cannot write', async (t) => {
     });
   }
 
-  await t.test('through an https agent with its own addRequest that never reaches the http one', async (tt) => {
+  await t.test('through an https agent with its own addRequest, which only an allowed read reaches', async (tt) => {
     wireWorld(tt);
+    useEnv(tt, { COSMOS_ENDPOINT: 'https://localhost:9' });
     const before = Object.getOwnPropertyDescriptor(https.Agent.prototype, 'addRequest');
     tt.after(() => (before ? Object.defineProperty(https.Agent.prototype, 'addRequest', before) : delete https.Agent.prototype.addRequest));
     const own = https.Agent.prototype.addRequest = tt.mock.fn();
+    let read;
     const result = await dryRun(PROJECT, ROWS[PROJECT](), {}, consumerThat(async () => {
+      read = https.request('https://localhost:9/dbs', { method: 'GET' }).on('error', () => {});
+      read.destroy();
       assert.throws(() => https.request('https://notify.example/api/events', { method: 'POST' }), /refused POST notify\.example/);
       return {};
     }));
-    assert.strictEqual(own.mock.callCount(), 0);
+    assert.deepStrictEqual(own.mock.calls.map(call => call.arguments[0]), [read], 'the read went through https\'s own method');
     assert.match(result.reason, /POST notify\.example/);
   });
 
@@ -397,6 +401,21 @@ test('the end of a dry run', async (t) => {
       replaced().forEach((value, i) => assert.notStrictEqual(value, before[i]));
       throw new Error('stopped');
     }), /stopped/);
+    replaced().forEach((value, i) => assert.strictEqual(value, before[i]));
+  });
+
+  await t.test('refuses to start, and puts everything back, when an agent inherits a method it did not guard', async (tt) => {
+    wireWorld(tt);
+    const own = Object.getOwnPropertyDescriptor(https.Agent.prototype, 'addRequest');
+    const parent = Object.getPrototypeOf(https.Agent.prototype);
+    tt.after(() => {
+      Object.setPrototypeOf(https.Agent.prototype, parent);
+      if (own) Object.defineProperty(https.Agent.prototype, 'addRequest', own);
+    });
+    delete https.Agent.prototype.addRequest;
+    Object.setPrototypeOf(https.Agent.prototype, Object.create(parent, { addRequest: { value: () => {} } }));
+    const before = replaced();
+    await assert.rejects(withDryRun({}, async () => assert.fail('the work ran')), /cannot guard https/);
     replaced().forEach((value, i) => assert.strictEqual(value, before[i]));
   });
 
