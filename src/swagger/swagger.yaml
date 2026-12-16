@@ -11310,7 +11310,7 @@ paths:
                               description: Any other non-blank certificate text, such as `Certificate refused`.
                             hasActiveWork:
                               type: boolean
-                              description: A work is in progress and still active in Track.
+                              description: A work is in progress in Track, whether or not Track marks it active.
         '400':
           description: A query parameter was sent.
         '401':
