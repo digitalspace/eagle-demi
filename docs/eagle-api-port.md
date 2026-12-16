@@ -751,9 +751,9 @@ Business rules (eagle-api `api/controllers/cac.js` at `b072e79^`, the last versi
 
 Deviations: delete also sets `projectCACPublished` false, so a deleted CAC's `cacEmail` stops showing to the public. Publish refuses with 409 a project with no CAC or no `cacEmail`, and `cacEmail` and `address` must be email addresses. An unknown project is 404, where eagle-api answers 400 on create.
 
-Test use: `demi-kv-test/notify-api-key` holds eagle-notify's host key named `demi`. A direct `POST /projects/145/cac/members/remove` on test returned 200 with a real notify round trip (measured 2026-10-19).
+Test use: `demi-kv-test/notify-api-key` holds eagle-notify's limited function key named `demi`. It opens only `recordEvent`, `cacUnsubscribeMember` and `cacUnsubscribeAll`, and the same value is set on those three functions of `notify-api-test` and `notify-api-fc-test`. The vault answers only through its private endpoint. Its policy refuses a secret without an expiry date or without a content type (`text/plain`).
 
-After a key rotation, the Function App's floating Key Vault reference keeps the old value through a plain restart. Re-save the `NOTIFY_API_KEY` app setting, then restart.
+After a key rotation, the Function App's floating Key Vault reference keeps the old value through a plain restart. Re-save the `NOTIFY_API_KEY` app setting with its same reference: that restarts the app and resolves the new value.
 
 Through Front Door, `/demi/api/*` refuses every method but GET, HEAD and OPTIONS (eagle-edge rule `demiapimethod`). So eagle-admin cannot call the CAC write routes until F11 adds an edge rule.
 
