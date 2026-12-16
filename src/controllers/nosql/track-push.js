@@ -64,7 +64,7 @@ function projectRecord(body, id) {
   return { project: fields, pushedAt };
 }
 
-/** POST and PUT of a project row, created at level 1 when absent. */
+/** POST and PUT of a project row, created at level 2 (staff, not public) when absent. */
 async function writeProject(req, res, pathId) {
   const label = pathId ?? String((req.body && req.body.project && req.body.project.id) ?? '');
   try {

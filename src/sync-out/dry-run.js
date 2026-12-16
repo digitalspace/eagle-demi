@@ -266,14 +266,16 @@ function install(undo, { apiBase, issuer }, get) {
   const original = globalThis.fetch;
   replace(undo, globalThis, 'fetch', tracked(guardedFetch({ apiBase, issuer, get: get || original, original })));
 
-  // The agent, not `http.request`: the minio client copies `request` when it loads, so replacing it there misses NRS.
-  const { addRequest } = http.Agent.prototype;
-  function guardedAdd(req, options, ...rest) {
-    if (!isAllowedSdkRead(req, options?.host)) refuse(`${req.method} ${options?.host}`);
-    return addRequest.call(this, req, options, ...rest);
-  }
-  replace(undo, http.Agent.prototype, 'addRequest', guardedAdd);
-  if (https.Agent.prototype.addRequest !== guardedAdd) throw new Error(`${TAG} cannot guard https on this Node version`);
+  // The agents, not `http.request`: minio copies `request` when it loads. Some Node 24 releases give https its own method.
+  const guards = [http, https].map(m => m.Agent.prototype).filter(p => Object.hasOwn(p, 'addRequest')).map((proto) => {
+    const { addRequest } = proto;
+    replace(undo, proto, 'addRequest', function guardedAdd(req, options, ...rest) {
+      if (!isAllowedSdkRead(req, options?.host)) refuse(`${req.method} ${options?.host}`);
+      return addRequest.call(this, req, options, ...rest);
+    });
+    return proto.addRequest;
+  });
+  if (![http, https].every(m => guards.includes(m.Agent.prototype.addRequest))) throw new Error(`${TAG} cannot guard https on this Node version`);
 
   replace(undo, process.env, NATIVE_SWITCH, 'true');
   for (const level of [...Object.keys(logger.levels), 'log']) {

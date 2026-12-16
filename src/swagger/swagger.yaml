@@ -7104,7 +7104,8 @@ paths:
       description: |-
         Writes the Track project row under the same merge rules as the nightly sync. Works,
         phases and events arrive as their own records, so this writes no work document. A
-        project DEMI does not hold is created at level 1. A field staff saved in DEMI is kept.
+        project DEMI does not hold is created at level 2: EAO staff see it, the public does not.
+        A field staff saved in DEMI is kept.
         Only the `apim:track` principal may call this route, and it works whether or not
         `WORKS_WRITE` is on.
       security:

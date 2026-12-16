@@ -19,7 +19,7 @@ const {
 const phaseCatalog = require('../../src/domain/phase-catalog');
 const { trackApiToExtract } = require('../../src/seed/sources');
 const { mergeTrackProject } = require('../../src/merge/project');
-const { readForLevel } = require('../../src/helpers/access-sql');
+const { readForLevel, resolveAccess, canRead } = require('../../src/helpers/access-sql');
 const config = require('../../src/config');
 const { trackWorks, TRANSITION_DATE } = require('../fixtures/track-works-contract');
 const { logger } = require('../../src/utils/logger');
@@ -428,7 +428,7 @@ test('Track works on a project that changed Act', async (t) => {
   });
 });
 
-test('a project DEMI has never seen is created at level 1', async () => {
+test('a project DEMI has never seen is created at level 2: staff read it, IDIR and the public do not', async () => {
   const projects = fakeProjects([]);
   const links = fakeLinks();
 
@@ -437,9 +437,9 @@ test('a project DEMI has never seen is created at level 1', async () => {
   assert.strictEqual(summary.created, 1);
   const [written] = projects.writes;
   assert.strictEqual(written.id, '207');
-  assert.deepStrictEqual(written.read, readForLevel(1),
-    'admission is level 1; the merge default of 2 would publish to all of EAO');
-  assert.strictEqual(written.isPublished, false);
+  assert.deepStrictEqual([written.read, written.isPublished], [['staff'], false]);
+  const reads = user => canRead(written, resolveAccess({ user }));
+  assert.deepStrictEqual([reads({ realm_access: { roles: ['staff'] } }), reads({ identity_provider: 'idir' }), reads(undefined)], [true, false, false]);
   assert.strictEqual(written.name, 'Nicomen Wind Energy');
   assert.strictEqual(written.eaCertificate, 'Withdrawn');
   assert.strictEqual(summary.shortLinks, 1);
