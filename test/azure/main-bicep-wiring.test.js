@@ -589,8 +589,8 @@ test('the eagle-notify key is optional in the vault and empty where it was never
 // nobody reads.
 test('test names both the eagle-notify host and its vault secret', () => {
   const base = /^param notifyApiBase = '([^']*)'$/m.exec(TEST_PARAMS);
-  assert.ok(base, 'test must state notifyApiBase');
-  assert.notStrictEqual(base[1], '', 'test announces to eagle-notify, so it must name the host');
+  assert.strictEqual(base?.[1], 'https://notify-api-fc-test.azurewebsites.net',
+    'test announces to eagle-notify, so it must name the host that answers there');
   assert.match(TEST_PARAMS, /^\s+'notify-api-key'$/m,
     'and name notify-api-key in optionalSecretNames, or NOTIFY_API_KEY deploys empty and the push ' +
     'is dark while the host says otherwise');

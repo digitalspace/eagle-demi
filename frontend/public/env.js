@@ -18,7 +18,7 @@
   // eagle-notify staff API. Relative locally (dev proxy, see vite.config.ts); deploy rewrites it
   // to the notify-api host, whose CORS list must carry this site's origin.
   window.__env.NOTIFY_API_LOCATION = '/notify-api';
-  window.__env.DEV_NOTIFY_PROXY_TARGET = 'https://notify-api-test.azurewebsites.net';
+  window.__env.DEV_NOTIFY_PROXY_TARGET = 'https://notify-api-fc-test.azurewebsites.net';
   window.__env.USE_MOCK_DATA = false;
 
   // eagle-admin, for links to a project's documents. Empty = no link; dev has no eagle-admin.
