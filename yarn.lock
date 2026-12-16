@@ -2378,7 +2378,7 @@ __metadata:
     dotenv: "npm:^18.0.9"
     eslint: "npm:^10.16.0"
     exceljs: "npm:4.4.0"
-    flatgeobuf: "npm:^4.6.1"
+    flatgeobuf: "npm:^4.7.0"
     globals: "npm:^17.15.0"
     jsonwebtoken: "npm:^9.0.2"
     jwks-rsa: "npm:^4.1.0"
@@ -2838,9 +2838,9 @@ __metadata:
   languageName: node
   linkType: hard
 
-"flatgeobuf@npm:^4.6.1":
-  version: 4.6.1
-  resolution: "flatgeobuf@npm:4.6.1"
+"flatgeobuf@npm:^4.7.0":
+  version: 4.7.0
+  resolution: "flatgeobuf@npm:4.7.0"
   dependencies:
     "@bokuweb/zstd-wasm": "npm:0.0.27"
     "@repeaterjs/repeater": "npm:3.1.0"
@@ -2850,7 +2850,7 @@ __metadata:
   dependenciesMeta:
     ol:
       optional: true
-  checksum: 10c0/f2eaaa26fcd98fada846711101ad5f8177503f12a8c9ce1d6d478e6218803962f4493344620adc95a0633fc33dc000ec2a4b00a4561b808b77ee4cdff9d665cd
+  checksum: 10c0/eabdb4a088c97feba16b478cf1ef3feb91ac7c737659abfd5944c3afc6a8d5a1f6831b64825cd6f375e5a6948d1bff5a866e1fe55b952ea6865f5137b5415260
   languageName: node
   linkType: hard
 
