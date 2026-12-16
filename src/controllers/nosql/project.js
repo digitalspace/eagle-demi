@@ -360,7 +360,7 @@ exports.createProject = async (req, res) => {
       return res.status(400).json({ error: 'trackProjectId must be an integer' });
     }
 
-    // Nothing reaches level 2 or above by being created
+    // A project created here starts at level 1
     // (/demi/access/access-checks-and-credentials/ "Change a record's level").
     const read = readForLevel(1);
     const now = new Date().toISOString();

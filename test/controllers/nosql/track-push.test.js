@@ -15,7 +15,6 @@ const aiSearch = require('../../../src/search/ai-search');
 const projectController = require('../../../src/controllers/nosql/project');
 const { postTrackProject, putTrackProject, deleteTrackProject } = require('../../../src/controllers/nosql/track-push');
 const works = require('../../../src/repositories/works');
-const { readForLevel } = require('../../../src/helpers/access-sql');
 const { DEMI_OWNED_AT, TRACK_PUSHED_AT } = require('../../../src/ownership/project');
 const config = require('../../../src/config');
 const { logger } = require('../../../src/utils/logger');
@@ -101,7 +100,7 @@ const del = async (id = '207') => {
 test('PUT /track/projects/:id', async (t) => {
   t.afterEach(() => t.mock.restoreAll());
 
-  await t.test('a POST creates the project at level 1 with its push stamp', async (t) => {
+  await t.test('a POST creates the project at level 2, unpublished, with its push stamp', async (t) => {
     const seen = stage(t);
 
     const res = mockRes();
@@ -109,7 +108,8 @@ test('PUT /track/projects/:id', async (t) => {
 
     assert.strictEqual(res.statusCode, 201);
     assert.deepStrictEqual(res.body, { id: ID, action: 'created' });
-    assert.deepStrictEqual(seen.row(ID).read, readForLevel(1));
+    assert.deepStrictEqual(seen.row(ID).read, ['staff']);
+    assert.strictEqual(seen.row(ID).isPublished, false);
     assert.strictEqual(seen.row(ID)[TRACK_PUSHED_AT], PUSHED_AT);
   });
 
