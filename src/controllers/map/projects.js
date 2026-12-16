@@ -21,9 +21,9 @@ function certificateOf(value) {
   return { certificateNumber: null, certificateStatus: text || null };
 }
 
-// Track switches off an abandoned work without closing it, so only an active one counts.
+// A work in progress counts even when inactive: Track's `isActive` says whether a work is listed, not under way.
 const hasActiveWork = (works) => Array.isArray(works) &&
-  works.some(work => work && work.isActive === true && IN_PROGRESS.has(work.workState));
+  works.some(work => work && IN_PROGRESS.has(work.workState));
 
 /** One GeoJSON Feature per redacted row still active with a centroid; an `eagle-<id>` twin of a listed Track row is left out. */
 function featuresOf(rows) {

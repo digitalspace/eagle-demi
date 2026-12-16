@@ -12,14 +12,14 @@ const MAP_CAP = 5000;
 const FEED_FIELDS = ['id', 'read', 'isPublished', 'vis', 'pinsRead',
   'eagleId', 'name', 'projectType', 'isActive', 'eaCertificate', 'centroid', 'environmentalRegion'];
 
-/** The feed fields of this caller's `selectFor` projection; `works` keeps two keys per work. */
+/** The feed fields of this caller's `selectFor` projection; `works` keeps each work's `workState`. */
 function feedSelect(access) {
   const full = selectFor(CONTAINER, access, PARTITION_FIELD);
   // selectFor owns the level rule; '*' is level 0, every field.
   const projected = (field) => full === '*' || full.includes(`${JSON.stringify(field)}:`);
   const props = FEED_FIELDS.filter(projected).map(field => `${JSON.stringify(field)}: c[${JSON.stringify(field)}]`);
   if (projected('works')) {
-    props.push('"works": ARRAY(SELECT VALUE {"isActive": w.isActive, "workState": w.workState} FROM w IN c.works)');
+    props.push('"works": ARRAY(SELECT VALUE {"workState": w.workState} FROM w IN c.works)');
   }
   return `VALUE { ${props.join(', ')} }`;
 }

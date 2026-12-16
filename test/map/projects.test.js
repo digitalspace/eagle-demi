@@ -76,10 +76,13 @@ test('each point carries its type, region, certificate and work codes', async (t
     }),
     project('2', {
       projectType: 'Energy - Electricity', eaCertificate: 'Certificate refused',
-      // Abandoned: Track switched it off without closing it.
-      works: [{ isActive: false, workState: 'IN_PROGRESS' }, { isActive: true, workState: 'COMPLETED' }]
+      // Track counts an inactive work in progress as in progress.
+      works: [{ isActive: false, workState: 'IN_PROGRESS' }]
     }),
-    project('3', { eaCertificate: '  ', environmentalRegion: 'Thompson-Okanagan' })
+    project('3', {
+      eaCertificate: '  ', environmentalRegion: 'Thompson-Okanagan',
+      works: [{ isActive: true, workState: 'COMPLETED' }]
+    })
   ]);
 
   const props = propsById(await feed(STAFF));
@@ -89,8 +92,9 @@ test('each point carries its type, region, certificate and work codes', async (t
   });
   assert.strictEqual(props['2'].typeCode, 'energy-electricity');
   assert.deepStrictEqual([props['2'].certificateNumber, props['2'].certificateStatus], [null, 'Certificate refused']);
-  assert.strictEqual(props['2'].hasActiveWork, false);
+  assert.strictEqual(props['2'].hasActiveWork, true);
   assert.deepStrictEqual([props['3'].certificateNumber, props['3'].certificateStatus], [null, null]);
+  assert.strictEqual(props['3'].hasActiveWork, false, 'an active work that is not in progress');
   assert.strictEqual(props['3'].regionCode, null, 'a region name the list lacks');
 });
 
@@ -98,11 +102,11 @@ test('each point carries its type, region, certificate and work codes', async (t
 function fakeProjectingQuery(t, rows) {
   return t.mock.method(cosmos, 'query', async (container, spec) => {
     const fields = [...spec.query.matchAll(/"(\w+)": c\["\1"\]/g)].map(m => m[1]);
-    const slimWorks = spec.query.includes('"works": ARRAY(SELECT VALUE {"isActive": w.isActive, "workState": w.workState} FROM w IN c.works)');
+    const slimWorks = spec.query.includes('"works": ARRAY(SELECT VALUE {"workState": w.workState} FROM w IN c.works)');
     return {
       items: rows.map(row => ({
         ...Object.fromEntries(fields.filter(field => field in row).map(field => [field, row[field]])),
-        ...(slimWorks ? { works: (row.works || []).map(w => ({ isActive: w.isActive, workState: w.workState })) } : {})
+        ...(slimWorks ? { works: (row.works || []).map(w => ({ workState: w.workState })) } : {})
       }))
     };
   });
