@@ -8,6 +8,7 @@ process.env.NODE_ENV = 'test';
 const test = require('node:test');
 const assert = require('node:assert');
 const http = require('node:http');
+const https = require('node:https');
 const Minio = require('minio');
 const { CosmosClient } = require('@azure/cosmos');
 const { QueueClient, StorageSharedKeyCredential } = require('@azure/storage-queue');
@@ -319,6 +320,19 @@ test('a consumer added later cannot write', async (t) => {
     });
   }
 
+  await t.test('through an https agent with its own addRequest that never reaches the http one', async (tt) => {
+    wireWorld(tt);
+    const before = Object.getOwnPropertyDescriptor(https.Agent.prototype, 'addRequest');
+    tt.after(() => (before ? Object.defineProperty(https.Agent.prototype, 'addRequest', before) : delete https.Agent.prototype.addRequest));
+    const own = https.Agent.prototype.addRequest = tt.mock.fn();
+    const result = await dryRun(PROJECT, ROWS[PROJECT](), {}, consumerThat(async () => {
+      assert.throws(() => https.request('https://notify.example/api/events', { method: 'POST' }), /refused POST notify\.example/);
+      return {};
+    }));
+    assert.strictEqual(own.mock.callCount(), 0);
+    assert.match(result.reason, /POST notify\.example/);
+  });
+
   await t.test('through the Cosmos, queue and NRS clients, while a Cosmos query still goes out', async (tt) => {
     const stub = await startStub(req => ({
       json: req.url === '/' ? { writableLocations: [], readableLocations: [] } : { Documents: [{ id: 'a' }], _count: 1 }
@@ -371,9 +385,10 @@ test('rows of one dry run share no recorded state', async (t) => {
 test('the end of a dry run', async (t) => {
   t.beforeEach(tt => useEnv(tt, ENV));
   /** What a dry run replaces, as it stands now. */
-  const replaced = () => [globalThis.fetch, process.env[NATIVE_SWITCH], logger.info, logger.debug, http.Agent.prototype.addRequest];
+  const replaced = () => [globalThis.fetch, process.env[NATIVE_SWITCH], logger.info, logger.debug,
+    http.Agent.prototype.addRequest, https.Agent.prototype.addRequest];
 
-  await t.test('puts fetch, the switch, the logs and the HTTP agent back when the work throws, not before', async (tt) => {
+  await t.test('puts fetch, the switch, the logs and the HTTP and HTTPS agents back when the work throws, not before', async (tt) => {
     wireWorld(tt);
     delete process.env[NATIVE_SWITCH];
     const before = replaced();
