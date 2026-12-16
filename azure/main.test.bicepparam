@@ -247,8 +247,10 @@ param deployMap = true
 param mapScanCapGBPerMonth = 5
 // The privateEndpoint subnet the intake endpoint uses is full too.
 param mapPrivateEndpointSubnetId = '/subscriptions/7897ceb1-9a86-4639-87d7-7f9ff67142b3/resourceGroups/c4b0a8-test-networking/providers/Microsoft.Network/virtualNetworks/c4b0a8-test-vwan-spoke/subnets/snet-demi-pe-test'
+// localhost is the eagle-centre dev server.
 param mapFrontendOrigins = [
   centreTestSite
+  'http://localhost:4200'
 ]
 param mapBuildJobImage = 'ghcr.io/digitalspace/eagle-demi/map-build-job@sha256:8d1c142a1dfd29f838271991b034bd62f3f74a04f1d22780d2ea6689377d35e2'
 
