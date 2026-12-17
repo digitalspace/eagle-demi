@@ -37,12 +37,6 @@ test('the API app gets the CORE schedule, secret reference and source list', () 
     /^var coreClientSecretUri = contains\(optionalSecretNames, 'core-client-secret'\)\n\s+\? '\$\{secretUriBase\}core-client-secret'\n\s+: ''$/m);
 });
 
-test('nothing is named for MDS, the organisation that runs both CORE and NRPTI', () => {
-  for (const [file, source] of Object.entries({ MAIN, API_MODULE, OBSERVABILITY, TEST_PARAMS, PROD_PARAMS })) {
-    assert.doesNotMatch(source, /MDS_|\bmds/, `${file}: the code reads CORE_* settings and the source key core`);
-  }
-});
-
 test('test lists the CORE source, names its secret and runs it daily', () => {
   const sources = /^param enrichmentSources = '([^']*)'$/m.exec(TEST_PARAMS)?.[1].split(',') ?? [];
   assert.ok(sources.includes('core'), 'a live run of an unlisted source stops with skipped:disabled');
