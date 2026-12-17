@@ -125,6 +125,13 @@ test('sync-nrpti', async (t) => {
     assert.strictEqual(writes(seen), 0);
   });
 
+  await t.test('a live run that links nothing throws before any write or clear', async () => {
+    const seen = wire({ pages: { Order: [[order('o1', { _epicProjectId: 'nope' })]] }, withSummary: ['p1'] });
+
+    await assert.rejects(run({ live: true }), /nothing links to a project/);
+    assert.strictEqual(writes(seen), 0);
+  });
+
   await t.test('--clear-only removes every summary, even with nrpti disabled, and neither fetches nor writes rows', async () => {
     const seen = wire({ pages: { Order: [[order('o1')]] }, withSummary: ['p1', 'gone'], enabled: false });
 
