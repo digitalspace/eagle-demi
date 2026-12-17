@@ -1,0 +1,174 @@
+[
+  {
+    "mineNo": "0100018",
+    "name": "Kitsault Mine",
+    "links": [
+      { "eagleId": "5885118daaecd9001b821e2b", "project": "Kitsault Mine", "evidence": "nrpti" }
+    ]
+  },
+  {
+    "mineNo": "0100019",
+    "name": "Tulsequah Chief Mine",
+    "links": [
+      { "eagleId": "58851056aaecd9001b80ebf8", "project": "Tulsequah Chief Mine", "evidence": "nrpti" }
+    ]
+  },
+  {
+    "mineNo": "0100073",
+    "name": "Eskay Creek Mine",
+    "links": [
+      { "eagleId": "58851024aaecd9001b80bbd3", "project": "Eskay Creek Mine", "evidence": "nrpti" }
+    ]
+  },
+  {
+    "mineNo": "0100108",
+    "name": "KSM Mine",
+    "links": [
+      { "eagleId": "58851156aaecd9001b81e652", "project": "KSM", "evidence": "hand-checked" }
+    ]
+  },
+  {
+    "mineNo": "0100270",
+    "name": "Brucejack Mine",
+    "links": [
+      { "eagleId": "588511caaaecd9001b825bcb", "project": "Brucejack Mine", "evidence": "nrpti" }
+    ]
+  },
+  {
+    "mineNo": "0101102",
+    "name": "Red Chris Mine",
+    "links": [
+      { "eagleId": "588510c4aaecd9001b8155e3", "project": "Red Chris Porphyry Copper-Gold Mine", "evidence": "nrpti" }
+    ]
+  },
+  {
+    "mineNo": "0200094",
+    "name": "Huckleberry Mine",
+    "links": [
+      { "eagleId": "5885106baaecd9001b80ff3a", "project": "Huckleberry Copper and Gold Mine", "evidence": "nrpti" }
+    ]
+  },
+  {
+    "mineNo": "0300004",
+    "name": "Afton-Ajax Mine",
+    "links": [
+      { "eagleId": "58851197aaecd9001b8227cc", "project": "Ajax Mine", "evidence": "nrpti" }
+    ]
+  },
+  {
+    "mineNo": "0300010",
+    "name": "Highland Valley Copper Mine",
+    "links": [
+      { "eagleId": "5cd9b4b56a15600025df0cc8", "project": "Highland Valley Copper Mine Life Extension", "evidence": "nrpti" }
+    ]
+  },
+  {
+    "mineNo": "0600337",
+    "name": "Elkview Operations",
+    "links": [
+      { "eagleId": "588511e8aaecd9001b827a9b", "project": "Baldy Ridge Extension", "evidence": "nrpti" },
+      { "eagleId": "58851067aaecd9001b80fb60", "project": "Bodie Waste Dump", "evidence": "hand-checked" }
+    ]
+  },
+  {
+    "mineNo": "0600338",
+    "name": "Greenhills Operations",
+    "links": [
+      { "eagleId": "58851069aaecd9001b80fd4d", "project": "Cougar South/Main Pits and West Spoil Coal", "evidence": "hand-checked" }
+    ]
+  },
+  {
+    "mineNo": "0900118",
+    "name": "Willow Creek Mine",
+    "links": [
+      { "eagleId": "58851002aaecd9001b809b16", "project": "Willow Creek", "evidence": "nrpti" }
+    ]
+  },
+  {
+    "mineNo": "0900215",
+    "name": "Brule Coal Mine",
+    "links": [
+      { "eagleId": "588510deaaecd9001b816eec", "project": "Brule Mine", "evidence": "nrpti" }
+    ]
+  },
+  {
+    "mineNo": "1101163",
+    "name": "Mount Polley Mine",
+    "links": [
+      { "eagleId": "58851049aaecd9001b80de7d", "project": "Mt. Polley Copper", "evidence": "nrpti" }
+    ]
+  },
+  {
+    "mineNo": "1200003",
+    "name": "Line Creek Operations",
+    "links": [
+      { "eagleId": "58851185aaecd9001b821677", "project": "Line Creek Operations Phase II", "evidence": "nrpti" },
+      { "eagleId": "58851079aaecd9001b810cb5", "project": "Line Creek Coal", "evidence": "nrpti" }
+    ]
+  },
+  {
+    "mineNo": "1200004",
+    "name": "Fording River Operations",
+    "links": [
+      { "eagleId": "588511a6aaecd9001b823734", "project": "Fording River Operations Swift", "evidence": "hand-checked" }
+    ]
+  },
+  {
+    "mineNo": "1300188",
+    "name": "Mount Milligan Mine",
+    "links": [
+      { "eagleId": "58851117aaecd9001b81a8b2", "project": "Mt. Milligan Copper-Gold", "evidence": "nrpti" },
+      { "eagleId": "58851038aaecd9001b80cf15", "project": "Mount Milligan Copper/Gold", "evidence": "nrpti" }
+    ]
+  },
+  {
+    "mineNo": "1300244",
+    "name": "Kemess Mine",
+    "links": [
+      { "eagleId": "5885100caaecd9001b80a4b7", "project": "Kemess South", "evidence": "nrpti" },
+      { "eagleId": "588511e6aaecd9001b8278ae", "project": "Kemess Underground", "evidence": "nrpti" }
+    ]
+  },
+  {
+    "mineNo": "1300281",
+    "name": "Blackwater Mine",
+    "links": [
+      { "eagleId": "588511c0aaecd9001b82522a", "project": "Blackwater Gold", "evidence": "hand-checked" }
+    ]
+  },
+  {
+    "mineNo": "1610173",
+    "name": "Orca Sand & Gravel Project",
+    "links": [
+      { "eagleId": "588510b6aaecd9001b814868", "project": "Orca Sand and Gravel", "evidence": "nrpti" }
+    ]
+  },
+  {
+    "mineNo": "1620907",
+    "name": "Cariboo Gold Mine",
+    "links": [
+      { "eagleId": "5d40cc5b4cb2c7001b1336b8", "project": "Cariboo Gold Project", "evidence": "hand-checked" }
+    ]
+  },
+  {
+    "mineNo": "1640013",
+    "name": "Wolverine Coal Mine",
+    "links": [
+      { "eagleId": "58851085aaecd9001b811843", "project": "Wolverine Coal Mine", "evidence": "nrpti" }
+    ]
+  },
+  {
+    "mineNo": "1640340",
+    "name": "Trend-Roman Mine",
+    "links": [
+      { "eagleId": "58851142aaecd9001b81d310", "project": "Roman Coal Mine", "evidence": "nrpti" }
+    ]
+  },
+  {
+    "mineNo": "1640549",
+    "name": "Murray River Coal Mine",
+    "links": [
+      { "eagleId": "5885119caaecd9001b822d93", "project": "Murray River Coal", "evidence": "nrpti" }
+    ]
+  }
+]
