@@ -145,7 +145,7 @@ test('the `sources` allowlist is ENRICHMENT_SOURCES, not a hardcoded key', async
 
   t.after(() => { config.enrichmentSources = ['wildfire']; });
 
-  await t.test('empty list: no enrichment leaves at all — the prod setting', () => {
+  await t.test('empty list: no enrichment leaves at all', () => {
     config.enrichmentSources = [];
     assert.strictEqual(redactForAccess('projects', stored(), ANON_ACCESS).sources, undefined);
   });

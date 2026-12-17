@@ -212,7 +212,7 @@ test('access simulate', async (t) => {
 
   await t.test('sources.wildfire reports what the redactor publishes, not the catalog', (t) => {
     // The catalog pins the field at 4/4, but the redactor lets `sources.*` out only for the keys
-    // ENRICHMENT_SOURCES names — empty in prod. Reading the catalog alone over-reported it.
+    // ENRICHMENT_SOURCES names; prod lists only the two map layer keys. Reading the catalog alone over-reported it.
     const wildfire = () => run({}).body.fields.projects.find(f => f.field === 'sources.wildfire');
     t.after(() => { config.enrichmentSources = []; });
 

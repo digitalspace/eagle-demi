@@ -101,7 +101,7 @@ param syncNamespaces = '6cdc9e-dev,6cdc9e-test'
 
 // The map explorer renders the wildfire aggregate. 'nrpti' (NRPTI mines and records) is left out
 // until the business approves pulling NRPTI data. 'eao-project-features' and 'pip-consultation-areas'
-// are the hosted map layers; prod publishes none of these until the map's prod rollout.
+// are the hosted map layers, the only two prod lists.
 param enrichmentSources = 'wildfire,eao-project-features,pip-consultation-areas'
 
 // TEST, not dev. src/seed/sources.js defaults to the eagle-DEV instance when this is unset, so

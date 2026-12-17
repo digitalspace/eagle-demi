@@ -90,8 +90,8 @@ function visibleChildren(catalog, dials, level, key, value, record) {
     if (!catalogKey.startsWith(prefix)) continue;
     const child = catalogKey.slice(prefix.length);
     if (!(child in value)) continue;
-    // `sources.*` leaves the API only for the keys ENRICHMENT_SOURCES names (empty in prod) — the
-    // allowlist publicView held before this replaced it.
+    // `sources.*` leaves the API only for the keys ENRICHMENT_SOURCES names; prod lists only the map
+    // layers eao-project-features and pip-consultation-areas, so no `sources` key leaves there.
     if (key === 'sources' && !config.enrichmentSources.includes(child)) continue;
     if (visible(level, childVis(catalog, dials, key, catalogKey, record))) out[child] = value[child];
   }
