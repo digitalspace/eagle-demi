@@ -472,6 +472,7 @@ html, body {
 
 .ps-card__title {
   font: var(--typography-bold-small-body);
+  margin: 0;
 }
 
 .ps-card__text {
@@ -580,6 +581,88 @@ html, body {
 
 .ps-list--nested > .ps-list__row {
   border-bottom: none;
+}
+
+/* The leading columns have set widths, so the tables of several mines line up. */
+.ps-permits {
+  margin-top: var(--layout-margin-small);
+  font: var(--typography-regular-small-body);
+  font-variant-numeric: tabular-nums;
+  text-align: left;
+}
+
+.ps-permits tr {
+  border-bottom: var(--layout-border-width-small) solid var(--surface-color-border-default);
+}
+
+.ps-permits tbody tr:last-child {
+  border-bottom: none;
+}
+
+.ps-permits :is(th, td) {
+  padding: var(--layout-padding-small) var(--layout-padding-medium) var(--layout-padding-small) 0;
+  vertical-align: baseline;
+}
+
+.ps-permits :is(th, td):last-child {
+  padding-right: 0;
+}
+
+.ps-permits thead th {
+  font: var(--typography-bold-label);
+  color: var(--typography-color-secondary);
+  white-space: nowrap;
+}
+
+.ps-permits thead th:nth-child(1) { width: 7rem; }
+.ps-permits thead th:nth-child(2) { width: 5rem; }
+.ps-permits thead th:nth-child(3) { width: 7rem; }
+.ps-permits thead th:nth-child(4) { width: 8rem; }
+
+.ps-permits tbody th {
+  font: var(--typography-bold-small-body);
+}
+
+/* Five columns do not fit a phone: permit and status share a line, then the two dates where both fit. */
+@media (max-width: 600px) {
+  .ps-permits,
+  .ps-permits tbody {
+    display: block;
+  }
+
+  .ps-permits thead {
+    display: none;
+  }
+
+  .ps-permits tbody tr {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--layout-margin-xsmall) var(--layout-margin-small);
+    align-items: baseline;
+    padding: var(--layout-padding-small) 0;
+  }
+
+  .ps-permits tbody :is(th, td) {
+    padding: 0;
+  }
+
+  /* Leaves room for the status pill and nothing more, so a date never moves up beside it. */
+  .ps-permits tbody th {
+    flex: 1 1 calc(100% - 5rem);
+  }
+
+  .ps-permits td:nth-child(n + 3) {
+    flex: 1 1 8.5rem;
+  }
+
+  .ps-permits td:last-child {
+    flex-basis: 100%;
+  }
+
+  .ps-permits td[data-label]::before {
+    content: attr(data-label) ' ';
+    color: var(--typography-color-secondary);
+  }
 }
 
 .ps-unmatched {
