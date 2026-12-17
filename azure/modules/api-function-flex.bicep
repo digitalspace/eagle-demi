@@ -337,6 +337,12 @@ param syncProjectsSchedule string = ''
 @description('NCRONTAB schedule for the NRPTI sync timer, e.g. `0 30 10 * * *`. Empty registers no timer.')
 param nrptiSyncSchedule string = ''
 
+@description('NCRONTAB schedule for the MDS mines sync timer, e.g. `0 45 10 * * *`. Empty registers no timer.')
+param mdsSyncSchedule string = ''
+
+@description('Key Vault URI of the MDS Keycloak client secret. Empty leaves MDS_CLIENT_SECRET blank.')
+param mdsClientSecretUri string = ''
+
 // Bulk download. An app setting deployed as '' stays in the settings list as an empty string;
 // the code treats empty as off.
 @description('Storage queue the bulk-download worker triggers on. Empty registers no worker, which leaves the feature off.')
@@ -958,6 +964,14 @@ resource apiFunctionApp 'Microsoft.Web/sites@2023-12-01' = {
         {
           name: 'NRPTI_SYNC_SCHEDULE'
           value: nrptiSyncSchedule
+        }
+        {
+          name: 'MDS_SYNC_SCHEDULE'
+          value: mdsSyncSchedule
+        }
+        {
+          name: 'MDS_CLIENT_SECRET'
+          value: empty(mdsClientSecretUri) ? '' : '@Microsoft.KeyVault(SecretUri=${mdsClientSecretUri})'
         }
         // api/index.js registers the bulk worker only when set; the host resolves
         // `%BULK_DOWNLOADS_QUEUE%`. Empty is off (it stays in the list as '', and the code treats that as off).

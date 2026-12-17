@@ -93,6 +93,8 @@ param optionalSecretNames = [
   'edge-ban-policy'
   // The extraction job's own key: principal extraction-job, demi-service-write.
   'extraction-job-api-key'
+  // The Keycloak client secret the MDS mines sync uses; see mdsSyncSchedule below.
+  'mds-client-secret'
 ]
 
 // The namespaces demi-secret-sync-test owns. Both nonprod namespaces, and prod is deliberately not
@@ -102,7 +104,8 @@ param syncNamespaces = '6cdc9e-dev,6cdc9e-test'
 // The map explorer renders the wildfire aggregate. 'nrpti' (NRPTI mines and records) is left out
 // until the business approves pulling NRPTI data. 'eao-project-features' and 'pip-consultation-areas'
 // are the hosted map layers; prod publishes none of these until the map's prod rollout.
-param enrichmentSources = 'wildfire,eao-project-features,pip-consultation-areas'
+// 'mds' is the MDS mines and permits, readable by staff only.
+param enrichmentSources = 'wildfire,eao-project-features,pip-consultation-areas,mds'
 
 // TEST, not dev. src/seed/sources.js defaults to the eagle-DEV instance when this is unset, so
 // leaving it out of the template does not merely lose a setting — it repoints staging's seed at
@@ -320,6 +323,9 @@ param syncProjectsSchedule = '0 */5 * * * *'
 // Off until the business approves NRPTI data; to turn on, set '0 30 10 * * *' (daily 10:30 UTC)
 // and add 'nrpti' to enrichmentSources. Test only: prod has no NRPTI containers.
 param nrptiSyncSchedule = ''
+
+// Daily 10:45 UTC. Writes only while enrichmentSources lists 'mds'. Test only: prod has no mines container.
+param mdsSyncSchedule = '0 45 10 * * *'
 
 // ── PDF title worker ──────────────────────────────────────────────────────────────────────────
 // Test only. pdfTitleLive true: the worker writes titles into test originals; set false to list work and write nothing.

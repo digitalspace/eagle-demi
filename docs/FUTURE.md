@@ -12,13 +12,11 @@ Not scheduled. Added 2026-08-26.
     described in `/demi/access/attribute-level-access/` and
     `/demi/decisions/adr-010-attribute-level-access-control/`
   - eagle-api's separate `INTERNAL_API_KEY`, which skips scope checks
-- **One engine for data sources with visible syncs.** Each source is bespoke: Track nightly
-  over its API (`sync-track-projects.js`) + `merge/project.js`, Eagle via seed (`seed-nosql.js`, on
-  demand) and push (`/eagle/*` routes), wildfire via `sync-wildfires.js` (manual POST), NRPTI via
-  `sync-nrpti.js` (test-only timer and CLI).
-  - No registry of sources, no last-run / row-count / error surface.
-  - NRPTI is the second enrichment source and stays bespoke until a third source or a status screen needs a registry.
-  - Target: a `sources` registry (name, kind, schedule, last run, counts, errors) + one runner that the existing scripts plug into, exposed on `/admin`. The `/demi/data/sources-and-status/` contract stands until then.
+- **One engine for data sources with visible syncs.** The shared runner exists: `src/sync-in/` holds
+  the list of sources, the checks before a write, the last-run record and the log line. MDS is the
+  only source on it.
+  - Still to move: NRPTI (`sync-nrpti.js`, after its first live run, so the move can be checked against it), wildfire (`sync-wildfires.js`, manual POST), Track (nightly, `sync-track-projects.js` + `merge/project.js`) and Eagle (`seed-nosql.js` on demand, and the `/eagle/*` push routes).
+  - Still to build: a status route and an `/admin` screen with each source's schedule, last run, counts and errors. The run records are in the `config` container as `sync-run-<source>`.
 - **Geo syncs as their own managed group.** Wildfire (DataBC WFS → `wildfires` + `sources.wildfire`),
   boundaries (checked-in GeoJSON → `boundaries`), the map's live DataBC layer. Same engine as
   above, geo-flavoured: bbox/centroid validation, `[lon, lat]` invariant, staleness shown on `/map`

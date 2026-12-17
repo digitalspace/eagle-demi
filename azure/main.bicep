@@ -407,6 +407,9 @@ param syncProjectsSchedule string = ''
 @description('NCRONTAB schedule for the NRPTI sync timer, e.g. `0 30 10 * * *`. Empty runs it never. Test only.')
 param nrptiSyncSchedule string = ''
 
+@description('NCRONTAB schedule for the MDS mines sync timer, e.g. `0 45 10 * * *`. Empty runs it never. Test only.')
+param mdsSyncSchedule string = ''
+
 // Bulk download. The switches default off, so an environment gets the queue and container without
 // the feature running. A .bicepparam sets a cap only to override it.
 @description('Storage queue the bulk-download worker triggers on, e.g. `bulk-downloads`. Empty runs no worker.')
@@ -681,6 +684,9 @@ var accessGateSecretUri = deployFoundation
 var syncOutEagleClientSecretUri = contains(optionalSecretNames, 'eagle-sync-out-client-secret')
   ? '${secretUriBase}eagle-sync-out-client-secret'
   : ''
+var mdsClientSecretUri = contains(optionalSecretNames, 'mds-client-secret')
+  ? '${secretUriBase}mds-client-secret'
+  : ''
 var edgeBanPolicySecretUri = contains(optionalSecretNames, 'edge-ban-policy')
   ? '${secretUriBase}edge-ban-policy'
   : ''
@@ -873,6 +879,7 @@ module observability './modules/observability.bicep' = if (deployFoundation) {
     // Same values the API timers get, so a timer that never runs has no alert expecting it.
     syncProjectsSchedule: syncProjectsSchedule
     syncTeamsSchedule: syncTeamsSchedule
+    mdsSyncSchedule: mdsSyncSchedule
     backupSweepSchedule: backupSweepSchedule
     storeSyncSchedule: effectiveStoreSyncSchedule
     deployStoreSyncAlert: deployStoreSyncAlert
@@ -960,6 +967,8 @@ module apiFunctionFlex './modules/api-function-flex.bicep' = if (!empty(apiFlexS
     syncTeamsSchedule: syncTeamsSchedule
     syncProjectsSchedule: syncProjectsSchedule
     nrptiSyncSchedule: nrptiSyncSchedule
+    mdsSyncSchedule: mdsSyncSchedule
+    mdsClientSecretUri: mdsClientSecretUri
     bulkDownloadsQueue: bulkDownloadsQueue
     bulkCleanupSchedule: bulkCleanupSchedule
     chunkRestampQueue: chunkRestampQueue
