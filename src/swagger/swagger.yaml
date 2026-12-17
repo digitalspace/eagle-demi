@@ -3683,12 +3683,13 @@ paths:
 
   /api/projects/{id}/mines:
     get:
-      summary: List a project's NRPTI mines
+      summary: List a project's NRPTI and MDS mines
       description: >-
-        Mines from NRPTI (BC Mine Information) linked to the project by its EPIC id, as the
-        NRPTI sync stored them. Anonymous callers get public rows and fields only; `source` is
-        staff only. Only on environments whose `ENRICHMENT_SOURCES` lists `nrpti`; elsewhere the
-        route answers 404.
+        Mines linked to the project, as the NRPTI and MDS (Mines Digital Services) syncs stored
+        them. A mine held by both sources is two rows, told apart by `source.system` (`nrpti` or
+        `mds`). MDS rows go to staff callers only. Other callers get public rows and fields only;
+        `source` and `permits` are staff only. Only rows of a source `ENRICHMENT_SOURCES` lists are
+        returned; where it lists neither `nrpti` nor `mds` the route answers 404.
       parameters:
         - $ref: '#/components/parameters/ProjectIdOrEagleId'
         - $ref: '#/components/parameters/MirrorPageSize'
@@ -3707,12 +3708,25 @@ paths:
                 type: array
                 items:
                   type: object
+                  properties:
+                    permits:
+                      type: array
+                      description: MDS rows only. Staff only.
+                      items:
+                        type: object
+                        properties:
+                          permitNo: { type: string, nullable: true }
+                          status: { type: string, nullable: true, description: '`open` or `closed`.' }
+                          firstIssuedAt: { type: string, nullable: true }
+                          authorizationEndDate: { type: string, nullable: true }
+                          permittee: { type: string, nullable: true }
+                          bcRegistrationNumber: { type: string, nullable: true }
         '400':
           description: An unknown parameter, or an anonymous caller asked for more than 100 rows.
         '401':
           description: A Bearer token was presented and rejected. No token gets the public view.
         '404':
-          description: NRPTI is not enabled here, or the project is not found or not readable by the caller.
+          description: Neither NRPTI nor MDS is enabled here, or the project is not found or not readable by the caller.
 
   /api/projects/{id}/regulatory-records:
     get:

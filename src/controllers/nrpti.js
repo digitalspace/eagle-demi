@@ -1,8 +1,8 @@
 'use strict';
 
 /**
- * NRPTI mines and compliance records of one project, read from what `sync-nrpti` stored. Both
- * routes 404 unless `ENRICHMENT_SOURCES` lists `nrpti`, so prod answers as if they did not exist.
+ * Mines (NRPTI and MDS) and compliance records (NRPTI) of one project, as the syncs stored them. A route
+ * 404s unless `ENRICHMENT_SOURCES` lists one of its sources, so prod answers as if it did not exist.
  */
 
 const config = require('../config');
@@ -12,12 +12,19 @@ const regulatoryRecords = require('../repositories/regulatory-records');
 const { resolveAccess, pageSizeFor } = require('../helpers/access-sql');
 const { redactAllForAccess } = require('../vis/redact');
 const { serverError } = require('../helpers/response');
+const { levelOf } = require('../vis/level');
 const { NO_STORE } = require('./nosql/mirror-reads');
 
-function listForProject(entity, repository) {
+const STAFF_LEVEL = 2;
+
+// A credential can admit a non-staff holder to a staff-level row, so `read` alone does not keep MDS rows to staff.
+const mayRead = (access, source) => source !== 'mds' || levelOf(access) <= STAFF_LEVEL;
+
+function listForProject(entity, repository, routeSources) {
   return async (req, res) => {
     try {
-      if (!config.enrichmentSources.includes('nrpti')) return res.status(404).json({ error: 'Not found' });
+      const enabled = routeSources.filter(source => config.enrichmentSources.includes(source));
+      if (enabled.length === 0) return res.status(404).json({ error: 'Not found' });
 
       const access = resolveAccess(req);
       if (access.authenticated) res.setHeader('cache-control', NO_STORE);
@@ -33,8 +40,9 @@ function listForProject(entity, repository) {
         : await projects.getById(access, req.params.id);
       if (!project) return res.status(404).json({ error: 'Project not found' });
 
+      const sources = enabled.filter(source => mayRead(access, source));
       const { items, continuationToken } = await repository.listByProject(access, project.id,
-        { pageSize, continuationToken: token });
+        { sources, pageSize, continuationToken: token });
       if (continuationToken) res.setHeader('x-continuation-token', continuationToken);
       return res.json(redactAllForAccess(entity, items, access));
     } catch (err) {
@@ -43,5 +51,5 @@ function listForProject(entity, repository) {
   };
 }
 
-exports.getMines = listForProject('mines', mines);
-exports.getRegulatoryRecords = listForProject('regulatoryRecords', regulatoryRecords);
+exports.getMines = listForProject('mines', mines, ['nrpti', 'mds']);
+exports.getRegulatoryRecords = listForProject('regulatoryRecords', regulatoryRecords, ['nrpti']);

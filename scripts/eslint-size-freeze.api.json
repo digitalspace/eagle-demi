@@ -53,7 +53,7 @@
   "src/search/eagle-query.js": {"complexity":[46,21],"max-lines":[736]},
   "src/search/native-index.js": {"complexity":[33]},
   "src/secret-rotator/rotate.js": {"complexity":[21]},
-  "src/seed/sources.js": {"max-lines":[538]},
+  "src/seed/sources.js": {"max-lines":[438]},
   "src/seed/transform.js": {"complexity":[22]},
   "src/storage/azureBlob.js": {"max-lines-per-function":[183]},
   "src/sync-out/eagle.js": {"complexity":[26,21],"max-lines":[648]},

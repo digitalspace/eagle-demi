@@ -249,6 +249,15 @@ test('NRPTI rows', async (t) => {
     assert.strictEqual('source' in out, false);
     assert.strictEqual('read' in out, false);
   });
+
+  await t.test('no dial publishes mine permits or the upstream ref', () => {
+    const row = { ...mine, permits: [{ permitNo: 'C-1' }], vis: { permits: 4, source: 4 } };
+    for (const level of [3, 4]) {
+      const out = redactForAccess('mines', row, { level });
+      assert.deepStrictEqual(['permits', 'source'].filter(field => field in out), [], `level ${level}`);
+    }
+    assert.deepStrictEqual(redactForAccess('mines', row, { level: 2 }).permits, [{ permitNo: 'C-1' }]);
+  });
 });
 
 test('effectiveVis and visible', async (t) => {

@@ -5,11 +5,17 @@ process.env.NODE_ENV = 'test';
 const test = require('node:test');
 const assert = require('node:assert');
 
+const jwt = require('jsonwebtoken');
+
 const config = require('../../src/config');
 const cosmos = require('../../src/db/cosmos-nosql');
 const apiKeys = require('../../src/repositories/api-keys');
 const { generateKey } = require('../../src/helpers/api-key');
+const credentials = require('../../src/repositories/credentials');
 const { forgetCachedKey } = require('../../src/helpers/auth');
+const { forgetCachedParty } = require('../../src/middleware/credentials');
+const { useConfig } = require('../helpers/use-config');
+const { evaluate } = require('../helpers/updates-store');
 const { withServer } = require('../helpers/with-server');
 
 const EAGLE_ID = '5c1a2b3c4d5e6f7a8b9c0d1e';
@@ -18,28 +24,37 @@ const PROJECTS = {
   hidden: { id: 'hidden', read: ['eao'] }
 };
 const ROWS = {
-  mines: [{ id: 'g1:P', projectId: 'P', name: 'Red Chris', read: ['public'] }],
+  mines: [
+    { id: 'g1:P', projectId: 'P', name: 'Red Chris', source: { system: 'nrpti' }, read: ['public'] },
+    {
+      id: 'mds-0101102:P', projectId: 'P', mineNo: '0101102', name: 'Red Chris Mine',
+      permits: [{ permitNo: 'M-240', permittee: 'A Person' }], source: { system: 'mds' }, read: ['staff', 'sysadmin']
+    }
+  ],
   regulatoryRecords: [{
     id: 'nrpti-1', projectId: 'P', kind: 'order', title: 'Order 1', issuedTo: 'A Person',
     source: { system: 'nrpti', upstream: 'bcmi', id: '1' }, read: ['public']
   }]
 };
 
-/** Stored projects and NRPTI rows; records the project id each NRPTI list was asked for. */
+/** Stored projects and rows, matched by the SQL each list sends; records the project id each list was asked for. */
 function stubStore(t, { sources = ['wildfire', 'nrpti'] } = {}) {
-  const held = config.enrichmentSources;
-  config.enrichmentSources = sources;
-  t.after(() => { config.enrichmentSources = held; });
+  useConfig(t, { enrichmentSources: sources, keycloakEnabled: false });
 
   const listedFor = [];
   t.mock.method(cosmos, 'readItem', async (container, id) => (container === 'projects' ? PROJECTS[id] || null : null));
   t.mock.method(cosmos, 'query', async (container, spec) => {
-    const param = name => (spec.parameters.find(p => p.name === name) || {}).value;
-    if (container === 'projects') return { items: Object.values(PROJECTS).filter(p => p.eagleId === param('@eagleId')) };
-    // Key auth runs its own lookups; only the NRPTI lists are recorded.
+    const params = Object.fromEntries(spec.parameters.map(p => [p.name, p.value]));
+    if (container === 'projects') return { items: Object.values(PROJECTS).filter(p => p.eagleId === params['@eagleId']) };
+    // Key auth runs its own lookups; only the two lists are recorded.
     if (!ROWS[container]) return { items: [] };
-    listedFor.push(param('@projectId'));
-    return { items: ROWS[container].filter(row => row.projectId === param('@projectId')) };
+    listedFor.push(params['@projectId']);
+    const [, where] = /WHERE (.+) ORDER BY/.exec(spec.query);
+    // `evaluate` reads neither a field IN list nor a bare `false`, so both are spelled out.
+    const predicate = where.replace(/(c\.[\w.]+) IN \(([^)]*)\)/g,
+      (_, field, names) => `(${names.split(', ').map(name => `${field} = ${name}`).join(' OR ')})`)
+      .replace(/^false$/, 'IS_DEFINED(c.neverStored)');
+    return { items: ROWS[container].filter(row => evaluate(predicate, row, params)) };
   });
   return { listedFor };
 }
@@ -53,7 +68,10 @@ async function get(path, headers = {}) {
   return result;
 }
 
-test('GET /projects/:id/mines is 404 while ENRICHMENT_SOURCES does not list nrpti', async (t) => {
+const bearer = claims => ({ authorization: `Bearer ${jwt.sign({ sub: 'kc-mines', ...claims }, 'suite-only')}` });
+const STAFF = bearer({ realm_access: { roles: ['staff'] } });
+
+test('GET /projects/:id/mines is 404 while ENRICHMENT_SOURCES lists neither nrpti nor mds', async (t) => {
   const { listedFor } = stubStore(t, { sources: ['wildfire'] });
 
   const res = await get('/projects/P/mines');
@@ -116,4 +134,56 @@ test('GET /projects/:id/regulatory-records anonymous leaves out issuedTo, source
   assert.strictEqual(res.status, 200);
   assert.strictEqual(res.body[0].title, 'Order 1');
   assert.deepStrictEqual(['issuedTo', 'source', 'read'].filter(field => field in res.body[0]), []);
+});
+
+test('with only mds listed, staff get MDS permits, no stored NRPTI row, and no regulatory records', async (t) => {
+  stubStore(t, { sources: ['mds'] });
+
+  const mines = await get('/projects/P/mines', STAFF);
+  const records = await get('/projects/P/regulatory-records', STAFF);
+
+  assert.strictEqual(mines.status, 200);
+  assert.deepStrictEqual(mines.body.map(row => row.id), ['mds-0101102:P']);
+  assert.strictEqual(mines.body[0].permits[0].permitNo, 'M-240');
+  assert.strictEqual(records.status, 404);
+});
+
+test('with only nrpti listed, a stored MDS row is not returned to staff', async (t) => {
+  stubStore(t, { sources: ['nrpti'] });
+
+  const res = await get('/projects/P/mines', STAFF);
+
+  assert.deepStrictEqual(res.body.map(row => row.id), ['g1:P']);
+});
+
+test('an MDS row reaches no caller below staff', async (t) => {
+  stubStore(t, { sources: ['nrpti', 'mds'] });
+  t.mock.method(credentials, 'listForParty', async party => (['bceid-holder', 'idir-holder'].includes(party) ? [{
+    id: 'cred-1', party: { type: 'user', id: party }, scope: { type: 'project', ids: ['P'] }, levels: [1, 2],
+    start: new Date(Date.now() - 86400000).toISOString(), end: new Date(Date.now() + 86400000).toISOString(),
+    revokedAt: null
+  }] : []));
+  t.after(() => ['idir-user', 'bceid-holder', 'idir-holder', 'kc-mines'].forEach(forgetCachedParty));
+
+  const callers = {
+    anonymous: {},
+    'an IDIR login with no staff role': bearer({ sub: 'idir-user', identity_provider: 'idir', realm_access: { roles: [] } }),
+    'a holder of a staff-level credential on the project': bearer({ sub: 'bceid-holder', realm_access: { roles: [] } }),
+    'an IDIR login holding that credential': bearer({ sub: 'idir-holder', identity_provider: 'idir', realm_access: { roles: [] } })
+  };
+  for (const [caller, headers] of Object.entries(callers)) {
+    const res = await get('/projects/P/mines', headers);
+    assert.deepStrictEqual(res.body.map(row => row.id), ['g1:P'], caller);
+  }
+
+  const staff = await get('/projects/P/mines', STAFF);
+  assert.deepStrictEqual(staff.body.map(row => row.id), ['g1:P', 'mds-0101102:P']);
+});
+
+test('GET /projects/:id/mines answers an anonymous caller an empty list while only mds is listed', async (t) => {
+  stubStore(t, { sources: ['mds'] });
+
+  const res = await get('/projects/P/mines');
+
+  assert.deepStrictEqual([res.status, res.body], [200, []]);
 });
