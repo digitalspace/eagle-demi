@@ -12,7 +12,8 @@ const Module = require('node:module');
 const { logger } = require('../src/utils/logger');
 const { loadIndex } = require('./helpers/load-index');
 
-/** Each row: the module the handler requires, and how a stand-in `run` is exported from it. */
+/** Each row: the module the handler requires, and how a stand-in `run` is exported from it. `entry` names
+ *  the `loadIndex` result that holds the handler, `index` when omitted. */
 const TIMERS = [
   {
     name: 'reconcileEagle',
@@ -53,6 +54,15 @@ const TIMERS = [
     exportsFor: run => ({ run }),
     args: [{ live: true }],
     failure: { message: '[nrpti] scheduled sync failed', meta: {} }
+  },
+  {
+    name: 'syncMds',
+    entry: 'syncIn',
+    setting: 'MDS_SYNC_SCHEDULE',
+    module: '../src/sync-in',
+    exportsFor: run => ({ runSource: run }),
+    args: ['mds', { live: true }],
+    failure: { message: '[sync-in] scheduled run failed', meta: { source: 'mds' } }
   },
   {
     name: 'announceUpdates',
@@ -125,6 +135,8 @@ test('with every schedule unset, no timer registers and both HTTP routes stay', 
 });
 
 for (const row of TIMERS) {
+  const handlerOf = loaded => loaded[row.entry ?? 'index'][row.name];
+
   // Every environment declares the setting, empty until it opts in: appSettings is a PUT.
   test(`${row.name}: an empty ${row.setting} registers no timer`, (t) => {
     const { registered } = loadIndex(t, row.setting, '');
@@ -133,34 +145,35 @@ for (const row of TIMERS) {
   });
 
   test(`${row.name}: a set ${row.setting} binds the setting name, not its value, and skips startup`, (t) => {
-    const { registered, index } = loadIndex(t, row.setting, SCHEDULE);
+    const loaded = loadIndex(t, row.setting, SCHEDULE);
+    const { registered } = loaded;
 
     assert.deepStrictEqual(registered.timers.map(({ name }) => name), [row.name]);
     assert.deepStrictEqual(pick(registered.timers[0].options, ['schedule', 'runOnStartup', 'handler']), {
       schedule: `%${row.setting}%`,
       runOnStartup: false,
-      handler: index[row.name]
+      handler: handlerOf(loaded)
     });
   });
 
   test(`${row.name}: the handler runs its job with ${JSON.stringify(row.args)}`, async (t) => {
-    const { index } = loadIndex(t, row.setting, SCHEDULE);
+    const handler = handlerOf(loadIndex(t, row.setting, SCHEDULE));
     const calls = [];
     stubModule(t, row.module, row.exportsFor(async (...args) => { calls.push(args); }));
 
-    await index[row.name]();
+    await handler();
 
     assert.deepStrictEqual(calls, [row.args]);
   });
 
   test(`${row.name}: a failing job is logged with its stack and does not reject at the host`, async (t) => {
-    const { index } = loadIndex(t, row.setting, SCHEDULE);
+    const handler = handlerOf(loadIndex(t, row.setting, SCHEDULE));
     const thrown = new Error('upstream unreachable');
     stubModule(t, row.module, row.exportsFor(async () => { throw thrown; }));
     const errors = [];
     t.mock.method(logger, 'error', (message, meta) => { errors.push({ message, meta }); });
 
-    await assert.doesNotReject(() => index[row.name]());
+    await assert.doesNotReject(() => handler());
 
     const expected = { ...row.failure.meta, error: 'upstream unreachable', stack: thrown.stack };
     assert.deepStrictEqual(errors.map(e => e.message), [row.failure.message]);
