@@ -1,8 +1,8 @@
 'use strict';
 
 /**
- * Field visibility for the `mines` container: one row per NRPTI or MDS mine and linked EPIC project.
- * The upstream reference is staff-only; a whole MDS row is, through its `read` and the route's staff check.
+ * Field visibility for the `mines` container: one row per NRPTI or CORE mine and linked EPIC project.
+ * The upstream reference is staff-only; a whole CORE row is, through its `read` and the route's staff check.
  */
 const ROW_PLANE = require('./row-plane');
 
@@ -24,7 +24,7 @@ module.exports = {
   description: { defaultVis: 4, maxVis: 4 },
   links: { defaultVis: 4, maxVis: 4 },
   syncedAt: { defaultVis: 4, maxVis: 4 },
-  // MDS permits: partner data behind a login, and a permittee can be a private person.
+  // CORE permits: partner data behind a login, and a permittee can be a private person.
   permits: { defaultVis: 2, maxVis: 2 },
   source: { defaultVis: 2, maxVis: 2 }
 };

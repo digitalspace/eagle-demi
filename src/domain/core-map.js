@@ -1,6 +1,6 @@
 'use strict';
 
-// Maps MDS (CORE) mines onto DEMI `mines` rows through the reviewed link table. Pure; names never link.
+// Maps CORE mines onto DEMI `mines` rows through the reviewed link table. Pure; names never link.
 
 const { STAFF_READ } = require('./_write');
 
@@ -8,7 +8,7 @@ const PERMIT_STATUS = Object.freeze({ O: 'open', C: 'closed' });
 
 const text = (value) => (typeof value === 'string' && value.trim() ? value : null);
 
-// MDS sends decimal strings. Number(null) and Number('') are 0, a real place, so blanks become NaN.
+// CORE sends decimal strings. Number(null) and Number('') are 0, a real place, so blanks become NaN.
 const degrees = (value) => (text(value) ? Number(value) : NaN);
 
 function pointOf({ latitude, longitude }) {
@@ -30,11 +30,12 @@ const mineFields = (record) => ({
   name: text(record.mine_name),
   location: pointOf(record),
   permits: record.permits.map(permitOf),
-  source: { system: 'mds', upstream: 'core', id: record.mine_no, updatedAt: null }
+  // `upstream` is the system behind an aggregator such as NRPTI; CORE is itself the origin.
+  source: { system: 'core', upstream: null, id: record.mine_no, updatedAt: null }
 });
 
 /**
- * One row per linked mine and DEMI project. A mine number MDS sends twice is skipped, as either record
+ * One row per linked mine and DEMI project. A mine number CORE sends twice is skipped, as either record
  * may be wrong. `duplicate` counts mine numbers; `unknownEagleId` counts links of the mapped mines.
  */
 function mapMines({ records, links, eagleIdToProjectId, syncedAt }) {
@@ -55,7 +56,7 @@ function mapMines({ records, links, eagleIdToProjectId, syncedAt }) {
       if (!projectId) counts.unknownEagleId++;
       if (!projectId || linked.has(projectId)) continue;
       linked.add(projectId);
-      rows.push({ id: `mds-${mineNo}:${projectId}`, projectId, eagleId, ...fields, read: [...STAFF_READ], syncedAt });
+      rows.push({ id: `core-${mineNo}:${projectId}`, projectId, eagleId, ...fields, read: [...STAFF_READ], syncedAt });
     }
   }
 

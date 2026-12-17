@@ -5,8 +5,8 @@ process.env.NODE_ENV = 'test';
 const test = require('node:test');
 const assert = require('node:assert');
 
-const { mapMines } = require('../../src/domain/mds-map');
-const table = require('../../src/data/mds-mine-projects.json');
+const { mapMines } = require('../../src/domain/core-map');
+const table = require('../../src/data/core-mine-projects.json');
 
 const SYNCED_AT = '2026-12-17T10:45:00.000Z';
 
@@ -37,7 +37,7 @@ test('a linked mine becomes one staff-only row with its permits', () => {
   });
 
   assert.deepStrictEqual(rows, [{
-    id: 'mds-0000001:p1',
+    id: 'core-0000001:p1',
     projectId: 'p1',
     eagleId: 'e1',
     mineNo: '0000001',
@@ -53,7 +53,7 @@ test('a linked mine becomes one staff-only row with its permits', () => {
         permittee: null, bcRegistrationNumber: 'BC0000000'
       }
     ],
-    source: { system: 'mds', upstream: 'core', id: '0000001', updatedAt: null },
+    source: { system: 'core', upstream: null, id: '0000001', updatedAt: null },
     read: ['staff', 'sysadmin'],
     syncedAt: SYNCED_AT
   }]);
@@ -73,15 +73,15 @@ test('a mine linked to two projects gives one row for each', () => {
   const { rows } = map({ links: [link('0000001', 'e1', 'e2')], projects: { e1: 'p1', e2: 'p2' } });
 
   assert.deepStrictEqual(rows.map(row => [row.id, row.projectId, row.eagleId]), [
-    ['mds-0000001:p1', 'p1', 'e1'],
-    ['mds-0000001:p2', 'p2', 'e2']
+    ['core-0000001:p1', 'p1', 'e1'],
+    ['core-0000001:p2', 'p2', 'e2']
   ]);
 });
 
 test('two Eagle ids on one DEMI project give one row', () => {
   const { rows } = map({ links: [link('0000001', 'e1', 'e2')], projects: { e1: 'p1', e2: 'p1' } });
 
-  assert.deepStrictEqual(rows.map(row => row.id), ['mds-0000001:p1']);
+  assert.deepStrictEqual(rows.map(row => row.id), ['core-0000001:p1']);
 });
 
 test('a duplicate, a missing mine and an unknown Eagle id are skipped and counted', () => {

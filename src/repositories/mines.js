@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * NRPTI and MDS mines, one row per source, mine and linked project, partitioned by `/projectId`, 7-day TTL:
+ * NRPTI and CORE mines, one row per source, mine and linked project, partitioned by `/projectId`, 7-day TTL:
  * each sync re-upserts its linked mines, so a dropped link expires. A scalar `projectId` is the scope axis.
  */
 

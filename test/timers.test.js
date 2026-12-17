@@ -56,13 +56,13 @@ const TIMERS = [
     failure: { message: '[nrpti] scheduled sync failed', meta: {} }
   },
   {
-    name: 'syncMds',
+    name: 'syncCore',
     entry: 'syncIn',
-    setting: 'MDS_SYNC_SCHEDULE',
+    setting: 'CORE_SYNC_SCHEDULE',
     module: '../src/sync-in',
     exportsFor: run => ({ runSource: run }),
-    args: ['mds', { live: true }],
-    failure: { message: '[sync-in] scheduled run failed', meta: { source: 'mds' } }
+    args: ['core', { live: true }],
+    failure: { message: '[sync-in] scheduled run failed', meta: { source: 'core' } }
   },
   {
     name: 'announceUpdates',
