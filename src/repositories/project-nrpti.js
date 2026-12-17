@@ -9,7 +9,7 @@ const cosmos = require('../db/cosmos-nosql');
 const projects = require('./projects');
 const { systemAccess } = require('../helpers/access-sql');
 const { selectWhere, fetchAll } = require('./_sql');
-const { groupByEagleId, eagleIdMap } = require('./project-links');
+const { eagleIdMap } = require('./project-links');
 
 const SUMMARY_PATH = '/sources/nrpti';
 
@@ -34,7 +34,6 @@ async function listIdsWithSummary() {
 }
 
 module.exports = {
-  groupByEagleId,
   eagleIdMap,
   patchSummary,
   removeSummary,
