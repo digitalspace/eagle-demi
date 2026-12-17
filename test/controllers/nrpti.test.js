@@ -158,17 +158,18 @@ test('with only nrpti listed, a stored MDS row is not returned to staff', async 
 
 test('an MDS row reaches no caller below staff', async (t) => {
   stubStore(t, { sources: ['nrpti', 'mds'] });
-  t.mock.method(credentials, 'listForParty', async party => (party === 'bceid-holder' ? [{
+  t.mock.method(credentials, 'listForParty', async party => (['bceid-holder', 'idir-holder'].includes(party) ? [{
     id: 'cred-1', party: { type: 'user', id: party }, scope: { type: 'project', ids: ['P'] }, levels: [1, 2],
     start: new Date(Date.now() - 86400000).toISOString(), end: new Date(Date.now() + 86400000).toISOString(),
     revokedAt: null
   }] : []));
-  t.after(() => ['idir-user', 'bceid-holder', 'kc-mines'].forEach(forgetCachedParty));
+  t.after(() => ['idir-user', 'bceid-holder', 'idir-holder', 'kc-mines'].forEach(forgetCachedParty));
 
   const callers = {
     anonymous: {},
     'an IDIR login with no staff role': bearer({ sub: 'idir-user', identity_provider: 'idir', realm_access: { roles: [] } }),
-    'a holder of a staff-level credential on the project': bearer({ sub: 'bceid-holder', realm_access: { roles: [] } })
+    'a holder of a staff-level credential on the project': bearer({ sub: 'bceid-holder', realm_access: { roles: [] } }),
+    'an IDIR login holding that credential': bearer({ sub: 'idir-holder', identity_provider: 'idir', realm_access: { roles: [] } })
   };
   for (const [caller, headers] of Object.entries(callers)) {
     const res = await get('/projects/P/mines', headers);
