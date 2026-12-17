@@ -56,7 +56,8 @@ const VAULT_NAMES = [
   'pdf-title-worker-api-key',
   'eagle-sync-out-client-secret',
   'edge-ban-policy',
-  'extraction-job-api-key'
+  'extraction-job-api-key',
+  'mds-client-secret'
 ];
 
 const GOOD_KEY = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI0 demo';

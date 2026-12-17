@@ -768,6 +768,24 @@ scripts/demi-devbox.sh run --env test -- 'git pull --ff-only && yarn install && 
 
 Drop `--live` and the variable for a dry run. The last line of output is the result, for example `nrpti: mode=live result=written linked=<n> projects=<n> stale=<n> cleared=<n>`. `mode` is `dry`, `live` or `clear-only`; `result` is `written`, `dry` or `skipped:disabled`. A failed run prints `nrpti: result=failed error=...` and exits 1.
 
+### Source sync runner and MDS (test only)
+
+`src/sync-in/` runs syncs that copy another system's data into DEMI. `src/sync-in/sources.js` lists its sources. MDS is the only one so far.
+
+The MDS sync copies mines and their permits from the MDS CORE test system onto linked projects, and creates no project. Links come only from the reviewed table `src/data/mds-mine-projects.json`. Only staff can read the rows, on `GET /api/projects/{id}/mines`.
+
+| Command | Effect |
+|---|---|
+| `node src/scripts/sync-source.js mds` | Dry run: fetches and checks, writes nothing |
+| `node src/scripts/sync-source.js mds --live` | Writes `mines`, and the run record `sync-run-mds` in `config` |
+| `node src/scripts/sync-source.js mds --live --allow-drop` | The same, and accepts fewer than half the rows of the last good run |
+
+A live run writes only when `ENRICHMENT_SOURCES` lists `mds`; otherwise it reports `skipped:disabled`. Both modes need `MDS_CLIENT_SECRET`. The API app gets it from Key Vault (see [Secrets live in Key Vault](#secrets-live-in-key-vault)); `demi-run` on the devbox does not export it, so read it from the vault there first.
+
+Set `MDS_SYNC_SCHEDULE` to an NCRONTAB expression and the API app registers a `syncMds` timer that makes the live run; unset, no timer is registered. Test runs it daily at 10:45 UTC. Prod sets no schedule, source or secret.
+
+Each run logs one `[sync-in] source=mds mode=<mode> result=<result>` line, and the alert `demi-sync-mds-<env>` reads it (see [Alerts](#alerts)). Rows expire 7 days after the last good run.
+
 ### Staff works route
 
 `GET /api/projects/{id}/works-staff` returns a project's works with the contacts, investments and notes
@@ -1481,6 +1499,7 @@ changed since the last foundation run and deploys the foundation.
 | `access-gate-password` | password `POST /api/gate` accepts, gating the public site | only where the site runs a curtain; not prod | renew |
 | `pdf-title-worker-api-key` | registry key the PDF title worker presents as `X-Api-Key` | only where `deployPdfTitleWorker` is true; see [PDF title worker](#pdf-title-worker) | renew; replace by hand before the key's own `expiresAt` |
 | `eagle-sync-out-client-secret` | Keycloak client secret the Eagle sync-out consumer uses | only where `syncOutQueue` is set: test | renew |
+| `mds-client-secret` | Keycloak client secret of the MDS mines sync, issued by the MDS team | only where `mdsSyncSchedule` is set: test | renew |
 | `edge-ban-policy` | the edge ban policy JSON, config and not a credential | only where the ban timer runs | renew |
 | `openshift-token-<env>` | ServiceAccount token the secret sync writes OpenShift Secrets with | `demi-kv-test` only; prod runs no sync | renew |
 | `dev-openshift-token` | the same for `6cdc9e-dev`, which `demi-kv-test` also serves | `demi-kv-test` only | renew |
@@ -2098,6 +2117,7 @@ Everything below mails one action group, `demi-alerts-<env>`, created in
 | `demi-sync-out-failed-<env>` | `AppTraces` | 2 | A sync-out message to eagle-api failed after its retries. Wherever `syncOutQueue` is set: test only |
 | `demi-track-projects-poll-<env>` | `AppTraces` | 2 | No `[track-projects-poll] mode=live` line in 20 minutes, or one with `failures=` over 0, or `run failed`. Checked every 5 minutes, wherever `syncProjectsSchedule` is set |
 | `demi-track-teams-<env>` | `AppTraces` | 2 | No `[track-teams] mode=live` line in 26 hours, or one with `failures=` over 0, or `nightly run failed`. Checked hourly, wherever `syncTeamsSchedule` is set |
+| `demi-sync-mds-<env>` | `AppTraces` | 2 | No `[sync-in] source=mds mode=live result=written` line in 26 hours, or an MDS line with `failures=` over 0. Checked hourly, wherever `mdsSyncSchedule` is set: test only |
 | `demi-track-push-<env>` | `AppTraces` | 2 | In any 30 minutes, checked every 15: a `[demi-api] Track refused apim:` line or a `track` subscription with no registry row. Also an error-level `[track-push]` line that is not retryable, or 2 or more retryable lines for one project id. APIM 401, 429 and 504 write no app line and show only in the Track log |
 | `demi-track-drift-<env>` | `AppTraces` | 2 | The last `[track-teams] mode=live` line with `trackProjects=` over 0 shows `created=` or `updated=` over 0, or more `orphaned=` than the line before it. Checked hourly. Needs `deployTrackDriftAlert` true (default false) and `syncTeamsSchedule` set |
 | `demi-chunk-ingest-failures-<env>` | `AppTraces` | 2 | Five or more `chunk write incomplete`, `chunk ingest rejected` or `Chunk ingest failed` lines in an hour |
