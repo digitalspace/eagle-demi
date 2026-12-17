@@ -34,8 +34,8 @@ param syncProjectsSchedule string = ''
 @description('SYNC_TEAMS_SCHEDULE of the API. Gates the Track teams alert the same way.')
 param syncTeamsSchedule string = ''
 
-@description('MDS_SYNC_SCHEDULE of the API. Gates the MDS sync alert the same way.')
-param mdsSyncSchedule string = ''
+@description('CORE_SYNC_SCHEDULE of the API. Gates the CORE sync alert the same way.')
+param coreSyncSchedule string = ''
 
 @description('BACKUP_SWEEP_SCHEDULE of the API. Gates the backup sweep alert the same way.')
 param backupSweepSchedule string = ''
@@ -512,14 +512,14 @@ union absent, failing
 
 // Same shape as trackTeamsAlert. It asks for `result=written` because a switched-off live run also
 // logs `mode=live`, with no failures.
-resource mdsSyncAlert 'Microsoft.Insights/scheduledQueryRules@2022-06-15' = if (!empty(mdsSyncSchedule)) {
-  name: 'demi-sync-mds-${environmentName}'
+resource coreSyncAlert 'Microsoft.Insights/scheduledQueryRules@2022-06-15' = if (!empty(coreSyncSchedule)) {
+  name: 'demi-sync-core-${environmentName}'
   location: location
   tags: tags
   kind: 'LogAlert'
   properties: {
-    displayName: 'DEMI MDS mines sync stalled or failing'
-    description: 'In the last 26 hours the MDS sync wrote no `[sync-in] source=mds mode=live result=written` line, or a line with failures above 0. Mine and permit rows from MDS are not being refreshed and expire after 7 days without a good run. Check the syncMds function on the demi-api function app, then run `node src/scripts/sync-source.js mds` (dry run) by hand for the error.'
+    displayName: 'DEMI CORE mines sync stalled or failing'
+    description: 'In the last 26 hours the CORE sync wrote no `[sync-in] source=core mode=live result=written` line, or a line with failures above 0. Mine and permit rows from CORE are not being refreshed and expire after 7 days without a good run. Check the syncCore function on the demi-api function app, then run `node src/scripts/sync-source.js core` (dry run) by hand for the error.'
     severity: 2
     enabled: true
     scopes: [ workspace.id ]
@@ -530,9 +530,9 @@ resource mdsSyncAlert 'Microsoft.Insights/scheduledQueryRules@2022-06-15' = if (
         {
           query: '''
 let span = 26h;
-let mds = AppTraces | where TimeGenerated > ago(span) and Message startswith "[sync-in] source=mds ";
-let absent = mds | where Message startswith "[sync-in] source=mds mode=live result=written " | summarize n = count() | where n == 0 | project problem = "no live MDS write";
-let failing = mds | extend failures = toint(extract("failures=([0-9]+)", 1, Message)) | where failures > 0 | summarize n = count() | where n > 0 | project problem = strcat(n, " failed MDS line(s)");
+let core = AppTraces | where TimeGenerated > ago(span) and Message startswith "[sync-in] source=core ";
+let absent = core | where Message startswith "[sync-in] source=core mode=live result=written " | summarize n = count() | where n == 0 | project problem = "no live CORE write";
+let failing = core | extend failures = toint(extract("failures=([0-9]+)", 1, Message)) | where failures > 0 | summarize n = count() | where n > 0 | project problem = strcat(n, " failed CORE line(s)");
 union absent, failing
 '''
           timeAggregation: 'Count'

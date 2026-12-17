@@ -13,8 +13,9 @@ Not scheduled. Added 2026-08-26.
     `/demi/decisions/adr-010-attribute-level-access-control/`
   - eagle-api's separate `INTERNAL_API_KEY`, which skips scope checks
 - **One engine for data sources with visible syncs.** The shared runner exists: `src/sync-in/` holds
-  the list of sources, the checks before a write, the last-run record and the log line. MDS is the
+  the list of sources, the checks before a write, the last-run record and the log line. CORE is the
   only source on it.
+  - CORE on prod waits for Mines Digital Services (MDS) to release the Mineshare API there and issue a prod client. The token URL, API URL and client id are test constants in `src/sync-in/core.js` today, so prod needs them per environment.
   - Still to move: NRPTI (`sync-nrpti.js`, after its first live run, so the move can be checked against it), wildfire (`sync-wildfires.js`, manual POST), Track (nightly, `sync-track-projects.js` + `merge/project.js`) and Eagle (`seed-nosql.js` on demand, and the `/eagle/*` push routes).
   - Still to build: a status route and an `/admin` screen with each source's schedule, last run, counts and errors. The run records are in the `config` container as `sync-run-<source>`.
 - **Geo syncs as their own managed group.** Wildfire (DataBC WFS → `wildfires` + `sources.wildfire`),

@@ -3683,13 +3683,13 @@ paths:
 
   /api/projects/{id}/mines:
     get:
-      summary: List a project's NRPTI and MDS mines
+      summary: List a project's NRPTI and CORE mines
       description: >-
-        Mines linked to the project, as the NRPTI and MDS (Mines Digital Services) syncs stored
-        them. A mine held by both sources is two rows, told apart by `source.system` (`nrpti` or
-        `mds`). MDS rows go to staff callers only. Other callers get public rows and fields only;
+        Mines linked to the project, as the NRPTI and CORE syncs stored them. Mines Digital Services
+        runs both systems. A mine held by both is two rows, told apart by `source.system` (`nrpti` or
+        `core`). CORE rows go to staff callers only. Other callers get public rows and fields only;
         `source` and `permits` are staff only. Only rows of a source `ENRICHMENT_SOURCES` lists are
-        returned; where it lists neither `nrpti` nor `mds` the route answers 404.
+        returned; where it lists neither `nrpti` nor `core` the route answers 404.
       parameters:
         - $ref: '#/components/parameters/ProjectIdOrEagleId'
         - $ref: '#/components/parameters/MirrorPageSize'
@@ -3711,7 +3711,7 @@ paths:
                   properties:
                     permits:
                       type: array
-                      description: MDS rows only. Staff only.
+                      description: CORE rows only. Staff only.
                       items:
                         type: object
                         properties:
@@ -3726,7 +3726,7 @@ paths:
         '401':
           description: A Bearer token was presented and rejected. No token gets the public view.
         '404':
-          description: Neither NRPTI nor MDS is enabled here, or the project is not found or not readable by the caller.
+          description: Neither NRPTI nor CORE is enabled here, or the project is not found or not readable by the caller.
 
   /api/projects/{id}/regulatory-records:
     get:

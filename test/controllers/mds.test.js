@@ -27,8 +27,8 @@ const ROWS = {
   mines: [
     { id: 'g1:P', projectId: 'P', name: 'Red Chris', source: { system: 'nrpti' }, read: ['public'] },
     {
-      id: 'mds-0101102:P', projectId: 'P', mineNo: '0101102', name: 'Red Chris Mine',
-      permits: [{ permitNo: 'M-240', permittee: 'A Person' }], source: { system: 'mds' }, read: ['staff', 'sysadmin']
+      id: 'core-0101102:P', projectId: 'P', mineNo: '0101102', name: 'Red Chris Mine',
+      permits: [{ permitNo: 'M-240', permittee: 'A Person' }], source: { system: 'core' }, read: ['staff', 'sysadmin']
     }
   ],
   regulatoryRecords: [{
@@ -71,7 +71,7 @@ async function get(path, headers = {}) {
 const bearer = claims => ({ authorization: `Bearer ${jwt.sign({ sub: 'kc-mines', ...claims }, 'suite-only')}` });
 const STAFF = bearer({ realm_access: { roles: ['staff'] } });
 
-test('GET /projects/:id/mines is 404 while ENRICHMENT_SOURCES lists neither nrpti nor mds', async (t) => {
+test('GET /projects/:id/mines is 404 while ENRICHMENT_SOURCES lists neither nrpti nor core', async (t) => {
   const { listedFor } = stubStore(t, { sources: ['wildfire'] });
 
   const res = await get('/projects/P/mines');
@@ -136,19 +136,19 @@ test('GET /projects/:id/regulatory-records anonymous leaves out issuedTo, source
   assert.deepStrictEqual(['issuedTo', 'source', 'read'].filter(field => field in res.body[0]), []);
 });
 
-test('with only mds listed, staff get MDS permits, no stored NRPTI row, and no regulatory records', async (t) => {
-  stubStore(t, { sources: ['mds'] });
+test('with only core listed, staff get CORE permits, no stored NRPTI row, and no regulatory records', async (t) => {
+  stubStore(t, { sources: ['core'] });
 
   const mines = await get('/projects/P/mines', STAFF);
   const records = await get('/projects/P/regulatory-records', STAFF);
 
   assert.strictEqual(mines.status, 200);
-  assert.deepStrictEqual(mines.body.map(row => row.id), ['mds-0101102:P']);
+  assert.deepStrictEqual(mines.body.map(row => row.id), ['core-0101102:P']);
   assert.strictEqual(mines.body[0].permits[0].permitNo, 'M-240');
   assert.strictEqual(records.status, 404);
 });
 
-test('with only nrpti listed, a stored MDS row is not returned to staff', async (t) => {
+test('with only nrpti listed, a stored CORE row is not returned to staff', async (t) => {
   stubStore(t, { sources: ['nrpti'] });
 
   const res = await get('/projects/P/mines', STAFF);
@@ -156,8 +156,8 @@ test('with only nrpti listed, a stored MDS row is not returned to staff', async 
   assert.deepStrictEqual(res.body.map(row => row.id), ['g1:P']);
 });
 
-test('an MDS row reaches no caller below staff', async (t) => {
-  stubStore(t, { sources: ['nrpti', 'mds'] });
+test('a CORE row reaches no caller below staff', async (t) => {
+  stubStore(t, { sources: ['nrpti', 'core'] });
   t.mock.method(credentials, 'listForParty', async party => (['bceid-holder', 'idir-holder'].includes(party) ? [{
     id: 'cred-1', party: { type: 'user', id: party }, scope: { type: 'project', ids: ['P'] }, levels: [1, 2],
     start: new Date(Date.now() - 86400000).toISOString(), end: new Date(Date.now() + 86400000).toISOString(),
@@ -177,11 +177,11 @@ test('an MDS row reaches no caller below staff', async (t) => {
   }
 
   const staff = await get('/projects/P/mines', STAFF);
-  assert.deepStrictEqual(staff.body.map(row => row.id), ['g1:P', 'mds-0101102:P']);
+  assert.deepStrictEqual(staff.body.map(row => row.id), ['g1:P', 'core-0101102:P']);
 });
 
-test('GET /projects/:id/mines answers an anonymous caller an empty list while only mds is listed', async (t) => {
-  stubStore(t, { sources: ['mds'] });
+test('GET /projects/:id/mines answers an anonymous caller an empty list while only core is listed', async (t) => {
+  stubStore(t, { sources: ['core'] });
 
   const res = await get('/projects/P/mines');
 

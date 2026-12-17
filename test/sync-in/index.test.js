@@ -214,18 +214,18 @@ test('runSource', async (t) => {
   }
 
   await t.test('a failed live run keeps the last good run, rethrows and logs the failure', async () => {
-    const upstream = new Error('MDS answered 503');
+    const upstream = new Error('CORE answered 503');
     const seen = wire({ record: recordWith(goodRun(5)), collect: () => { throw upstream; } });
 
     await assert.rejects(seen.run({ live: true }), (err) => err === upstream);
 
     assert.deepStrictEqual(seen.body().lastGood, goodRun(5));
     assert.strictEqual(seen.body().lastRun.result, 'failed');
-    assert.strictEqual(seen.body().lastRun.error, 'MDS answered 503');
+    assert.strictEqual(seen.body().lastRun.error, 'CORE answered 503');
     // The alert query matches this text.
     assert.deepStrictEqual(seen.lines, [{
       level: 'error',
-      message: '[sync-in] source=fake mode=live result=failed rows=0 failures=1 durationMs=500 error=MDS answered 503'
+      message: '[sync-in] source=fake mode=live result=failed rows=0 failures=1 durationMs=500 error=CORE answered 503'
     }]);
   });
 
@@ -260,25 +260,25 @@ test('runSource', async (t) => {
   });
 
   await t.test('a run record that cannot be saved does not hide why the run failed', async () => {
-    const seen = wire({ collect: () => fails('MDS answered 503'), put: () => fails('no space') });
+    const seen = wire({ collect: () => fails('CORE answered 503'), put: () => fails('no space') });
 
-    await assert.rejects(seen.run({ live: true }), /MDS answered 503/);
+    await assert.rejects(seen.run({ live: true }), /CORE answered 503/);
   });
 });
 
 test('sync-source command line', async (t) => {
   await t.test('a bare name is a dry run with the drop guard on', () => {
-    assert.deepStrictEqual(parseArgs(['mds']), { name: 'mds', live: false, allowDrop: false });
+    assert.deepStrictEqual(parseArgs(['core']), { name: 'core', live: false, allowDrop: false });
   });
 
   await t.test('each flag sets its own option', () => {
-    assert.deepStrictEqual(parseArgs(['mds', '--live']), { name: 'mds', live: true, allowDrop: false });
-    assert.deepStrictEqual(parseArgs(['--allow-drop', 'mds']), { name: 'mds', live: false, allowDrop: true });
+    assert.deepStrictEqual(parseArgs(['core', '--live']), { name: 'core', live: true, allowDrop: false });
+    assert.deepStrictEqual(parseArgs(['--allow-drop', 'core']), { name: 'core', live: false, allowDrop: true });
   });
 
   await t.test('no name, a second name and an unknown flag are refused with the usage line', () => {
     assert.throws(() => parseArgs(['--live']), /no source named\nusage:/);
-    assert.throws(() => parseArgs(['mds', 'nrpti']), /unknown argument: nrpti\nusage:/);
-    assert.throws(() => parseArgs(['mds', '--dry-run']), /unknown argument: --dry-run\nusage:/);
+    assert.throws(() => parseArgs(['core', 'nrpti']), /unknown argument: nrpti\nusage:/);
+    assert.throws(() => parseArgs(['core', '--dry-run']), /unknown argument: --dry-run\nusage:/);
   });
 });

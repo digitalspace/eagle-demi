@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Mines (NRPTI and MDS) and compliance records (NRPTI) of one project, as the syncs stored them. A route
+ * One project's rows from NRPTI and CORE, the two Mines Digital Services (MDS) systems DEMI reads. A route
  * 404s unless `ENRICHMENT_SOURCES` lists one of its sources, so prod answers as if it did not exist.
  */
 
@@ -17,8 +17,8 @@ const { NO_STORE } = require('./nosql/mirror-reads');
 
 const STAFF_LEVEL = 2;
 
-// A credential can admit a non-staff holder to a staff-level row, so `read` alone does not keep MDS rows to staff.
-const mayRead = (access, source) => source !== 'mds' || levelOf(access) <= STAFF_LEVEL;
+// A credential can admit a non-staff holder to a staff-level row, so `read` alone does not keep CORE rows to staff.
+const mayRead = (access, source) => source !== 'core' || levelOf(access) <= STAFF_LEVEL;
 
 function listForProject(entity, repository, routeSources) {
   return async (req, res) => {
@@ -51,5 +51,5 @@ function listForProject(entity, repository, routeSources) {
   };
 }
 
-exports.getMines = listForProject('mines', mines, ['nrpti', 'mds']);
+exports.getMines = listForProject('mines', mines, ['nrpti', 'core']);
 exports.getRegulatoryRecords = listForProject('regulatoryRecords', regulatoryRecords, ['nrpti']);

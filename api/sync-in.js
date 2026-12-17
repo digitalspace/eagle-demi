@@ -5,18 +5,18 @@
 
 const { app } = require('@azure/functions');
 
-module.exports = { syncMds };
+module.exports = { syncCore };
 
-if (process.env.MDS_SYNC_SCHEDULE) {
-  app.timer('syncMds', { schedule: '%MDS_SYNC_SCHEDULE%', runOnStartup: false, handler: syncMds });
+if (process.env.CORE_SYNC_SCHEDULE) {
+  app.timer('syncCore', { schedule: '%CORE_SYNC_SCHEDULE%', runOnStartup: false, handler: syncCore });
 }
 
 // Swallows the failure: the runner has logged and recorded it, and the next tick is the retry.
-async function syncMds() {
+async function syncCore() {
   const { logger } = require('../src/utils/logger');
   try {
-    await require('../src/sync-in').runSource('mds', { live: true });
+    await require('../src/sync-in').runSource('core', { live: true });
   } catch (err) {
-    logger.error('[sync-in] scheduled run failed', { source: 'mds', error: err.message, stack: err.stack });
+    logger.error('[sync-in] scheduled run failed', { source: 'core', error: err.message, stack: err.stack });
   }
 }
