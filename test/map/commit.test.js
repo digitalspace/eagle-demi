@@ -66,9 +66,11 @@ function world(t, { descriptor = {}, load = {}, built = report(10), rows = [row(
   return { store, seen, descriptor: () => store.layers.get(LAYER), load: id => store.layers.get(`load:${id}`) };
 }
 
-test('a load commits: rows written as read[], version flipped, previous archive deleted', async (t) => {
-  const w = world(t);
+test('a load commits: rows written as read[], version flipped, previous archive deleted, style kept', async (t) => {
+  const style = { paint: { 'line-color': ['match', ['get', 'label'], 'Sample Area 1', '#ff7f7f', '#000000'] }, minZoom: 6 };
+  const w = world(t, { descriptor: { style } });
   assert.strictEqual(await commit.commitLoad('load-2', NOW), 'committed');
+  assert.deepStrictEqual(w.descriptor().style, style);
   assert.strictEqual(w.descriptor().currentVersion, 'load-2');
   assert.strictEqual(w.descriptor().previousVersion, 'load-1');
   assert.strictEqual(w.descriptor().commitLoad, null);

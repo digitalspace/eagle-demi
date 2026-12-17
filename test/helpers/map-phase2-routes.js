@@ -14,6 +14,7 @@ module.exports = [
   ['get', '/projects/:id/map-features', '/api/projects/1001/map-features'],
   ['post', '/admin/map/layers/:key/deliveries', '/api/admin/map/layers/eao-project-features/deliveries'],
   ['post', '/admin/map/layers/:key/rebuild', '/api/admin/map/layers/eao-project-features/rebuild'],
+  ['put', '/admin/map/layers/:key/style', '/api/admin/map/layers/pip-consultation-areas/style'],
   ['get', '/admin/map/loads', '/api/admin/map/loads'],
   ['get', '/admin/map/loads/:id', '/api/admin/map/loads/load-1'],
   ['get', '/map/imports', '/api/map/imports'],

@@ -11521,6 +11521,13 @@ paths:
                         sourceLayers: { type: array, items: { type: string } }
                         sourceUpdatedAt: { type: string, format: date-time, nullable: true }
                         loadedAt: { type: string, format: date-time, nullable: true }
+                        style:
+                          type: object
+                          nullable: true
+                          description: >-
+                            The layer's stored line style, set by `PUT /api/admin/map/layers/{key}/style`:
+                            `{ paint: { line-color, line-width }, minZoom }`, each paint value a MapLibre
+                            `match` on `["get", "label"]`. Null when none is stored.
         '400':
           description: A query parameter was sent.
         '401':
@@ -12379,6 +12386,68 @@ paths:
           description: A load of the layer is `scanning`, `building` or `committing`, the layer has no current version, or the load has no kept delivery.
         '503':
           description: '`MAP_STORAGE_ACCOUNT` is not set.'
+
+  /api/admin/map/layers/{key}/style:
+    put:
+      summary: Store the line style of a map layer
+      description: >-
+        Routed on `dev` and `test`, and elsewhere only when the map store is configured (`MAP_STORAGE_ACCOUNT` set).
+        Map admins only; the handler checks this itself.
+        Stores the colour and width each feature draws in, as two MapLibre `match` expressions on the same
+        feature field. The stored matches read `label`, the field the tiles carry, whatever field was sent.
+        The style replaces any stored before and survives later loads. `GET /api/map/layers` returns it
+        to callers entitled to the layer. Writes one `map.layer.style` audit event holding the class
+        count only; error texts and logs never repeat the style.
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: key
+          in: path
+          required: true
+          schema: { type: string, enum: [eao-project-features, pip-consultation-areas] }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [paint, minZoom]
+              description: At most 262144 bytes.
+              properties:
+                paint:
+                  type: object
+                  additionalProperties: false
+                  required: [line-color, line-width]
+                  properties:
+                    line-color:
+                      type: array
+                      description: >-
+                        `["match", ["get", <field>], <label>, <colour>, ..., <fallback colour>]`: 1 to 400 unique
+                        text labels of up to 200 characters, colours `#rgb` or `#rrggbb`.
+                    line-width:
+                      type: array
+                      description: The same form on the same field, widths from 0 to 20.
+                minZoom: { type: number, minimum: 0, maximum: 24 }
+            example:
+              paint:
+                line-color: [match, [get, cnsltn_area_name], Sample Area 1, '#ff7f7f', Sample Area 2, '#005ce6', '#000000']
+                line-width: [match, [get, cnsltn_area_name], Sample Area 1, 1.5, Sample Area 2, 2, 1]
+              minZoom: 6
+      responses:
+        '200':
+          description: '`{ layer, classes }`, `classes` being the number of labels in `line-color`. `Cache-Control` is `private, no-store`.'
+        '400':
+          description: The body is not a style of this form.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Forbidden. Not a map admin.
+        '404':
+          description: Unknown or unlisted layer, a layer with no load yet, or not routed in this environment.
+        '409':
+          description: A load of the layer is committing, or the layer changed while saving. Try again.
 
   /api/admin/map/loads:
     get:

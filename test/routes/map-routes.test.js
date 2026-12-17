@@ -42,6 +42,7 @@ const HANDLERS = {
   'get /projects/:id/map-features': [projectFeatures.getProjectMapFeatures, [authMiddleware, credentialsMiddleware]],
   'post /admin/map/layers/:key/deliveries': [adminDeliveries.createDelivery, [authMiddleware]],
   'post /admin/map/layers/:key/rebuild': [adminDeliveries.rebuildLayer, [authMiddleware]],
+  'put /admin/map/layers/:key/style': [adminDeliveries.putLayerStyle, [authMiddleware]],
   'get /admin/map/loads': [adminLoads.listLoads, [authMiddleware]],
   'get /admin/map/loads/:id': [adminLoads.getLoad, [authMiddleware]],
   'get /map/imports': [mapImports.listImports, [authMiddleware]],

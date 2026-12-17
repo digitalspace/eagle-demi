@@ -40,6 +40,7 @@ if (isDevOrTest(config.environmentName) || mapSettings.storageAccount) {
     { method: 'get', path: '/projects/:id/map-features', guards: [authMiddleware, credentialsMiddleware], load: () => mapProjectFeaturesController().getProjectMapFeatures },
     { method: 'post', path: '/admin/map/layers/:key/deliveries', guards: [authMiddleware], load: () => mapAdminDeliveriesController().createDelivery },
     { method: 'post', path: '/admin/map/layers/:key/rebuild', guards: [authMiddleware], load: () => mapAdminDeliveriesController().rebuildLayer },
+    { method: 'put', path: '/admin/map/layers/:key/style', guards: [authMiddleware], load: () => mapAdminDeliveriesController().putLayerStyle },
     { method: 'get', path: '/admin/map/loads', guards: [authMiddleware], load: () => mapAdminLoadsController().listLoads },
     { method: 'get', path: '/admin/map/loads/:id', guards: [authMiddleware], load: () => mapAdminLoadsController().getLoad },
     { method: 'get', path: '/map/imports', guards: [authMiddleware], load: () => mapImportsController().listImports },

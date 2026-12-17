@@ -41,7 +41,8 @@ async function manifestEntry(layer, mapAccess, hidden, now) {
     maxZoom: archive.maxZoom ?? null,
     sourceLayers: archive.sourceLayers || [],
     sourceUpdatedAt: descriptor.sourceUpdatedAt ?? null,
-    loadedAt: descriptor.loadedAt ?? null
+    loadedAt: descriptor.loadedAt ?? null,
+    style: descriptor.style ?? null
   };
   // The job writes no archive when every row is level 1.
   if (entry.sourceLayers.length === 0) return { ...entry, status: 'empty' };

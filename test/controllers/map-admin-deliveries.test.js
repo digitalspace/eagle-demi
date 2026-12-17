@@ -1,7 +1,7 @@
 'use strict';
 
-// POST /admin/map/layers/:key/deliveries and /rebuild: map admins only, listed layers only, one audit
-// event per write. Fixtures are synthetic.
+// POST /admin/map/layers/:key/deliveries and /rebuild, PUT /admin/map/layers/:key/style: map admins
+// only, listed layers only, one audit event per write. Fixtures are synthetic.
 
 process.env.NODE_ENV = 'test';
 
@@ -14,7 +14,9 @@ const deliveries = require('../../src/map/deliveries');
 const { mockRes } = require('../helpers/mock-res');
 const { useEnv } = require('../helpers/sync-out-eagle');
 const { mapStore } = require('../helpers/map-store');
-const { createDelivery, rebuildLayer } = require('../../src/controllers/map/admin-deliveries');
+const { logger } = require('../../src/utils/logger');
+const { MAX_CLASSES } = require('../../src/map/layer-style');
+const { createDelivery, rebuildLayer, putLayerStyle } = require('../../src/controllers/map/admin-deliveries');
 
 const FOOTPRINTS = 'eao-project-features';
 const AREAS = 'pip-consultation-areas';
@@ -53,14 +55,31 @@ const request = (layer, body) => ({
 });
 const DELIVERY = { fileName: 'EAO_PROJECT_DATA.gpkg', size: 1048576 };
 
-test('a staff caller without map admin gets 403 on both routes', async (t) => {
+// The shape EPIC.map's style route gives: one colour and one width per area name.
+const SOURCE_FIELD = 'cnsltn_area_name';
+const NAMES = ['Sample Area 1', 'Sample Area 2'];
+const colours = (field = SOURCE_FIELD) => ['match', ['get', field], NAMES[0], '#FF7F7F', NAMES[1], '#005ce6', '#000000'];
+const widths = (field = SOURCE_FIELD) => ['match', ['get', field], NAMES[0], 1.5, NAMES[1], 2, 1];
+const style = (paint = {}, minZoom = 6) => ({ paint: { 'line-color': colours(), 'line-width': widths(), ...paint }, minZoom });
+
+/** Every audit event and log line the call writes, as one string. */
+function trail(t, audits) {
+  const lines = [];
+  for (const level of ['info', 'warn', 'error', 'debug']) t.mock.method(logger, level, (...args) => { lines.push(args); });
+  return () => JSON.stringify([audits, lines]);
+}
+
+test('a staff caller without map admin gets 403 on every admin layer route', async (t) => {
   const w = world(t, { groups: [] });
   const upload = mockRes();
   const again = mockRes();
+  const styled = mockRes();
   await createDelivery(request(FOOTPRINTS, DELIVERY), upload);
   await rebuildLayer(request(FOOTPRINTS, {}), again);
-  assert.deepStrictEqual([upload.statusCode, again.statusCode], [403, 403]);
+  await putLayerStyle(request(FOOTPRINTS, style()), styled);
+  assert.deepStrictEqual([upload.statusCode, again.statusCode, styled.statusCode], [403, 403, 403]);
   assert.strictEqual(w.loadRecords().length, 2);
+  assert.strictEqual(w.store.layers.get(FOOTPRINTS).style, undefined);
 });
 
 test('a delivery for a layer missing from ENRICHMENT_SOURCES answers 404 and creates no load', async (t) => {
@@ -124,4 +143,56 @@ test('a rebuild while the layer has a load in flight answers 409 and starts noth
   assert.strictEqual(res.statusCode, 409);
   assert.deepStrictEqual(w.seen.builds, []);
   assert.strictEqual(w.loadRecords().length, 3);
+});
+
+test('a style is stored on the layer matched on the tile label, and the audit holds the class count only', async (t) => {
+  const w = world(t);
+  const written = trail(t, w.audits);
+  const res = mockRes();
+  await putLayerStyle(request(FOOTPRINTS, style()), res);
+  assert.strictEqual(res.statusCode, 200);
+  assert.deepStrictEqual(res.body, { layer: FOOTPRINTS, classes: 2 });
+  const stored = w.store.layers.get(FOOTPRINTS);
+  assert.deepStrictEqual(stored.style.paint['line-color'].slice(0, 2), ['match', ['get', 'label']]);
+  assert.deepStrictEqual(stored.style.paint['line-width'].slice(0, 2), ['match', ['get', 'label']]);
+  assert.deepStrictEqual(stored.style.paint['line-color'].slice(2), colours().slice(2));
+  assert.strictEqual(stored.style.minZoom, 6);
+  assert.strictEqual(stored.currentVersion, 'load-1');
+  assert.deepStrictEqual(w.audits.map(e => [e.action, e.targetId, e.detail]), [['map.layer.style', FOOTPRINTS, { layer: FOOTPRINTS, classes: 2 }]]);
+  assert.doesNotMatch(written(), /Sample Area|#FF7F7F|cnsltn/);
+});
+
+test('a style that is not line colour and width matched on one field answers 400 and stores nothing', async (t) => {
+  const w = world(t);
+  const written = trail(t, w.audits);
+  const many = ['match', ['get', SOURCE_FIELD], ...Array.from({ length: MAX_CLASSES + 1 }, (_, i) => [`Sample Area ${i}`, '#000000']).flat(), '#000000'];
+  const bad = {
+    'extra paint property': style({ 'line-opacity': 0.8 }),
+    'named colour': style({ 'line-color': ['match', ['get', SOURCE_FIELD], NAMES[0], 'red', '#000000'] }),
+    'width out of range': style({ 'line-width': ['match', ['get', SOURCE_FIELD], NAMES[0], 99, 1] }),
+    'width on another field': style({ 'line-width': widths('other_field') }),
+    'repeated label': style({ 'line-color': ['match', ['get', SOURCE_FIELD], NAMES[0], '#000000', NAMES[0], '#ffffff', '#000000'] }),
+    'not a match': style({ 'line-color': '#000000' }),
+    'too many classes': style({ 'line-color': many }),
+    'minZoom out of range': style({}, 30),
+    'extra top-level field': { ...style(), layout: {} }
+  };
+  for (const [name, body] of Object.entries(bad)) {
+    const res = mockRes();
+    await putLayerStyle(request(FOOTPRINTS, body), res);
+    assert.strictEqual(res.statusCode, 400, name);
+    assert.doesNotMatch(res.body.error, /Sample Area|#[0-9a-f]{3}|other_field|cnsltn/i, name);
+  }
+  assert.strictEqual(w.store.layers.get(FOOTPRINTS).style, undefined);
+  assert.doesNotMatch(written(), /Sample Area/);
+});
+
+test('a style sent while a load holds the commit lease answers 409 and leaves the descriptor alone', async (t) => {
+  const w = world(t);
+  const leased = { ...w.store.layers.get(FOOTPRINTS), commitLoad: 'load-2', commitLeaseUntil: new Date(Date.now() + 60000).toISOString() };
+  w.store.layers.set(FOOTPRINTS, leased);
+  const res = mockRes();
+  await putLayerStyle(request(FOOTPRINTS, style()), res);
+  assert.strictEqual(res.statusCode, 409);
+  assert.strictEqual(w.store.layers.get(FOOTPRINTS)._etag, leased._etag);
 });

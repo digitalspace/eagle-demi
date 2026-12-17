@@ -229,8 +229,8 @@ param deployCentreData = true
 param centreEnabled = true
 param centreClients = 'eagle-admin-console,eagle-agent-test'
 param centreAudiences = 'epic-centre'
-// Keycloak user ids (token sub) of test users eagle-agent-test-staff and eagle-agent-test-plain.
-param centreLocalUsers = 'f8fb05eb-293b-408d-a2eb-b73851cdfcc8,b60d1a25-6386-4a5c-bb3c-263a81ff95aa'
+// Keycloak user ids (token sub) of test users eagle-agent-test-staff, eagle-agent-test-plain and eagle-agent-test-nomap.
+param centreLocalUsers = 'f8fb05eb-293b-408d-a2eb-b73851cdfcc8,b60d1a25-6386-4a5c-bb3c-263a81ff95aa,9520a5c0-cbd8-4184-a6ac-eff80540f67f'
 // Front Door host from eagle-edge's edgeEndpointHostNames output.
 var centreTestSite = 'https://eagle-centre-test-cubshzbydzescra2.a02.azurefd.net'
 param centreWebUrl = centreTestSite

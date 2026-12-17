@@ -125,6 +125,17 @@ test('without consultation access the manifest omits consultation areas and thei
   assert.strictEqual((await feature(staff({ layer: AREAS, id: 'G1' }))).statusCode, 404);
 });
 
+test('the consultation entry carries its stored style only for a caller with consultation access', async (t) => {
+  const { store } = world(t, { groups: [CONSULTATION] });
+  const style = { paint: { 'line-color': ['match', ['get', 'label'], 'Sample Area 1', '#ff7f7f', '#000000'] }, minZoom: 6 };
+  store.layers.get(AREAS).style = style;
+  const entries = (await manifest(staff())).body.layers;
+  assert.deepStrictEqual(entries.find(entry => entry.layer === AREAS).style, style);
+  t.mock.method(kc, 'userGroups', async () => []);
+  const without = (await manifest(staff())).body.layers;
+  assert.deepStrictEqual(without.map(entry => [entry.layer, entry.style]), [[FOOTPRINTS, null]]);
+});
+
 test('a contacts read with consultation access writes one audit event', async (t) => {
   const { audits } = world(t, { groups: [CONSULTATION] });
   const res = await feature(staff({ layer: AREAS, id: 'G1' }));
