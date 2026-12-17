@@ -105,7 +105,7 @@ def features_of(path, layer, out, driver):
 
 def convert(path, driver, work):
     """Writes tiles.pmtiles and features.fgb into work. Returns (counts, bounds)."""
-    tiles, query_rows, boxes, dropped, repaired = [], [], [], 0, 0
+    tiles, query_rows, boxes, dropped, repaired, in_bc = [], [], [], 0, 0, False
     for n, layer in enumerate(layer_names(path, driver)):
         for f in features_of(path, layer, work / f"layer-{n}.geojsonl", driver):
             if len(tiles) + dropped >= MAX_FEATURES:
@@ -116,8 +116,7 @@ def convert(path, driver, work):
             except geometry.GeometryError:
                 dropped += 1
                 continue
-            if not full.intersects(BC_BBOX):
-                raise BuildError("outside-bc", f"feature {len(tiles) + dropped + 1} lies outside BC")
+            in_bc = in_bc or full.intersects(BC_BBOX)
             repaired += was_repaired
             boxes.append(full.bounds)
             props = {**(f.get("properties") or {}), INDEX_FIELD: len(tiles)}
@@ -125,6 +124,8 @@ def convert(path, driver, work):
             query_rows.append({"type": "Feature", "geometry": mapping(query), "properties": props})
     if not tiles:
         raise BuildError("no-features", "no feature has usable geometry")
+    if not in_bc:
+        raise BuildError("outside-bc", "the layer lies entirely outside BC")
     write_tiles(TILE_LAYER, tiles, work, name="tiles.pmtiles")
     write_fgb(query_rows, work)
     bounds = [round(min(b[0] for b in boxes), 7), round(min(b[1] for b in boxes), 7),

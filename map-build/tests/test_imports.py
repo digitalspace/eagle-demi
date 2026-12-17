@@ -150,9 +150,19 @@ def test_one_feature_over_the_cap_fails_with_a_named_reason(tmp_path):
     assert (("imports", f"{IMPORT_ID}/tiles.pmtiles") in r.blobs.files) is False
 
 
-def test_file_outside_bc_fails_with_a_named_reason(tmp_path):
-    r = run(geojson(tmp_path / "far.geojson", [point(10.0, 50.0)]))
+def test_layer_wholly_outside_bc_fails_with_a_named_reason(tmp_path):
+    r = run(geojson(tmp_path / "far.geojson", [point(10.0, 50.0), point(-100.0, 40.0)]))
     assert (r.message["status"], r.message["reason"]) == ("failed", "outside-bc")
+    assert (("imports", f"{IMPORT_ID}/tiles.pmtiles") in r.blobs.files) is False
+
+
+def test_layer_partly_outside_bc_keeps_every_feature(tmp_path):
+    r = run(geojson(tmp_path / "border.geojson", [point(-100.0, 40.0, name="away"), point(-123.0, 49.0, name="home")]))
+    assert r.message["status"] == "ready"
+    assert r.message["counts"] == {"features": 2, "dropped": 0, "repaired": 0}
+    assert r.message["bounds"] == [-123.0, 40.0, -100.0, 49.0]
+    names = {f["properties"]["name"] for f in fgb_features(r.blobs.files[("imports", f"{IMPORT_ID}/features.fgb")], tmp_path)}
+    assert names == {"away", "home"}
 
 
 def test_imported_line_that_retraces_itself_gets_a_query_copy_with_no_doubled_edge(tmp_path):
