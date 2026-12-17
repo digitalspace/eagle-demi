@@ -45,7 +45,7 @@ function restore() {
 }
 
 function configure() {
-  config.notifyApiBase = 'https://notify-api-test.azurewebsites.net';
+  config.notifyApiBase = 'https://notify-api-fc-test.azurewebsites.net';
   config.notifyApiKey = 'test-function-key';
   config.linkBaseUrl = 'https://test.projects.eao.gov.bc.ca';
   config.notifyUpdateReaderLinks = false;
@@ -60,7 +60,7 @@ test('notify.updatePublished', async (t) => {
 
     assert.strictEqual(await notify.updatePublished(ITEM, 'Nicomen Wind Energy'), notify.OUTCOME.SENT);
     assert.strictEqual(calls.length, 1);
-    assert.strictEqual(calls[0].url, 'https://notify-api-test.azurewebsites.net/api/events');
+    assert.strictEqual(calls[0].url, 'https://notify-api-fc-test.azurewebsites.net/api/events');
     assert.strictEqual(calls[0].opts.method, 'POST');
     assert.deepStrictEqual(calls[0].opts.headers, {
       'content-type': 'application/json',
@@ -276,7 +276,7 @@ test('dark until both settings are present', async (t) => {
     config.notifyApiBase = '';
     config.notifyApiKey = '';
     assert.strictEqual(notify.configured(), false);
-    config.notifyApiBase = 'https://notify-api-test.azurewebsites.net';
+    config.notifyApiBase = 'https://notify-api-fc-test.azurewebsites.net';
     assert.strictEqual(notify.configured(), false, 'a base with no key sends nothing');
     config.notifyApiKey = 'test-function-key';
     assert.strictEqual(notify.configured(), true);
@@ -305,7 +305,7 @@ test('CAC removal calls', async (t) => {
 
     assert.deepStrictEqual(await notify.unsubscribeCacMember(EAGLE_ID, 'member@example.com'),
       { status: 'unsubscribed', alreadyUnsubscribed: false });
-    assert.strictEqual(calls[0].url, `https://notify-api-test.azurewebsites.net/api/cac/${EAGLE_ID}/members/unsubscribe`);
+    assert.strictEqual(calls[0].url, `https://notify-api-fc-test.azurewebsites.net/api/cac/${EAGLE_ID}/members/unsubscribe`);
     assert.strictEqual(calls[0].opts.method, 'POST');
     assert.strictEqual(calls[0].opts.headers['x-functions-key'], 'test-function-key');
     assert.deepStrictEqual(JSON.parse(calls[0].opts.body), { address: 'member@example.com' });
@@ -316,7 +316,7 @@ test('CAC removal calls', async (t) => {
     const calls = wire(answer(200, { status: 'unsubscribed', count: 3 }));
 
     assert.deepStrictEqual(await notify.unsubscribeCac(EAGLE_ID), { status: 'unsubscribed', count: 3 });
-    assert.strictEqual(calls[0].url, `https://notify-api-test.azurewebsites.net/api/cac/${EAGLE_ID}/unsubscribe`);
+    assert.strictEqual(calls[0].url, `https://notify-api-fc-test.azurewebsites.net/api/cac/${EAGLE_ID}/unsubscribe`);
     assert.strictEqual(calls[0].opts.body, undefined);
   });
 

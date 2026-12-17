@@ -301,7 +301,7 @@ param roleSyncClientId = 'demi-role-sync'
 // ── eagle-notify ──────────────────────────────────────────────────────────────────────────────
 // Where a published Update is announced. The key is the vault's `notify-api-key`, named in
 // optionalSecretNames above.
-param notifyApiBase = 'https://notify-api-test.azurewebsites.net'
+param notifyApiBase = 'https://notify-api-fc-test.azurewebsites.net'
 // linkBaseUrl on test is the React site, which serves /updates/:id.
 param notifyUpdateReaderLinks = true
 
