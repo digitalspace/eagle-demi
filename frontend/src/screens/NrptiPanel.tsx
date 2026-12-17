@@ -135,7 +135,7 @@ export function NrptiPanel({ eagleId }: { eagleId: string }) {
   return (
     <section className="ps-section" aria-labelledby="ps-nrpti-h">
       <h2 id="ps-nrpti-h" className="ps-section__title">
-        NRPTI (CORE stand-in)
+        NRPTI
       </h2>
       <p className="ps-section__lede">
         Read live from the public NRPTI service and not stored in DEMI. Records that came from EPIC are left out.

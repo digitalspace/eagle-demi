@@ -59,6 +59,20 @@ test('a linked mine becomes one staff-only row with its permits', () => {
   }]);
 });
 
+test('the date CORE sends for an unknown one is stored as null, and a real date as sent', () => {
+  const { rows } = map({
+    records: [record({
+      permits: [
+        permit({ first_issued_date: '9999-12-31', authorization_end_date: '9999-12-31' }),
+        permit({ first_issued_date: '2001-02-03', authorization_end_date: '2030-12-31' })
+      ]
+    })]
+  });
+
+  assert.deepStrictEqual(rows[0].permits.map(p => [p.firstIssuedAt, p.authorizationEndDate]),
+    [[null, null], ['2001-02-03', '2030-12-31']]);
+});
+
 test('a mine without both coordinates has no location, never a point at zero', () => {
   const blanks = [{ latitude: null, longitude: null }, { longitude: null }, { latitude: '' }];
   const { rows } = map({

@@ -16,11 +16,14 @@ function pointOf({ latitude, longitude }) {
   return coordinates.every(Number.isFinite) ? { type: 'Point', coordinates } : null;
 }
 
+// CORE sends 9999-12-31 for a permit date it does not know. Null here, so no reader takes it for a real date.
+const permitDate = (value) => (value === '9999-12-31' ? null : text(value));
+
 const permitOf = (permit) => ({
   permitNo: text(permit.permit_no),
   status: PERMIT_STATUS[permit.permit_status_code] || null,
-  firstIssuedAt: text(permit.first_issued_date),
-  authorizationEndDate: text(permit.authorization_end_date),
+  firstIssuedAt: permitDate(permit.first_issued_date),
+  authorizationEndDate: permitDate(permit.authorization_end_date),
   permittee: text(permit.permittee_name),
   bcRegistrationNumber: text(permit.bc_registration_number)
 });

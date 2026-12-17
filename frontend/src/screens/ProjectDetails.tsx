@@ -1,5 +1,6 @@
 import { Link, useParams } from 'react-router';
 import { projectEagleId, useProjectFacts } from '../api/project-summary';
+import { CoreMinesPanel } from './CoreMinesPanel';
 import { NrptiPanel } from './NrptiPanel';
 import { ProjectFactsState } from './ProjectFactsState';
 import { SheetWorksPanel } from './SheetWorksPanel';
@@ -26,6 +27,7 @@ export function ProjectDetails() {
             <h1 className="ps__title">{facts.name}</h1>
           </header>
 
+          <CoreMinesPanel projectId={String(facts.id)} />
           <NrptiPanel key={eagleId} eagleId={eagleId} />
           <SheetWorksPanel projectId={String(facts.id)} />
         </>
