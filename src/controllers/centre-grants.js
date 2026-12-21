@@ -14,6 +14,7 @@ const submit = require('../centre/submit');
 const mail = require('../centre/mail');
 const accessRequests = require('../repositories/access-requests');
 const audit = require('../utils/audit');
+const { personName, actorDetail, targetDetail, failureDetail } = require('../centre/audit-people');
 const { sendError } = require('../helpers/response');
 const { logRefusal } = require('../middleware/centre-auth');
 const { keycloakFailed, appGroupOrNull, userIdOf, isCentreUser } = require('./centre');
@@ -70,7 +71,7 @@ async function targetUser(userId) {
   return user && isCentreUser(user) ? user : null;
 }
 
-const personName = user => [user.firstName, user.lastName].filter(Boolean).join(' ') || user.username || '';
+const mailName = user => personName(user) || user.username || '';
 
 const view = row => ({
   id: row.id,
@@ -110,17 +111,18 @@ async function removeAppGroups(sub, userId, app, keepId = null) {
 
 /**
  * Runs the Keycloak writes and records one audit row, `outcome: 'failure'` when they throw. The writes
- * fill in `detail` as they go, so a failure part way still shows what changed.
+ * fill in `detail` as they go, so a failure part way still shows what changed. `actor` is the
+ * actorDetail promise, started before the writes so the lookup runs beside them.
  */
-async function audited(req, event, writes) {
+async function audited(req, event, actor, writes) {
   const detail = { ...event.detail };
   try {
     await writes(detail);
-    audit.auditEvent(req, { ...event, detail });
   } catch (err) {
-    audit.auditEvent(req, { ...event, outcome: 'failure', detail: { ...detail, status: err.status || err.statusCode || 0 } });
+    audit.auditEvent(req, { ...event, outcome: 'failure', detail: { ...await actor, ...detail, ...failureDetail(err) } });
     throw err;
   }
+  audit.auditEvent(req, { ...event, detail: { ...await actor, ...detail } });
 }
 
 /** After failed writes, the approval goes back to pending so the same grant can be retried. */
@@ -165,7 +167,7 @@ function afterGrant(app, user, level, request) {
     app.name === 'epic_submit' ? submit.createStaffUser({ email: user.email || '', groupPath: `${app.group}/${level.groupName}` }) : null,
     request && user.email
       ? mail.sendMail('centre-access-granted', user.email, {
-        userName: personName(user),
+        userName: mailName(user),
         applicationName: app.title,
         accessLevel: level.name,
         launchpadUrl: centre.webUrl
@@ -175,15 +177,15 @@ function afterGrant(app, user, level, request) {
 }
 
 /** A grant's Keycloak writes and audit row; false when a concurrent grant took the level away again. */
-async function writeGrant(req, { sub, userId, app, level, request, decided }) {
+async function writeGrant(req, { sub, userId, user, app, level, request, decided, actor }) {
   const event = {
     action: 'centre.access.grant',
     targetType: 'user',
     targetId: userId,
-    detail: { appName: app.name, groupName: level.groupName, ...(request ? { accessRequestId: request.id } : {}) }
+    detail: { appName: app.name, groupName: level.groupName, ...(request ? { accessRequestId: request.id } : {}), ...targetDetail(user) }
   };
   try {
-    await audited(req, event, async (detail) => {
+    await audited(req, event, actor, async (detail) => {
       // Removals first: a failure part way leaves the user with less access than before, never more.
       detail.removed = await removeAppGroups(sub, userId, app, level.id);
       await keycloakManage.addUserToGroup(userId, level.id);
@@ -219,6 +221,7 @@ exports.grantAccess = async (req, res) => {
     if (!canAdminApp(groups, app.name, { grant: true })) {
       return refuse(res, 'grant', sub, refusalReason(groups, app.name, { grant: true }));
     }
+    const actor = actorDetail(sub);
 
     const appGroup = await appGroupOrNull(app);
     if (!appGroup) return sendError(res, 'Application not found.', 404);
@@ -244,7 +247,7 @@ exports.grantAccess = async (req, res) => {
     const decided = request ? await decideOnce(request, STATUS.APPROVED, sub) : null;
     if (request && !decided) return sendError(res, DECIDED, 409);
 
-    if (!(await writeGrant(req, { sub, userId, app, level, request, decided }))) return sendError(res, CONCURRENT, 409);
+    if (!(await writeGrant(req, { sub, userId, user, app, level, request, decided, actor }))) return sendError(res, CONCURRENT, 409);
 
     await afterGrant(app, user, level, request);
     return res.status(204).send('');
@@ -266,13 +269,14 @@ exports.revokeAccess = async (req, res) => {
     const groups = await keycloakAdmin.userGroups(sub);
     if (!canAdminApp(groups, app.name)) return refuse(res, 'revoke', sub, refusalReason(groups, app.name));
     if (userId === sub && app.name === 'epic_centre') return refuse(res, 'revoke', sub, 'self-revoke-centre', OWN_CENTRE);
+    const actor = actorDetail(sub);
 
     const user = await targetUser(userId);
     if (!user) return sendError(res, 'User not found.', 404);
     if (await demotesOtherDstAdmin(sub, userId, app)) return refuse(res, 'revoke', sub, 'target-dst-admin', OTHER_DST_ADMIN);
 
-    const event = { action: 'centre.access.revoke', targetType: 'user', targetId: userId, detail: { appName: app.name } };
-    await audited(req, event, async (detail) => {
+    const event = { action: 'centre.access.revoke', targetType: 'user', targetId: userId, detail: { appName: app.name, ...targetDetail(user) } };
+    await audited(req, event, actor, async (detail) => {
       detail.removed = await removeAppGroups(sub, userId, app);
       // A second pass drops a group a concurrent grant added after the first read.
       detail.removed.push(...await removeAppGroups(sub, userId, app));
@@ -331,36 +335,34 @@ exports.rejectAccessRequest = async (req, res) => {
     }
     if (request.status !== STATUS.PENDING) return sendError(res, DECIDED, 409);
 
+    // Both lookups run beside the decide; the requester read also serves the denied mail.
+    const actor = actorDetail(sub);
+    // keycloak-admin logged a failure; without the requester the row keeps the request's username.
+    const requester = keycloakAdmin.getUser(request.userId).catch(() => null);
     const decided = await decideOnce(request, STATUS.REJECTED, sub);
     if (!decided) return sendError(res, DECIDED, 409);
 
+    const user = await requester;
     audit.auditEvent(req, {
       action: 'centre.access-request.reject',
       targetType: 'accessRequest',
       targetId: request.id,
-      detail: { appName: request.appName, userId: request.userId }
+      detail: { ...await actor, appName: request.appName, userId: request.userId, username: request.username, ...(user ? targetDetail(user) : {}) }
     });
 
-    await sendDeniedMail(request);
+    await sendDeniedMail(request, user);
     return res.json(view(decided));
   } catch (err) {
     return keycloakFailed(res, err, '[demi-api] centre access request reject failed');
   }
 };
 
-/** Best effort: a failed requester lookup only loses the mail. */
-async function sendDeniedMail(request) {
-  if (!centre.mail) return;
-  let user = null;
-  try {
-    user = await keycloakAdmin.getUser(request.userId);
-  } catch {
-    // keycloak-admin logged it.
-  }
-  if (!user || !user.email) return;
+/** Best effort: without the requester's Keycloak account there is no mail. */
+async function sendDeniedMail(request, user) {
+  if (!centre.mail || !user || !user.email) return;
   const app = MANAGED_APPS.get(request.appName);
   await mail.sendMail('centre-access-denied', user.email, {
-    userName: personName(user),
+    userName: mailName(user),
     applicationName: app ? app.title : request.appName
   });
 }

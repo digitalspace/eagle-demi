@@ -12,6 +12,7 @@ const { appLevels, canAdminApp, isDstAdmin, grantableLevels } = require('../cent
 const { logRefusal } = require('../middleware/centre-auth');
 const { keycloakFailed, appGroupOrNull, userIdOf, isIdirName, isCentreUser } = require('./centre');
 const { auditEvent } = require('../utils/audit');
+const { actorDetail, targetDetail, failureDetail } = require('../centre/audit-people');
 const { logger } = require('../utils/logger');
 
 const SEARCH_MAX = 100;
@@ -150,6 +151,7 @@ exports.setUserEnabled = async (req, res) => {
     if (!isEnabledBody(req.body)) {
       return res.status(400).json({ error: 'The body must be {"enabled": true} or {"enabled": false} and nothing else.' });
     }
+    const actor = actorDetail(String(req.user.sub).toLowerCase());
     const user = await kc.getUser(userId);
     if (!user || !isCentreUser(user)) return userNotFound(res);
 
@@ -161,15 +163,15 @@ exports.setUserEnabled = async (req, res) => {
       action: enabled ? 'centre.user.enable' : 'centre.user.disable',
       targetType: 'user',
       targetId: userId,
-      detail: { username: user.username }
+      detail: targetDetail(user)
     };
     try {
       await kcManage.setUserEnabled(userId, enabled);
     } catch (err) {
-      auditEvent(req, { ...event, outcome: 'failure' });
+      auditEvent(req, { ...event, outcome: 'failure', detail: { ...await actor, ...event.detail, ...failureDetail(err) } });
       throw err;
     }
-    auditEvent(req, event);
+    auditEvent(req, { ...event, detail: { ...await actor, ...event.detail } });
     return res.status(204).send('');
   } catch (err) {
     return keycloakFailed(res, err, '[demi-api] centre user enable failed');
