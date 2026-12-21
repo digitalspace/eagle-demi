@@ -94,14 +94,29 @@ async function sendRequestMails(app, person, request) {
   ]);
 }
 
-/** 201 with a new request, 200 with the one already pending (no second row, no second mail). */
+/** The caller's groups, or null when Keycloak fails: an outage never fails a request. */
+async function groupsOrNull(sub) {
+  try {
+    return await keycloakAdmin.userGroups(sub);
+  } catch (err) {
+    logger.warn(`[demi-api] centre access request level check skipped sub=${sub}`, { error: err.message, stack: err.stack });
+    return null;
+  }
+}
+
+/**
+ * 201 with a new request, 200 with the one already pending (no second row, no second mail), 409 when
+ * the caller already holds a level in the app.
+ */
 exports.createAccessRequest = async (req, res) => {
   if (!keycloakAdmin.isConfigured('read')) return sendError(res, UNAVAILABLE, 503);
   const app = REQUESTABLE.find(candidate => candidate.name === req.params.app);
   if (!app) return sendError(res, 'This application does not take access requests.', 400);
   const sub = String(req.user.sub);
   try {
-    const existing = await accessRequests.findPending(app.name, sub);
+    const [groups, existing] = await Promise.all([groupsOrNull(sub), accessRequests.findPending(app.name, sub)]);
+    // Checked before the pending request, the same order the catalog gives `accessed`.
+    if (groups && appLevels(groups)[app.name]) return sendError(res, 'You already have access to this application.', 409);
     if (existing) return res.status(200).json(view(existing));
 
     const person = await requester(sub, req.user);

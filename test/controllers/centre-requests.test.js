@@ -210,3 +210,34 @@ test('a Keycloak user without first or last name is named by their username', as
   assert.strictEqual(res.statusCode, 201);
   assert.ok(data.length > 0 && data.every(values => values.userName === 'plee@idir'));
 });
+
+test('a caller who already holds a level gets 409, even with a request pending, and nothing is saved or sent', async (t) => {
+  const { store, audits } = setup(t, { env: { DEMI_CENTRE_MAIL: 'true' } });
+  const sent = recordMail(t);
+  assert.strictEqual((await post('epic_track')).statusCode, 201);
+  sent.length = 0;
+  t.mock.method(keycloakAdmin, 'userGroups', async () => [group('TRACK/EAO_VIEWER', { level: '1' })]);
+
+  const res = await post('epic_track');
+
+  assert.strictEqual(res.statusCode, 409);
+  assert.ok(res.body.error);
+  assert.strictEqual(store.size, 1);
+  assert.deepStrictEqual(sent, []);
+  assert.strictEqual(audits.length, 1);
+});
+
+test('a level in another app does not stop a request', async (t) => {
+  setup(t, { groups: [group('SUBMIT/STAFF', { level: '1' })] });
+  assert.strictEqual((await post('epic_track')).statusCode, 201);
+});
+
+test('when the caller\'s groups cannot be read the level check is skipped and the request is made', async (t) => {
+  const { store } = setup(t);
+  t.mock.method(keycloakAdmin, 'userGroups', async () => { throw Object.assign(new Error('centre keycloak user-groups failed status=503'), { status: 503 }); });
+
+  const res = await post('epic_track');
+
+  assert.strictEqual(res.statusCode, 201);
+  assert.strictEqual(store.size, 1);
+});

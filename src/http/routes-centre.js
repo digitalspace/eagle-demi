@@ -40,5 +40,6 @@ module.exports = [
   { method: 'delete', path: '/centre/users/:userId/access/:appName', guards: [centreSession], load: () => require('../controllers/centre-grants').revokeAccess },
   { method: 'get', path: '/centre/access-requests', guards: [centreSession], load: () => require('../controllers/centre-grants').listAccessRequests },
   { method: 'post', path: '/centre/access-requests/:id/reject', guards: [centreSession], load: () => require('../controllers/centre-grants').rejectAccessRequest },
+  { method: 'get', path: '/centre/access-log', guards: [centreSession], load: () => require('../controllers/centre-access-log').getAccessLog },
   { method: 'get', path: '/centre/applications/:app/access-levels', guards: [centreSession], load: () => require('../controllers/centre-users').accessLevels }
 ];
