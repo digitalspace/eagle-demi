@@ -2079,14 +2079,15 @@ paths:
           in: query
           description: >-
             Text found, ignoring case, in the admin's or the user's stored name or email, or the
-            username. Trimmed; 2 to 80 characters, no control characters.
+            username. Trimmed; 2 to 80 characters, no control or format characters (such as
+            zero-width or direction marks) and no line or paragraph separators.
           schema:
             type: string
             minLength: 2
             maxLength: 80
         - name: cursor
           in: query
-          description: The nextCursor of the previous page, sent back unchanged.
+          description: The nextCursor of the previous page, sent back unchanged. Ids are lower case.
           schema:
             type: string
         - name: limit

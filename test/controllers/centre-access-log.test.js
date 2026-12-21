@@ -54,6 +54,8 @@ function setup(t, { groups = TRACK_ADMIN, answers = [[]], workspace = 'ws-live' 
   return { queries, warnings };
 }
 
+const lines = query => query.split('\n');
+
 const get = async (query = {}) => {
   const res = mockRes();
   await getAccessLog({ user: { sub: SUB }, query }, res);
@@ -102,7 +104,7 @@ test('a q with an apostrophe answers 200 and puts no quote of its own into the q
   assert.ok(queries[0].query.includes(Buffer.from("O'Brien").toString('base64')));
 });
 
-test('a DST admin reads every app and the account rows', async (t) => {
+test('a DST admin reads every app and the account rows over 30 days by default', async (t) => {
   const { queries } = setup(t, { groups: DST_ADMIN });
 
   const res = await get();
@@ -112,6 +114,22 @@ test('a DST admin reads every app and the account rows', async (t) => {
   assert.ok(res.body.scope.apps.includes('epic_engage'));
   assert.ok(!queries[0].query.includes('Detail.appName'));
   assert.ok(queries[0].query.includes("'centre.user.enable'"));
+  assert.strictEqual(queries[0].timespan, 'P30D');
+});
+
+test('days is sent as the service-side window', async (t) => {
+  const { queries } = setup(t);
+  await get({ days: '365' });
+  assert.strictEqual(queries[0].timespan, 'P365D');
+});
+
+test('a DST admin naming an app reads only that app', async (t) => {
+  const { queries } = setup(t, { groups: DST_ADMIN });
+
+  const res = await get({ app: 'epic_engage' });
+
+  assert.strictEqual(res.statusCode, 200);
+  assert.ok(lines(queries[0].query).includes("| where tostring(Detail.appName) in ('epic_engage')"));
 });
 
 test('an app admin reads only their apps and no account rows', async (t) => {
@@ -121,8 +139,27 @@ test('an app admin reads only their apps and no account rows', async (t) => {
 
   assert.strictEqual(res.statusCode, 200);
   assert.deepStrictEqual(res.body.scope, { apps: ['epic_track'], accounts: false });
-  assert.ok(queries[0].query.includes("tostring(Detail.appName) in ('epic_track')"));
+  assert.ok(lines(queries[0].query).includes("| where tostring(Detail.appName) in ('epic_track')"));
   assert.ok(!queries[0].query.includes('centre.user.'));
+});
+
+test('the app scope stays its own stage beside the q and cursor filters', async (t) => {
+  const { queries } = setup(t, { groups: [...TRACK_ADMIN, group('ENGAGE/EAO_IT_ADMIN')] });
+
+  const res = await get({ q: 'Lee', cursor: `2026-12-20T10:00:00Z|${ID_A}` });
+
+  assert.strictEqual(res.statusCode, 200);
+  assert.ok(lines(queries[0].query).includes("| where tostring(Detail.appName) in ('epic_track', 'epic_engage')"));
+});
+
+test('the action filter tells approve and grant apart by the request id', async (t) => {
+  const { queries } = setup(t);
+
+  await get({ action: 'approve' });
+  await get({ action: 'grant' });
+
+  assert.ok(lines(queries[0].query).includes("| where Action == 'centre.access.grant' and isnotempty(tostring(Detail.accessRequestId))"));
+  assert.ok(lines(queries[1].query).includes("| where Action == 'centre.access.grant' and isempty(tostring(Detail.accessRequestId))"));
 });
 
 test('an app admin asking for account rows gets none and nothing is queried', async (t) => {
@@ -167,6 +204,10 @@ test('a cursor time with seven fraction digits is accepted', async (t) => {
 
 const BAD_INPUT = [
   { cursor: '2026-12-20T10:00:00Z|not-a-uuid' },
+  // Stored ids are lower case and `!in` is case-sensitive, so this one would exclude nothing.
+  { cursor: '2026-12-20T10:00:00Z|AAAAAAAA-AAAA-4AAA-8AAA-AAAAAAAAAAAA' },
+  { q: 'Lee\u202Eevil' },
+  { q: 'Lee\u2028Singh' },
   { cursor: `2026-12-20T10:00:00Z') or true //|${ID_A}` },
   { unknown: '1' },
   { days: '7' },
@@ -198,6 +239,7 @@ test('rows that share a time are paged by id, with no string ordering', async (t
   const { queries } = setup(t, { answers: [[A, B], [B, C]] });
 
   const first = await get({ limit: '1' });
+  assert.ok(lines(queries[0].query).includes('| top 2 by TimeGenerated desc'));
   assert.deepStrictEqual(first.body.rows.map(r => r.id), [ID_A]);
   assert.strictEqual(first.body.nextCursor, `${shared}|${ID_A}`);
 

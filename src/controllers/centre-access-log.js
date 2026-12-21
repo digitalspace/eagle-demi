@@ -32,9 +32,10 @@ const ACTIONS = {
 };
 const SEARCHED = ['actorName', 'actorEmail', 'targetName', 'targetEmail', 'username'];
 const CURSOR_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,7})?Z$/;
-const EVENT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+// Lower case only: audit.js writes crypto.randomUUID(), and `!in` compares case-sensitively.
+const EVENT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const MAX_CURSOR_IDS = 1000;
-const CONTROL = /\p{Cc}/u;
+const CONTROL = /[\p{Cc}\p{Cf}\u2028\u2029]/u;
 
 const UNAVAILABLE = 'The access log is not available.';
 const REFUSED = 'You cannot read the access log of this application.';
@@ -72,7 +73,7 @@ function readQuery(query) {
 
   const q = query.q === undefined ? undefined : query.q.trim();
   if (q !== undefined && (q.length < 2 || q.length > 80 || CONTROL.test(q))) {
-    return { error: 'q must be 2 to 80 characters with no control characters.' };
+    return { error: 'q must be 2 to 80 characters with no control or format characters.' };
   }
 
   const cursor = query.cursor === undefined ? undefined : parseCursor(query.cursor);
