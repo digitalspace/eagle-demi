@@ -26,6 +26,8 @@ exports.keycloakFailed = keycloakFailed;
 /** Keycloak mints lower-case ids; folding case keeps two spellings of one id from acting as two users. */
 exports.userIdOf = value => (typeof value === 'string' && kc.KEYCLOAK_ID.test(value) ? value.toLowerCase() : null);
 
+exports.isPlainObject = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+
 const isIdirName = user => String(user.username || '').toLowerCase().endsWith('@idir');
 exports.isIdirName = isIdirName;
 

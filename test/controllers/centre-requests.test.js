@@ -211,6 +211,17 @@ test('a Keycloak user without first or last name is named by their username', as
   assert.ok(data.length > 0 && data.every(values => values.userName === 'plee@idir'));
 });
 
+test('the Keycloak first and last name win over the token\'s name', async (t) => {
+  setup(t, { env: { DEMI_CENTRE_MAIL: 'true' } });
+  const data = [];
+  recordMail(t, data);
+
+  const res = await post('epic_track', { ...CALLER, name: 'Token Name' });
+
+  assert.strictEqual(res.statusCode, 201);
+  assert.ok(data.length > 0 && data.every(values => values.userName === 'Pat Lee'));
+});
+
 test('a caller who already holds a level gets 409, even with a request pending, and nothing is saved or sent', async (t) => {
   const { store, audits } = setup(t, { env: { DEMI_CENTRE_MAIL: 'true' } });
   const sent = recordMail(t);

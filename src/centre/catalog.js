@@ -53,5 +53,7 @@ const APPS = Object.freeze([
 ]);
 
 const APP_NAMES = Object.freeze(APPS.map(a => a.name));
+// Apps with a Keycloak group and an admin group, by name; the public apps have neither.
+const MANAGED_APPS = new Map(APPS.filter(a => a.group && a.adminPath).map(a => [a.name, a]));
 
-module.exports = { APPS, APP_NAMES };
+module.exports = { APPS, APP_NAMES, MANAGED_APPS };

@@ -7,15 +7,14 @@
 
 const config = require('../config');
 const monitor = require('../azure/monitor');
-const { APPS } = require('../centre/catalog');
+const { MANAGED_APPS } = require('../centre/catalog');
 const { adminApps, isDstAdmin } = require('../centre/access-model');
 const keycloakAdmin = require('../centre/keycloak-admin');
 const { logRefusal } = require('../middleware/centre-auth');
 const { sendError, serverError } = require('../helpers/response');
-const { keycloakFailed } = require('./centre');
+const { keycloakFailed, isPlainObject } = require('./centre');
 const { logger } = require('../utils/logger');
 
-const MANAGED_APPS = APPS.filter(app => app.adminPath).map(app => app.name);
 const WINDOWS = { 30: 'P30D', 90: 'P90D', 365: 'P365D' };
 const PARAMS = new Set(['days', 'app', 'action', 'q', 'cursor', 'limit']);
 const GRANT = 'centre.access.grant';
@@ -68,7 +67,7 @@ function readQuery(query) {
   if (!/^\d{1,3}$/.test(limitText) || limit < 1 || limit > 200) return { error: 'limit must be 1 to 200.' };
 
   const { app, action } = query;
-  if (app !== undefined && !MANAGED_APPS.includes(app)) return { error: 'Unknown application.' };
+  if (app !== undefined && !MANAGED_APPS.has(app)) return { error: 'Unknown application.' };
   if (action !== undefined && !Object.hasOwn(ACTIONS, action)) return { error: 'action must be approve, grant, reject, revoke or account.' };
 
   const q = query.q === undefined ? undefined : query.q.trim();
@@ -104,8 +103,6 @@ function buildKql(table, { dst, apps, input }) {
   );
   return lines.join('\n');
 }
-
-const isPlainObject = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 
 /** The row's `Detail` as an object: the query API returns the dynamic column as JSON text. */
 function detailOf(row) {
@@ -184,7 +181,7 @@ exports.getAccessLog = async (req, res) => {
     return keycloakFailed(res, err, '[demi-api] centre access log groups failed');
   }
   const dst = isDstAdmin(groups);
-  const apps = dst ? MANAGED_APPS : adminApps(groups);
+  const apps = dst ? [...MANAGED_APPS.keys()] : adminApps(groups);
   const scope = { apps, accounts: dst };
   if (!apps.length) {
     logRefusal('access-log', { sub }, 'not-admin');
