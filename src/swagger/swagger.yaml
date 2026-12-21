@@ -2051,7 +2051,7 @@ paths:
       description: >-
         Grants, approvals, rejections and revokes from the audit log, newest first, for the apps the
         caller administers. The DST admin sees every app plus account enable and disable rows. Rows
-        reach the log one to three minutes after the change. Reading the log writes no audit row.
+        reach the log usually within a few minutes of the change. Reading the log writes no audit row.
         Needs an app admin group, the Keycloak read client and an audit workspace.
       security:
         - BearerAuth: []
@@ -13277,7 +13277,9 @@ components:
             granted:
               type: string
               nullable: true
-              description: The group name given, on approve and grant rows.
+              description: >-
+                The group name given, on approve and grant rows. On a row with result failed it is
+                the level that was asked for, not one that was given.
         accessRequestId:
           type: string
           nullable: true
