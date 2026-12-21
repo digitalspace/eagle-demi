@@ -95,7 +95,8 @@ def test_repeat_message_resends_the_result_and_leaves_served_outputs_alone(tmp_p
     assert first.blobs.files[("imports", f"{IMPORT_ID}/tiles.pmtiles")] == b"being served"
 
 
-def test_zipped_shapefile_in_bc_albers_is_imported(tmp_path):
+def zipped_shapefile(tmp_path, extra=(), leave_out=()):
+    """roads.zip with two points stored in BC Albers, plus `extra` member names, less `leave_out` suffixes."""
     src = geojson(tmp_path / "in.geojson", [point(-123.0, 49.0), point(-124.0, 50.0)])
     shp_dir = tmp_path / "shp"
     shp_dir.mkdir()
@@ -104,8 +105,25 @@ def test_zipped_shapefile_in_bc_albers_is_imported(tmp_path):
     upload = tmp_path / "roads.zip"
     with zipfile.ZipFile(upload, "w") as zf:
         for part in shp_dir.iterdir():
-            zf.write(part, f"roads/{part.name}")
-    r = run(upload)
+            if part.suffix not in leave_out:
+                zf.write(part, f"roads/{part.name}")
+        for name in extra:
+            zf.writestr(name, b"\x00\x05\x16\x07" + b"\x00" * 60)
+    return upload
+
+
+def test_zipped_shapefile_in_bc_albers_is_imported(tmp_path):
+    r = run(zipped_shapefile(tmp_path))
+    assert (r.message["status"], r.message["counts"]["features"]) == ("ready", 2)
+
+
+def test_zip_from_macos_compress_ignores_its_appledouble_copies(tmp_path):
+    r = run(zipped_shapefile(tmp_path, extra=["__MACOSX/roads/._roads.shp", "roads/._roads.shp"]))
+    assert (r.message["status"], r.message["counts"]["features"]) == ("ready", 2)
+
+
+def test_zipped_shapefile_with_no_shx_is_imported(tmp_path):
+    r = run(zipped_shapefile(tmp_path, leave_out=[".shx"]))
     assert (r.message["status"], r.message["counts"]["features"]) == ("ready", 2)
 
 
@@ -150,10 +168,19 @@ def test_one_feature_over_the_cap_fails_with_a_named_reason(tmp_path):
     assert (("imports", f"{IMPORT_ID}/tiles.pmtiles") in r.blobs.files) is False
 
 
-def test_layer_wholly_outside_bc_fails_with_a_named_reason(tmp_path):
-    r = run(geojson(tmp_path / "far.geojson", [point(10.0, 50.0), point(-100.0, 40.0)]))
+@pytest.mark.parametrize("features", [
+    [point(10.0, 50.0), point(-100.0, 40.0)], [point(49.0, -123.0)]], ids=["elsewhere", "lat-lon-swapped"])
+def test_layer_wholly_outside_bc_fails_with_a_named_reason(tmp_path, features):
+    r = run(geojson(tmp_path / "far.geojson", features))
     assert (r.message["status"], r.message["reason"]) == ("failed", "outside-bc")
     assert (("imports", f"{IMPORT_ID}/tiles.pmtiles") in r.blobs.files) is False
+
+
+def test_feature_off_the_globe_is_dropped_and_left_out_of_the_bounds(tmp_path):
+    r = run(geojson(tmp_path / "swapped.geojson", [point(49.0, -123.0), point(-123.0, 49.0)]))
+    assert r.message["status"] == "ready"
+    assert r.message["counts"] == {"features": 1, "dropped": 1, "repaired": 0}
+    assert r.message["bounds"] == [-123.0, 49.0, -123.0, 49.0]
 
 
 def test_layer_partly_outside_bc_keeps_every_feature(tmp_path):

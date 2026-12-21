@@ -25,6 +25,8 @@ MAX_UNPACKED_BYTES = 200 * 1024 * 1024
 MAX_FEATURES = 50_000
 # Same box as BC_BBOX in src/merge/project.js: (min lon, min lat, max lon, max lat).
 BC_BBOX = box(-139.5, 47.5, -113.5, 60.5)
+# Tippecanoe leaves a feature with a position off the globe out of the tiles, so it is dropped everywhere.
+GLOBE = box(-180, -90, 180, 90)
 DRIVERS = {".geojson": "GeoJSON", ".json": "GeoJSON", ".kml": "KML", ".gpkg": "GPKG", ".zip": "ESRI Shapefile"}
 SHAPEFILE_PARTS = (".shp", ".shx", ".dbf", ".prj", ".cpg")
 TILE_LAYER = "import"
@@ -53,6 +55,12 @@ class ImportStore:
         self._blobs.write(CONTAINER, name, data)
 
 
+def is_macos_extra(name):
+    """Finder's "Compress" adds a ._ AppleDouble copy of each file, under __MACOSX/."""
+    parts = re.split(r"[/\\]", name)
+    return "__MACOSX" in parts or parts[-1].startswith("._")
+
+
 def unpack_shapefile(zpath, work):
     """The zip's one Shapefile set, copied out under fixed local names. Returns the .shp path."""
     try:
@@ -65,9 +73,9 @@ def unpack_shapefile(zpath, work):
                     raise BuildError("unsafe-zip-member", f"zip member {name!r} leaves the archive")
                 if stat.S_ISLNK(info.external_attr >> 16):
                     raise BuildError("unsafe-zip-member", f"zip member {name!r} is a link")
-            if sum(i.file_size for i in infos) > MAX_UNPACKED_BYTES:
+            files = [i for i in infos if not i.is_dir() and not is_macos_extra(i.filename)]
+            if sum(i.file_size for i in files) > MAX_UNPACKED_BYTES:
                 raise BuildError("zip-too-large", f"unpacked size is over {MAX_UNPACKED_BYTES} bytes")
-            files = [i for i in infos if not i.is_dir()]
             shps = [i for i in files if i.filename.lower().endswith(".shp")]
             if len(shps) != 1:
                 raise BuildError("not-one-shapefile", f"the zip holds {len(shps)} .shp files, not 1")
@@ -83,8 +91,9 @@ def unpack_shapefile(zpath, work):
 
 
 def layer_names(path, driver):
-    run = subprocess.run(["ogrinfo", "-json", "-so", "-if", driver, str(path)],
-                         capture_output=True, text=True, check=False)
+    # The browser preview reads a zip with no .shx, so this rebuilds it beside the .shp for the later reads.
+    run = subprocess.run(["ogrinfo", "--config", "SHAPE_RESTORE_SHX", "YES", "-json", "-so", "-if", driver,
+                          str(path)], capture_output=True, text=True, check=False)
     if run.returncode != 0:
         log.info("ogrinfo refused the file: %s", run.stderr.strip()[-500:])
         raise BuildError("unreadable-file", f"the file cannot be read as {driver}")
@@ -105,13 +114,16 @@ def features_of(path, layer, out, driver):
 
 def convert(path, driver, work):
     """Writes tiles.pmtiles and features.fgb into work. Returns (counts, bounds)."""
-    tiles, query_rows, boxes, dropped, repaired, in_bc = [], [], [], 0, 0, False
+    tiles, query_rows, boxes, dropped, repaired, in_bc, off_globe = [], [], [], 0, 0, False, False
     for n, layer in enumerate(layer_names(path, driver)):
         for f in features_of(path, layer, work / f"layer-{n}.geojsonl", driver):
             if len(tiles) + dropped >= MAX_FEATURES:
                 raise BuildError("too-many-features", f"the file has more than {MAX_FEATURES} features")
             try:
                 full, was_repaired = geometry.normalise(f.get("geometry"))
+                if not GLOBE.covers(box(*full.bounds)):
+                    off_globe = True
+                    raise geometry.GeometryError("a position lies off the globe")
                 query, _ = geometry.query_geometry(full)
             except geometry.GeometryError:
                 dropped += 1
@@ -122,7 +134,8 @@ def convert(path, driver, work):
             props = {**(f.get("properties") or {}), INDEX_FIELD: len(tiles)}
             tiles.append({"type": "Feature", "geometry": mapping(full), "properties": props})
             query_rows.append({"type": "Feature", "geometry": mapping(query), "properties": props})
-    if not tiles:
+    # Like the browser preview, a file with only off-globe positions (lat and lon swapped) is outside BC.
+    if not tiles and not off_globe:
         raise BuildError("no-features", "no feature has usable geometry")
     if not in_bc:
         raise BuildError("outside-bc", "the layer lies entirely outside BC")
