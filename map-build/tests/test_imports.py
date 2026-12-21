@@ -87,6 +87,16 @@ def test_valid_geojson_writes_tiles_and_features_and_reports_ready(tmp_path):
     assert r.queue.messages == []
 
 
+def test_every_imported_point_is_in_the_lowest_zoom_tiles(tmp_path):
+    r = run(geojson(tmp_path / "wells.geojson", [point(-127.0 + i, 50.0 + i * 0.5) for i in range(5)]))
+    pmtiles = tmp_path / "tiles.pmtiles"
+    pmtiles.write_bytes(r.blobs.files[("imports", f"{IMPORT_ID}/tiles.pmtiles")])
+    out = subprocess.run(["tippecanoe-decode", "-Z", "0", "-z", "0", str(pmtiles)],
+                         check=True, capture_output=True, text=True).stdout
+    [tile] = json.loads(out)["features"]
+    assert sorted(f["properties"][imports.INDEX_FIELD] for f in tile["features"][0]["features"]) == [0, 1, 2, 3, 4]
+
+
 def test_repeat_message_resends_the_result_and_leaves_served_outputs_alone(tmp_path):
     first = run(geojson(tmp_path / "sites.geojson", [point(-123.0, 49.0)]))
     first.blobs.files[("imports", f"{IMPORT_ID}/tiles.pmtiles")] = b"being served"
