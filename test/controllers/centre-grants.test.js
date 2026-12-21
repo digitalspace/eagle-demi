@@ -85,6 +85,7 @@ function setup(t, {
     [LOCAL_USER, [G.track]]
   ]);
   const users = {
+    [TRACK_ADMIN]: { id: TRACK_ADMIN, username: 'a1guid@idir', firstName: 'Pat', lastName: 'Lee', email: 'pat.lee@example.test' },
     [STAFF]: { id: STAFF, username: 'b1guid@idir', firstName: 'Sam', lastName: 'Staff', email: 'staff@example.test' },
     [OTHER_STAFF]: { id: OTHER_STAFF, username: 'b2guid@idir', email: 'other@example.test' },
     [SERVICE_ACCOUNT]: { id: SERVICE_ACCOUNT, username: 'service-account-demi', email: '' },
@@ -197,6 +198,43 @@ test('a grant leaves the user in only the chosen subgroup of that app and keeps 
   assert.deepStrictEqual(writes, [`remove ${G.trackViewer.id}`, `add ${G.trackEditor.id}`]);
   assert.deepStrictEqual(forgotten, [G.trackViewer.id, G.trackEditor.id]);
   assert.deepStrictEqual(audits.map(event => [event.action, event.targetId]), [['centre.access.grant', STAFF]]);
+});
+
+test('a grant row names the admin and the user from Keycloak, not from the token', async (t) => {
+  const { audits } = setup(t);
+
+  await grant(TRACK_ADMIN, STAFF, { appName: 'epic_track', groupName: 'EDITOR' });
+
+  const { actorName, actorEmail, targetName, targetEmail, username } = audits[0].detail;
+  assert.deepStrictEqual({ actorName, actorEmail, targetName, targetEmail, username },
+    { actorName: 'Pat Lee', actorEmail: 'pat.lee@example.test', targetName: 'Sam Staff', targetEmail: 'staff@example.test', username: 'b1guid@idir' });
+});
+
+test('a grant whose admin lookup fails still answers 204, and its row has no admin name', async (t) => {
+  const { audits, held } = setup(t);
+  const getUser = keycloakAdmin.getUser;
+  t.mock.method(keycloakAdmin, 'getUser', async (id) => {
+    if (id === TRACK_ADMIN) throw Object.assign(new Error('centre keycloak user failed status=503'), { status: 503 });
+    return getUser(id);
+  });
+
+  const res = await grant(TRACK_ADMIN, STAFF, { appName: 'epic_track', groupName: 'EDITOR' });
+
+  assert.strictEqual(res.statusCode, 204);
+  assert.ok(held(STAFF).includes('/TRACK/EDITOR'));
+  assert.strictEqual(audits[0].outcome, undefined);
+  assert.strictEqual('actorName' in audits[0].detail, false);
+  assert.strictEqual(audits[0].detail.targetName, 'Sam Staff');
+});
+
+test('a revoke row names the user from Keycloak', async (t) => {
+  const { audits } = setup(t);
+
+  await revoke(TRACK_ADMIN, STAFF, 'epic_track');
+
+  const { actorName, targetName, targetEmail, username } = audits[0].detail;
+  assert.deepStrictEqual({ actorName, targetName, targetEmail, username },
+    { actorName: 'Pat Lee', targetName: 'Sam Staff', targetEmail: 'staff@example.test', username: 'b1guid@idir' });
 });
 
 test('the DST admin cannot grant epic_compliance', async (t) => {
@@ -329,7 +367,8 @@ test('a grant naming a decided request changes nothing', async (t) => {
 });
 
 test('reject decides a pending request, writes one audit row and mails the requester', async (t) => {
-  const { store, audits, sent } = setup(t, { requests: [request('epic_track', STAFF, '2026-12-01T00:00:00.000Z')] });
+  // A username renamed since the request: the row takes Keycloak's.
+  const { store, audits, sent } = setup(t, { requests: [request('epic_track', STAFF, '2026-12-01T00:00:00.000Z', { username: 'old@idir' })] });
 
   const res = await reject(TRACK_ADMIN, `pending:epic_track:${STAFF}`);
 
@@ -338,7 +377,26 @@ test('reject decides a pending request, writes one audit row and mails the reque
   assert.strictEqual(res.body.decidedBy, TRACK_ADMIN);
   assert.deepStrictEqual([...store.values()].map(row => row.status), ['REJECTED']);
   assert.deepStrictEqual(audits.map(event => event.action), ['centre.access-request.reject']);
+  const { actorName, userId, targetName, targetEmail, username } = audits[0].detail;
+  assert.deepStrictEqual({ actorName, userId, targetName, targetEmail, username },
+    { actorName: 'Pat Lee', userId: STAFF, targetName: 'Sam Staff', targetEmail: 'staff@example.test', username: 'b1guid@idir' });
   assert.deepStrictEqual(sent.map(m => [m.templateId, m.to]), [['centre-access-denied', 'staff@example.test']]);
+});
+
+test('a reject whose requester lookup fails still rejects, and its row keeps the request\'s username', async (t) => {
+  const { audits, sent } = setup(t, { requests: [request('epic_track', STAFF, '2026-12-01T00:00:00.000Z', { username: 'requested@idir' })] });
+  const getUser = keycloakAdmin.getUser;
+  t.mock.method(keycloakAdmin, 'getUser', async (id) => {
+    if (id === STAFF) throw Object.assign(new Error('centre keycloak user failed status=0'), { status: 0 });
+    return getUser(id);
+  });
+
+  const res = await reject(TRACK_ADMIN, `pending:epic_track:${STAFF}`);
+
+  assert.strictEqual(res.statusCode, 200);
+  assert.strictEqual(audits[0].detail.username, 'requested@idir');
+  assert.strictEqual('targetName' in audits[0].detail, false);
+  assert.deepStrictEqual(sent, []);
 });
 
 test('reject refuses a decided request', async (t) => {
@@ -523,7 +581,8 @@ test('a failed Keycloak write in a revoke answers 502 and audits the failure', a
   const res = await revoke(TRACK_ADMIN, STAFF, 'epic_track');
 
   assert.strictEqual(res.statusCode, 502);
-  assert.deepStrictEqual(audits.map(event => [event.action, event.outcome]), [['centre.access.revoke', 'failure']]);
+  assert.deepStrictEqual(audits.map(event => [event.action, event.outcome, event.detail.status, event.detail.reason, event.detail.actorName]),
+    [['centre.access.revoke', 'failure', 500, 'keycloak-unavailable', 'Pat Lee']]);
 });
 
 test('a grant whose request was decided by someone else meanwhile changes nothing', async (t) => {
@@ -555,7 +614,7 @@ test('two concurrent grants that remove each other\'s level both answer 409 and 
 
   assert.deepStrictEqual(held(STAFF), ['/TRACK']);
   assert.deepStrictEqual([editor.statusCode, viewer.statusCode], [409, 409]);
-  assert.deepStrictEqual(audits.map(event => event.outcome), ['failure', 'failure']);
+  assert.deepStrictEqual(audits.map(event => [event.outcome, event.detail.reason]), [['failure', 'conflict'], ['failure', 'conflict']]);
 });
 
 test('a revoke removes a subgroup a concurrent grant added during it', async (t) => {

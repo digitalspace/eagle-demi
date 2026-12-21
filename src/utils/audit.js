@@ -252,14 +252,17 @@ function batches(rows, maxCount, maxBytes) {
   return out;
 }
 
+// People's names and emails a centre access row carries; the ids beside them stay to trace a lost row.
+const LOG_HIDDEN_DETAIL = new Set(['actorName', 'actorEmail', 'targetName', 'targetEmail']);
+
 /**
  * What a dropped row may say in the app log, the one path around the DCR masking transform.
- * Audit rows keep all but SourceIp; analytics rows keep only their shape.
+ * Audit rows keep all but SourceIp and the names and emails in Detail; analytics rows keep only their shape.
  */
 function redactForLog(stream, row) {
   if (stream === AUDIT_STREAM) {
-    const { SourceIp: _dropped, ...rest } = row;
-    return rest;
+    const { SourceIp: _dropped, Detail, ...rest } = row;
+    return { ...rest, Detail: Object.fromEntries(Object.entries(Detail).filter(([key]) => !LOG_HIDDEN_DETAIL.has(key))) };
   }
   return {
     TimeGenerated: row.TimeGenerated,

@@ -27,8 +27,8 @@ const TRACK_HIDDEN = group('TRACK/SUPPORT', { level: 3, display_name: 'Support',
 const SUBMIT_STAFF = group('SUBMIT/STAFF', { level: 2, display_name: 'Staff' });
 const APP_GROUPS = { TRACK: [TRACK_USER, TRACK_HIDDEN], SUBMIT: [SUBMIT_STAFF] };
 
-const ADMIN = { id: '0a0a0a0a-0000-4000-8000-000000000001', username: 'admin01@idir', enabled: true };
-const TARGET = { id: '0a0a0a0a-0000-4000-8000-000000000002', username: 'target02@idir', firstName: 'Test', enabled: true };
+const ADMIN = { id: '0a0a0a0a-0000-4000-8000-000000000001', username: 'admin01@idir', firstName: 'Pat', lastName: 'Lee', email: 'pat.lee@example.test', enabled: true };
+const TARGET = { id: '0a0a0a0a-0000-4000-8000-000000000002', username: 'target02@idir', firstName: 'Test', lastName: 'Target', email: 'target@example.test', enabled: true };
 const SERVICE = { id: '0a0a0a0a-0000-4000-8000-000000000003', username: 'service-account-demi', enabled: true };
 const LOCAL = { id: '0a0a0a0a-0000-4000-8000-000000000004', username: 'automated', enabled: true };
 
@@ -167,6 +167,9 @@ test('the DST admin turns another account off: only enabled reaches Keycloak, an
   assert.deepStrictEqual(writes.mock.calls.map(c => c.arguments), [[TARGET.id, false]]);
   const audit = await rows(AUDIT_STREAM);
   assert.deepStrictEqual(audit.map(row => [row.Action, row.Outcome, row.TargetId]), [['centre.user.disable', 'success', TARGET.id]]);
+  const { actorName, actorEmail, targetName, targetEmail, username } = audit[0].Detail;
+  assert.deepStrictEqual({ actorName, actorEmail, targetName, targetEmail, username },
+    { actorName: 'Pat Lee', actorEmail: 'pat.lee@example.test', targetName: 'Test Target', targetEmail: 'target@example.test', username: 'target02@idir' });
 });
 
 test('a DST admin cannot turn another DST admin off, and the refusal is logged', async (t) => {
@@ -221,7 +224,8 @@ test('a failed Keycloak write answers 502 and is audited as a failure', async (t
     { params: { userId: TARGET.id }, body: { enabled: true } });
   assert.strictEqual(res.statusCode, 502);
   const audit = await rows(AUDIT_STREAM);
-  assert.deepStrictEqual(audit.map(row => [row.Action, row.Outcome]), [['centre.user.enable', 'failure']]);
+  assert.deepStrictEqual(audit.map(row => [row.Action, row.Outcome, row.Detail.status, row.Detail.reason, row.Detail.actorName]),
+    [['centre.user.enable', 'failure', 403, 'keycloak-refused', 'Pat Lee']]);
 });
 
 test('access levels list the named, non-hidden subgroups for an admin of the app', async (t) => {
