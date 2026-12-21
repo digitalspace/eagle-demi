@@ -271,7 +271,7 @@ param roleSyncClientId = 'demi-role-sync'
 // Where a published Update is announced. The key is the vault's `notify-api-key`, named in
 // optionalSecretNames above. An announce reaches back 7 days (NOTIFY_WINDOW_MS), so the first run
 // after wiring mails the Updates published that week, not every Update ever published.
-param notifyApiBase = 'https://epic-notify-api-prod.azurewebsites.net'
+param notifyApiBase = 'https://epic-notify-api-fc-prod.azurewebsites.net'
 // Reader links stay off: linkBaseUrl serves the Angular site, which has no /updates route.
 
 // ── Public site access curtain ─────────────────────────────────────────────────────────────────
