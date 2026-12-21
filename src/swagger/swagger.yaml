@@ -2052,7 +2052,8 @@ paths:
         Grants, approvals, rejections and revokes from the audit log, newest first, for the apps the
         caller administers. The DST admin sees every app plus account enable and disable rows. Rows
         reach the log usually within a few minutes of the change. Reading the log writes no audit row.
-        Needs an app admin group, the Keycloak read client and an audit workspace.
+        Answered `Cache-Control: private, no-store`. Needs an app admin group, the Keycloak read
+        client and an audit workspace.
       security:
         - BearerAuth: []
       parameters:
