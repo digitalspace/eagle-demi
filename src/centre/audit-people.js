@@ -43,7 +43,7 @@ function targetDetail(user) {
 function failureDetail(err) {
   const status = err.status || err.statusCode || 0;
   let reason = 'keycloak-refused';
-  if (status === 409 || err.lostLevel) reason = 'conflict';
+  if (status === 409) reason = 'conflict';
   else if (status === 404) reason = 'not-found';
   else if (status === 0 || status >= 500) reason = 'keycloak-unavailable';
   return { status, reason };

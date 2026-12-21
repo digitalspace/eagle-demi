@@ -232,9 +232,9 @@ test('a revoke row names the user from Keycloak', async (t) => {
 
   await revoke(TRACK_ADMIN, STAFF, 'epic_track');
 
-  const { targetName, targetEmail, username } = audits[0].detail;
-  assert.deepStrictEqual({ targetName, targetEmail, username },
-    { targetName: 'Sam Staff', targetEmail: 'staff@example.test', username: 'b1guid@idir' });
+  const { actorName, targetName, targetEmail, username } = audits[0].detail;
+  assert.deepStrictEqual({ actorName, targetName, targetEmail, username },
+    { actorName: 'Pat Lee', targetName: 'Sam Staff', targetEmail: 'staff@example.test', username: 'b1guid@idir' });
 });
 
 test('the DST admin cannot grant epic_compliance', async (t) => {
@@ -367,7 +367,8 @@ test('a grant naming a decided request changes nothing', async (t) => {
 });
 
 test('reject decides a pending request, writes one audit row and mails the requester', async (t) => {
-  const { store, audits, sent } = setup(t, { requests: [request('epic_track', STAFF, '2026-12-01T00:00:00.000Z')] });
+  // A username renamed since the request: the row takes Keycloak's.
+  const { store, audits, sent } = setup(t, { requests: [request('epic_track', STAFF, '2026-12-01T00:00:00.000Z', { username: 'old@idir' })] });
 
   const res = await reject(TRACK_ADMIN, `pending:epic_track:${STAFF}`);
 
@@ -580,8 +581,8 @@ test('a failed Keycloak write in a revoke answers 502 and audits the failure', a
   const res = await revoke(TRACK_ADMIN, STAFF, 'epic_track');
 
   assert.strictEqual(res.statusCode, 502);
-  assert.deepStrictEqual(audits.map(event => [event.action, event.outcome, event.detail.status, event.detail.reason]),
-    [['centre.access.revoke', 'failure', 500, 'keycloak-unavailable']]);
+  assert.deepStrictEqual(audits.map(event => [event.action, event.outcome, event.detail.status, event.detail.reason, event.detail.actorName]),
+    [['centre.access.revoke', 'failure', 500, 'keycloak-unavailable', 'Pat Lee']]);
 });
 
 test('a grant whose request was decided by someone else meanwhile changes nothing', async (t) => {

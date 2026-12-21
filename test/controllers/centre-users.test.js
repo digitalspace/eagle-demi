@@ -224,8 +224,8 @@ test('a failed Keycloak write answers 502 and is audited as a failure', async (t
     { params: { userId: TARGET.id }, body: { enabled: true } });
   assert.strictEqual(res.statusCode, 502);
   const audit = await rows(AUDIT_STREAM);
-  assert.deepStrictEqual(audit.map(row => [row.Action, row.Outcome, row.Detail.status, row.Detail.reason]),
-    [['centre.user.enable', 'failure', 403, 'keycloak-refused']]);
+  assert.deepStrictEqual(audit.map(row => [row.Action, row.Outcome, row.Detail.status, row.Detail.reason, row.Detail.actorName]),
+    [['centre.user.enable', 'failure', 403, 'keycloak-refused', 'Pat Lee']]);
 });
 
 test('access levels list the named, non-hidden subgroups for an admin of the app', async (t) => {
