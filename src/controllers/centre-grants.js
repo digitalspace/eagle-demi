@@ -5,7 +5,7 @@
  * and refuses with 403 unless they administer the app, before it reads or writes the target.
  */
 
-const { APPS } = require('../centre/catalog');
+const { MANAGED_APPS } = require('../centre/catalog');
 const { centre } = require('../centre/settings');
 const { canAdminApp, adminApps, isDstAdmin, grantableLevels } = require('../centre/access-model');
 const keycloakAdmin = require('../centre/keycloak-admin');
@@ -17,12 +17,10 @@ const audit = require('../utils/audit');
 const { personName, actorDetail, targetDetail, failureDetail } = require('../centre/audit-people');
 const { sendError } = require('../helpers/response');
 const { logRefusal } = require('../middleware/centre-auth');
-const { keycloakFailed, appGroupOrNull, userIdOf, isCentreUser } = require('./centre');
+const { keycloakFailed, appGroupOrNull, userIdOf, isCentreUser, isPlainObject } = require('./centre');
 const { logger } = require('../utils/logger');
 
 const { STATUS } = accessRequests;
-// Apps with a Keycloak group and an admin group; the public apps have neither.
-const MANAGED_APPS = new Map(APPS.filter(app => app.group && app.adminPath).map(app => [app.name, app]));
 const DST_ADMIN_PATH = MANAGED_APPS.get('epic_centre').adminPath;
 const GRANT_FIELDS = new Set(['appName', 'groupName', 'accessRequestId']);
 const LIST_FILTERS = new Set(['status', 'userId']);
@@ -38,7 +36,6 @@ const CONCURRENT = 'Another change to this user\'s access ran at the same time. 
 const callerOf = req => String(req.user.sub).toLowerCase();
 // Both id shapes (`pending:<app>:<user>` and a uuid) fit; Cosmos refuses '/', '\', '#' and '?' in an id.
 const isRequestId = value => typeof value === 'string' && /^[\w:-]{1,200}$/.test(value);
-const isPlainObject = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 // Keycloak paths start with '/'; any group below the app group is one of its subgroups, the app group itself is not.
 const inApp = (app, group) => String(group.path || '').replace(/^\//, '').startsWith(`${app.group}/`);
 

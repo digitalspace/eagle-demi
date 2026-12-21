@@ -13,6 +13,7 @@ const mail = require('../centre/mail');
 const accessRequests = require('../repositories/access-requests');
 const { pacificDay } = require('../domain/project-staff-fields');
 const audit = require('../utils/audit');
+const { personName } = require('../centre/audit-people');
 const { sendError, serverError } = require('../helpers/response');
 const { keycloakFailed } = require('./centre');
 const { logger } = require('../utils/logger');
@@ -51,7 +52,7 @@ async function requester(sub, claims) {
   } catch {
     // keycloak-admin logged it; the request stands without the Keycloak copy.
   }
-  const fullName = user ? [user.firstName, user.lastName].filter(Boolean).join(' ') : '';
+  const fullName = user ? personName(user) : '';
   return {
     username: (user && user.username) || '',
     name: fullName || claims.name || (user && user.username) || '',
