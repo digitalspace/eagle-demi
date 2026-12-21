@@ -45,8 +45,8 @@ function setup(t, { groups = TRACK_ADMIN, answers = [[]], workspace = 'ws-live' 
   t.after(() => { config.auditWorkspaceCustomerId = saved.audit; config.analyticsWorkspaceCustomerId = saved.live; });
   t.mock.method(keycloakAdmin, 'userGroups', async () => groups);
   const queries = [];
-  t.mock.method(monitor, 'queryLogs', async (workspaceId, query, timespan) => {
-    queries.push({ query, timespan });
+  t.mock.method(monitor, 'queryLogs', async (workspaceId, query, timespan, options) => {
+    queries.push({ query, timespan, options });
     return answers[queries.length - 1] || [];
   });
   const warnings = [];
@@ -115,6 +115,23 @@ test('a DST admin reads every app and the account rows over 30 days by default',
   assert.ok(!queries[0].query.includes('Detail.appName'));
   assert.ok(queries[0].query.includes("'centre.user.enable'"));
   assert.strictEqual(queries[0].timespan, 'P30D');
+});
+
+test('the log is read past the query cache, so a change just made shows up', async (t) => {
+  const { queries } = setup(t);
+
+  await get();
+
+  assert.deepStrictEqual(queries[0].options, { fresh: true });
+});
+
+test('the answer names admins, so no cache may store it', async (t) => {
+  setup(t, { answers: [[row(ID_A, '2026-12-20T10:00:02.000Z', { actorEmail: 'pat.lee@example.ca' })]] });
+
+  const res = await get();
+
+  assert.strictEqual(res.statusCode, 200);
+  assert.strictEqual(res.headers['cache-control'], 'private, no-store');
 });
 
 test('days is sent as the service-side window', async (t) => {

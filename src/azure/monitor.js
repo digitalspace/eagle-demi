@@ -12,15 +12,15 @@ const { ARM_SCOPE } = azureCredential;
 
 /** One authenticated JSON call, GET without a body, POST with one. Plain fetch: three read
  * endpoints do not justify three Azure SDK packages in a Flex cold start. */
-async function call(url, scope, body) {
+async function call(url, scope, body, headers = {}) {
   const token = await azureCredential.getToken(scope);
   if (!token) throw new Error(`no token for ${scope}`);
 
   const res = await fetch(url, {
     method: body ? 'POST' : 'GET',
     headers: body
-      ? { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }
-      : { Authorization: `Bearer ${token}` },
+      ? { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json', ...headers }
+      : { Authorization: `Bearer ${token}`, ...headers },
     body: body ? JSON.stringify(body) : undefined
   });
 
@@ -35,12 +35,14 @@ function zip(columns, rows) {
 }
 
 /** First table of a KQL query as row objects. `timespan` (ISO 8601, `PT24H`) bounds the query on the
- * service side, so a caller's window never reaches the KQL text. */
-async function queryLogs(customerId, query, timespan) {
+ * service side, so a caller's window never reaches the KQL text. The query API caches each answer
+ * for two minutes; `fresh` skips that cache, for reads that must show rows written just now. */
+async function queryLogs(customerId, query, timespan, { fresh = false } = {}) {
   const body = await call(
     `https://api.loganalytics.io/v1/workspaces/${customerId}/query`,
     LOGS_SCOPE,
-    { query, timespan }
+    { query, timespan },
+    fresh ? { 'Cache-Control': 'no-cache' } : {}
   );
   const table = (body.tables || [])[0];
   return table ? zip(table.columns, table.rows) : [];

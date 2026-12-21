@@ -39,8 +39,8 @@ function spyCache(t, stored) {
 /** Records every KQL string the controller sends, so a test can assert nothing was sent at all. */
 function spyLogs(t, answer) {
   const sent = [];
-  t.mock.method(monitor, 'queryLogs', async (customerId, query, timespan) => {
-    sent.push({ customerId, query, timespan });
+  t.mock.method(monitor, 'queryLogs', async (customerId, query, timespan, options) => {
+    sent.push({ customerId, query, timespan, options });
     return answer(query);
   });
   return sent;
@@ -118,6 +118,15 @@ test('GET /admin/audit', async (t) => {
     assert.ok(sent[0].query.includes("where Action == 'key.mint'"));
     assert.ok(sent[0].query.includes("ActorId == 'daniel' or ActorName == 'daniel'"));
     assert.ok(sent[0].query.includes('top 1 by TimeGenerated desc'), 'limit caps the rows');
+  });
+
+  await t.test('both audit reads skip the query cache, so a row just written shows up', async (t) => {
+    configure(t, { auditWorkspaceCustomerId: 'ws-audit' });
+    const sent = spyLogs(t, () => []);
+
+    await controller.getAudit({ query: {} }, mockRes());
+
+    assert.deepStrictEqual(sent.map((call) => call.options), [{ fresh: true }, { fresh: true }]);
   });
 
   await t.test('spans the repoint: this app\'s analytics rows unioned with the old table', async (t) => {
@@ -230,6 +239,16 @@ test('GET /admin/analytics', async (t) => {
     assert.ok(requests.length && requests.every((call) => call.customerId === 'ws-logs'));
     // The last 24 hours is reported beside the window, so one of the two must not be P30D.
     assert.deepStrictEqual(requests.map((call) => call.timespan).sort(), ['P30D', 'PT24H']);
+  });
+
+  await t.test('keeps the query cache, which a dashboard read can live with', async (t) => {
+    configure(t, { auditWorkspaceCustomerId: 'ws-audit', appLogsWorkspaceCustomerId: 'ws-logs' });
+    const sent = spyLogs(t, () => []);
+
+    await controller.getAnalytics({ query: {} }, mockRes());
+
+    assert.strictEqual(sent.length, 5);
+    assert.ok(sent.every((call) => !(call.options && call.options.fresh)));
   });
 
   await t.test('reads the hourly rollup and never the raw Auxiliary table', async (t) => {
