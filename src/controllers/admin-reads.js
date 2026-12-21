@@ -66,12 +66,14 @@ async function getAudit(req, res) {
         `${table}${filter} | top ${q.limit} by TimeGenerated desc` +
           ' | project TimeGenerated, EventId, Action, Outcome, ActorId, ActorName, ActorType,' +
           ' ActorRoles, SourceIp, TargetType, TargetId, ProjectId, CorrelationId, Env, Detail',
-        timespan
+        timespan,
+        { fresh: true }
       ),
       monitor.queryLogs(
         workspaceId,
         `${table}${filter} | summarize c = count() by Action | order by c desc`,
-        timespan
+        timespan,
+        { fresh: true }
       )
     ]);
 

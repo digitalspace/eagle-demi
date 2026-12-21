@@ -196,10 +196,11 @@ exports.getAccessLog = async (req, res) => {
 
   const { workspaceId, table } = monitor.auditSource();
   try {
-    const found = await monitor.queryLogs(workspaceId, buildKql(table, { dst, apps, input }), input.timespan);
+    const found = await monitor.queryLogs(workspaceId, buildKql(table, { dst, apps, input }), input.timespan, { fresh: true });
     const rows = found.slice(0, input.limit).map(viewOf);
     const nextCursor = found.length > input.limit ? nextCursorOf(rows, input.cursor) : null;
-    return res.json({ scope, rows, nextCursor });
+    // Rows carry admin names and emails.
+    return res.set('Cache-Control', 'private, no-store').json({ scope, rows, nextCursor });
   } catch (err) {
     return serverError(res, err, '[demi-api] centre access log query failed');
   }
