@@ -16,6 +16,7 @@ const requests = require('../../src/controllers/centre-requests');
 const inventory = require('../../src/controllers/centre-inventory');
 const users = require('../../src/controllers/centre-users');
 const grants = require('../../src/controllers/centre-grants');
+const accessLog = require('../../src/controllers/centre-access-log');
 const eaoAnalytics = require('../../src/controllers/eao-analytics');
 const { withServer } = require('../helpers/with-server');
 
@@ -52,6 +53,7 @@ const CENTRE_ROUTES = [
   ['delete', '/centre/users/:userId/access/:appName', '/api/centre/users/00000000-0000-4000-8000-000000000001/access/epic_track'],
   ['get', '/centre/access-requests', '/api/centre/access-requests'],
   ['post', '/centre/access-requests/:id/reject', '/api/centre/access-requests/pending%3Aepic_track%3A00000000-0000-4000-8000-000000000001/reject'],
+  ['get', '/centre/access-log', '/api/centre/access-log'],
   ['get', '/centre/applications/:app/access-levels', '/api/centre/applications/epic_track/access-levels']
 ];
 const CENTRE_PATHS = CENTRE_ROUTES.map(([, path]) => path);
@@ -134,6 +136,7 @@ test('when enabled each centre route carries its guard and handler', () => {
     ['delete', '/centre/users/:userId/access/:appName', grants.revokeAccess],
     ['get', '/centre/access-requests', grants.listAccessRequests],
     ['post', '/centre/access-requests/:id/reject', grants.rejectAccessRequest],
+    ['get', '/centre/access-log', accessLog.getAccessLog],
     ['get', '/centre/applications/:app/access-levels', users.accessLevels]
   ];
   for (const [method, path, handler] of handlers) {

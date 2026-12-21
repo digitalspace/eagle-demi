@@ -1411,7 +1411,8 @@ paths:
       description: >-
         Opens a pending request for the caller, keyed on the token's sub, and mails the requester,
         the DST address and the app's admins when mail is on. A second call while one is pending
-        returns that request and sends no mail. The body is ignored.
+        returns that request and sends no mail. A caller who already holds a level in the app gets
+        409, pending request or not. The body is ignored.
       security:
         - BearerAuth: []
       parameters:
@@ -1440,10 +1441,13 @@ paths:
           description: Unauthorized.
         '403':
           description: Not an IDIR login, or no sub in the token.
+        '409':
+          description: The caller already holds a level in this app. No request is saved and no mail is sent. Body `{error}`.
         '500':
           description: >-
             The request store failed. Body `{error}`. A Keycloak failure never fails the request: the
-            name and address fall back to the token, and the admins' copy of the mail is skipped.
+            already-has-access check is skipped, the name and address fall back to the token, and the
+            admins' copy of the mail is skipped.
         '503':
           description: The Keycloak read client is not set.
 
@@ -2040,6 +2044,105 @@ paths:
             requester only skips the mail.
         '503':
           description: The Keycloak read client is not set, or the sign-in could not be checked. Body `{error}`.
+
+  /api/centre/access-log:
+    get:
+      summary: Access changes in the caller's apps
+      description: >-
+        Grants, approvals, rejections and revokes from the audit log, newest first, for the apps the
+        caller administers. The DST admin sees every app plus account enable and disable rows. Rows
+        reach the log one to three minutes after the change. Reading the log writes no audit row.
+        Needs an app admin group, the Keycloak read client and an audit workspace.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: days
+          in: query
+          description: The window. Default 30.
+          schema:
+            type: string
+            enum: ['30', '90', '365']
+        - name: app
+          in: query
+          description: Only rows for this app. Must be an app the caller administers.
+          schema:
+            type: string
+        - name: action
+          in: query
+          description: >-
+            Only rows of this kind. approve is a grant that approved a request; grant is one that did
+            not; account is enable or disable. account for a caller who is not the DST admin gives no rows.
+          schema:
+            type: string
+            enum: [approve, grant, reject, revoke, account]
+        - name: q
+          in: query
+          description: >-
+            Text found, ignoring case, in the admin's or the user's stored name or email, or the
+            username. Trimmed; 2 to 80 characters, no control characters.
+          schema:
+            type: string
+            minLength: 2
+            maxLength: 80
+        - name: cursor
+          in: query
+          description: The nextCursor of the previous page, sent back unchanged.
+          schema:
+            type: string
+        - name: limit
+          in: query
+          description: Rows per page. Default 50.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+      responses:
+        '200':
+          description: One page of rows.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [scope, rows, nextCursor]
+                properties:
+                  scope:
+                    type: object
+                    required: [apps, accounts]
+                    properties:
+                      apps:
+                        type: array
+                        description: The apps whose rows the caller may read.
+                        items:
+                          type: string
+                      accounts:
+                        type: boolean
+                        description: True when the caller may read account rows (the DST admin).
+                  rows:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/CentreAccessLogRow'
+                  nextCursor:
+                    type: string
+                    nullable: true
+                    description: Send as cursor for the next page; null on the last page.
+        '400':
+          description: >-
+            Another query parameter, a repeated one, or a value outside its rule: an unknown app or
+            action, a bad window, limit, q or cursor. Body `{error}`.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: >-
+            Not an IDIR login, no sub in the token, the caller administers no app, or app names one
+            the caller does not administer.
+        '500':
+          description: The audit log could not be read. Body `{error}`.
+        '502':
+          description: The caller's groups could not be read from Keycloak. Body `{error}`.
+        '503':
+          description: >-
+            No audit workspace is set, the Keycloak read client is not set, or the sign-in could not be
+            checked. Body `{error}`.
 
   /api/centre/applications/{app}/access-levels:
     get:
@@ -13112,6 +13215,82 @@ components:
             decidedBy:
               type: string
               description: Keycloak id of the admin who decided; left out while pending.
+    CentreAccessLogRow:
+      type: object
+      description: >-
+        One access change. Names and emails are the ones stored when the change was made; rows
+        written before they were stored have null names.
+      required: [id, at, admin, action, user, appName, change, accessRequestId, result, reason, status]
+      properties:
+        id:
+          type: string
+          description: The audit event id.
+        at:
+          type: string
+          format: date-time
+          description: When the change was logged, as Log Analytics returns it (up to 7 fraction digits).
+        admin:
+          type: object
+          properties:
+            id:
+              type: string
+              nullable: true
+              description: The admin's Keycloak id.
+            name:
+              type: string
+              nullable: true
+            email:
+              type: string
+              nullable: true
+        action:
+          type: string
+          enum: [approve, grant, reject, revoke, enable, disable]
+        user:
+          type: object
+          properties:
+            id:
+              type: string
+              nullable: true
+              description: The Keycloak id of the user whose access changed.
+            name:
+              type: string
+              nullable: true
+            email:
+              type: string
+              nullable: true
+            username:
+              type: string
+              nullable: true
+        appName:
+          type: string
+          nullable: true
+          description: Null on account rows.
+        change:
+          type: object
+          properties:
+            removed:
+              type: array
+              description: Group names taken away.
+              items:
+                type: string
+            granted:
+              type: string
+              nullable: true
+              description: The group name given, on approve and grant rows.
+        accessRequestId:
+          type: string
+          nullable: true
+        result:
+          type: string
+          enum: [succeeded, failed]
+        reason:
+          type: string
+          nullable: true
+          description: Why a change failed, as a code such as conflict or keycloak-unavailable.
+        status:
+          type: integer
+          nullable: true
+          description: The HTTP status of a failed change, when one was recorded.
     CentreUser:
       type: object
       required: [id, username, enabled, access]
