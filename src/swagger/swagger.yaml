@@ -10557,7 +10557,7 @@ paths:
         Which Acts the person has minimized and which project rows they have open on the Workplans
         screen, as `{minimizedActs, openProjects}`. A person with nothing stored gets two empty
         arrays. The state belongs to the signed-in person, taken from the token's
-        `preferred_username`, and never to the request. Routed only when `ENVIRONMENT` is `dev` or
+        `sub`, and never to the request. Routed only when `ENVIRONMENT` is `dev` or
         `test`; unset reads as `dev`. Elsewhere every caller gets the router's 404. The edge read
         allowlist does not include this path, so the public host refuses it.
       security:
@@ -10572,7 +10572,7 @@ paths:
         '401':
           description: Unauthorized.
         '403':
-          description: The caller has no session role, or the token has no `preferred_username`.
+          description: The caller has no session role, or the token has no `sub`.
         '404':
           description: Not on `dev` or `test`.
     put:
@@ -10607,7 +10607,7 @@ paths:
         '401':
           description: Unauthorized.
         '403':
-          description: The caller has no session role, or the token has no `preferred_username`.
+          description: The caller has no session role, or the token has no `sub`.
         '404':
           description: Not on `dev` or `test`.
 

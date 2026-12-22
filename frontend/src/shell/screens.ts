@@ -41,7 +41,7 @@ export const TECH: Record<string, Tech> = {
   me: {
     title: 'My account',
     chips: ['Cosmos DB — userdata', 'GET /me/data', 'Keycloak token claims', 'localStorage preferences', 'Cosmos DB — links'],
-    note: 'Saved areas and preferences arrive in one read of /me/data, keyed by the IDIR in the token, so the API never returns another account’s row. Name, email, IDIR, roles and groups are token claims and are read-only here. A preference change is written to this browser’s localStorage first and pushed to the account after, so it holds even when the API call fails. “Apply on map” writes the saved ring into the same shared signal the lasso tool writes, which is why Map Explorer already shows the shape when it opens. The short-link list is filtered in the browser from the rows the API was willing to send.'
+    note: 'Saved areas and preferences arrive in one read of /me/data, keyed by the Keycloak id in the token, so the API never returns another account’s row. Name, email, IDIR, roles and groups are token claims and are read-only here. A preference change is written to this browser’s localStorage first and pushed to the account after, so it holds even when the API call fails. “Apply on map” writes the saved ring into the same shared signal the lasso tool writes, which is why Map Explorer already shows the shape when it opens. The short-link list is filtered in the browser from the rows the API was willing to send.'
   },
   map: {
     title: 'Map Explorer',

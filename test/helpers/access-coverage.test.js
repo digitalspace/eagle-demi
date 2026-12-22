@@ -85,7 +85,7 @@ const UNGATED = {
     'routes are behind authMiddleware (asserted below).',
   'userdata.js':
     'The partition key IS the access rule: every function takes the owner as its first argument ' +
-    'and the controller only ever passes the caller\'s own token username, so a row of another ' +
+    'and the controller only ever passes the caller\'s own token `sub` or registry key name, so a row of another ' +
     'user is unreachable rather than filtered out. Rows carry no read[] and no tier can see part ' +
     'of one, so there is nothing for visibilityFor or canRead to compose.',
   'app-logins.js':

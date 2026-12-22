@@ -4,14 +4,20 @@ process.env.NODE_ENV = 'test';
 
 const test = require('node:test');
 const assert = require('node:assert');
+const jwt = require('jsonwebtoken');
 
-const userdata = require('../../../src/repositories/userdata');
+const apiKeys = require('../../../src/repositories/api-keys');
+const { generateKey } = require('../../../src/helpers/api-key');
+const { useConfig } = require('../../helpers/use-config');
+const { withServer } = require('../../helpers/with-server');
+const userdata =require('../../../src/repositories/userdata');
 const controller = require('../../../src/controllers/nosql/userdata');
 const { mockRes } = require('../../helpers/mock-res');
 
-/** Mixed case on purpose: the partition key is lowercased so one user cannot end up with two. */
-const STAFF = { sub: 'kc-sub-1', preferred_username: 'Staff.Person' };
-const ME = 'staff.person';
+const STAFF = { sub: 'kc-sub-1', preferred_username: 'Pat' };
+const ME = STAFF.sub;
+/** Another person with the same first name, which the sign-in client puts in preferred_username. */
+const NAMESAKE = { sub: 'kc-sub-2', preferred_username: 'Pat' };
 
 function ring(points = 4) {
   return Array.from({ length: points }, (_, i) => [-123 + i / 1000, 49 + i / 1000]);
@@ -24,10 +30,144 @@ function req(extra = {}) {
   return { params: {}, query: {}, body: {}, user: STAFF, ...extra };
 }
 
+/** The repository over a Map, so a test sees whose partition each call reached. */
+function memoryStore(t) {
+  const rows = new Map();
+  const mine = (userId) => [...rows.values()].filter((row) => row.userId === userId);
+  t.mock.method(userdata, 'listAll', async (userId) => mine(userId));
+  t.mock.method(userdata, 'getItem', async (userId, id) => rows.get(`${userId}/${id}`) || null);
+  t.mock.method(userdata, 'countByType', async (userId, type) => mine(userId).filter((row) => row.type === type).length);
+  t.mock.method(userdata, 'put', async (userId, item) => {
+    const row = { ...item, userId };
+    rows.set(`${userId}/${item.id}`, row);
+    return row;
+  });
+  t.mock.method(userdata, 'remove', async (userId, id) => rows.delete(`${userId}/${id}`));
+  return rows;
+}
+
+const PUTS = [
+  ['PUT', '/me/lassos', { name: 'Mine', ring: ring() }],
+  ['PUT', '/me/queries', { name: 'Mine', params: PARAMS }],
+  ['PUT', '/me/prefs', { landing: 'links', perPage: 24 }],
+  ['PUT', '/me/workplans-view', { minimizedActs: [2002], openProjects: ['412'] }]
+];
+const GETS = [['GET', '/me/data'], ['GET', '/me/workplans-view']];
+const DELETES = [['DELETE', '/me/lassos/mine'], ['DELETE', '/me/queries/mine']];
+const SAVED_IDS = ['lasso:mine', 'prefs', 'query:mine', 'workplans-view'];
+
+/** Calls each of `routes` through the router with `headers`; the answers come back in order. */
+async function callRoutes(headers, routes) {
+  const answers = [];
+  await withServer(async (call) => {
+    for (const [method, path, body] of routes) {
+      const res = await call(`/api${path}`, {
+        method,
+        headers: { 'content-type': 'application/json', ...headers },
+        body: body && JSON.stringify(body)
+      });
+      answers.push({ status: res.status, body: await res.json() });
+    }
+  });
+  return answers;
+}
+
+const bearer = (claims) => ({
+  authorization: `Bearer ${jwt.sign({ realm_access: { roles: ['staff'] }, ...claims }, 'suite-only')}`
+});
+const statuses = (answers) => answers.map((answer) => answer.status);
+
+function useEnv(t, name, value) {
+  const previous = process.env[name];
+  process.env[name] = value;
+  t.after(() => {
+    if (previous === undefined) delete process.env[name];
+    else process.env[name] = previous;
+  });
+}
+
+/** One live registry row named `name`, whatever id is asked for. */
+function registryRow(t, name, hash) {
+  t.mock.method(apiKeys, 'getById', async (id) => ({
+    id, name, hash, roles: ['staff'], projectScope: null, expiresAt: null, revokedAt: null
+  }));
+  t.mock.method(apiKeys, 'touchLastUsed', async () => {});
+}
+
+test('two people with one preferred_username read, write and delete only their own rows', async (t) => {
+  useConfig(t, { keycloakEnabled: false });
+  memoryStore(t);
+  const me = bearer(STAFF);
+  const namesake = bearer(NAMESAKE);
+
+  assert.deepStrictEqual(statuses(await callRoutes(me, PUTS)), [200, 200, 200, 200]);
+
+  const [theirs, theirView] = await callRoutes(namesake, GETS);
+  assert.deepStrictEqual(theirs.body, { prefs: { landing: 'map', perPage: 6 }, lassos: [], queries: [] });
+  assert.deepStrictEqual(theirView.body, { minimizedActs: [], openProjects: [] });
+  assert.deepStrictEqual(statuses(await callRoutes(namesake, DELETES)), [404, 404]);
+
+  // Same names, so the same row ids: only the partition keeps the two sets apart.
+  const written = await callRoutes(namesake, [
+    ['PUT', '/me/lassos', { name: 'Mine', ring: ring(5) }],
+    ['PUT', '/me/queries', { name: 'Mine', params: 'record=projects' }],
+    ['PUT', '/me/prefs', { landing: 'search', perPage: 12 }],
+    ['PUT', '/me/workplans-view', { minimizedActs: [1996], openProjects: [] }]
+  ]);
+  assert.deepStrictEqual(statuses(written), [200, 200, 200, 200]);
+  assert.deepStrictEqual(statuses(await callRoutes(namesake, DELETES)), [200, 200]);
+
+  const [mine, myView] = await callRoutes(me, GETS);
+  assert.deepStrictEqual(mine.body.prefs, { landing: 'links', perPage: 24 });
+  assert.deepStrictEqual(mine.body.lassos.map((row) => row.ring.length), [4]);
+  assert.deepStrictEqual(mine.body.queries.map((row) => row.params), [PARAMS]);
+  assert.deepStrictEqual(myView.body, { minimizedActs: [2002], openProjects: ['412'] });
+});
+
+test('a registry key keeps its rows under its key name on every /me route', async (t) => {
+  const { plaintext, hash } = generateKey('dev');
+  useConfig(t, { environmentName: 'dev' });
+  registryRow(t, 'Nightly', hash);
+  const rows = memoryStore(t);
+  const headers = { 'x-api-key': plaintext };
+
+  assert.deepStrictEqual(statuses(await callRoutes(headers, PUTS)), [200, 200, 200, 200]);
+  assert.deepStrictEqual([...rows.keys()].sort(), SAVED_IDS.map((id) => `key:nightly/${id}`));
+
+  const [data, view] = await callRoutes(headers, GETS);
+  assert.deepStrictEqual(data.body.prefs, { landing: 'links', perPage: 24 });
+  assert.deepStrictEqual(view.body.openProjects, ['412']);
+  assert.deepStrictEqual(statuses(await callRoutes(headers, DELETES)), [200, 200]);
+});
+
+test('an APIM subscription keeps its rows under its key name', async (t) => {
+  useEnv(t, 'APIM_GATEWAY_SECRET', 'suite-only-gateway-value');
+  registryRow(t, 'userdata-suite', null);
+  const rows = memoryStore(t);
+
+  const answers = await callRoutes({
+    'x-gateway-secret': 'suite-only-gateway-value', 'x-apim-subscription': 'userdata-suite'
+  }, PUTS);
+
+  assert.deepStrictEqual(statuses(answers), [200, 200, 200, 200]);
+  assert.deepStrictEqual([...rows.keys()].sort(), SAVED_IDS.map((id) => `key:userdata-suite/${id}`));
+});
+
+test('the break-glass key is a 403 on every /me route and stores nothing', async (t) => {
+  useEnv(t, 'ADMIN_API_KEY', 'suite-only-admin-value');
+  const rows = memoryStore(t);
+
+  const answers = await callRoutes({ 'x-api-key': 'suite-only-admin-value' }, [...PUTS, ...GETS, ...DELETES]);
+
+  assert.deepStrictEqual(statuses(answers), Array(8).fill(403));
+  assert.deepStrictEqual([...new Set(answers.map((answer) => answer.body.error))], ['The token names no user.']);
+  assert.strictEqual(rows.size, 0);
+});
+
 test('user data controller', async (t) => {
   t.afterEach(() => t.mock.restoreAll());
 
-  await t.test('a saved area is stored under the lowercased owner with a lasso: id', async () => {
+  await t.test('a saved area is stored under the token sub with a lasso: id', async () => {
     let owner, record;
     t.mock.method(userdata, 'getItem', async () => null);
     t.mock.method(userdata, 'countByType', async () => 0);
@@ -77,13 +217,19 @@ test('user data controller', async (t) => {
     assert.deepStrictEqual([...new Set(seen)], [ME], 'a repository call reached another partition');
   });
 
-  await t.test('a token with no preferred_username is a 403 on every /me handler before any repository call', async () => {
+  await t.test('a person\'s token with no sub is a 403 on every /me handler before any repository call', async () => {
     const calls = [];
     for (const method of ['listAll', 'getItem', 'countByType', 'put', 'remove']) {
       t.mock.method(userdata, method, async () => { calls.push(method); return null; });
     }
 
-    for (const user of [{ sub: 'kc-sub-2' }, { sub: 'kc-sub-2', preferred_username: '' }]) {
+    const noSub = [
+      { preferred_username: 'Pat' },
+      { preferred_username: 'Pat', sub: '' },
+      // Claims a person could set to look like a registry key.
+      { preferred_username: 'key:nightly', keyId: 'k1' }
+    ];
+    for (const user of noSub) {
       for (const [name, handler] of Object.entries(controller)) {
         const res = mockRes();
         await handler(req({ user, params: { slug: 'mine' } }), res);
@@ -200,7 +346,7 @@ test('user data controller', async (t) => {
     assert.deepStrictEqual(Object.keys(res.body.lassos[0]).sort(), ['name', 'ring', 'slug', 'updatedAt']);
   });
 
-  await t.test('a saved query is stored under the lowercased owner with a query: id', async () => {
+  await t.test('a saved query is stored under the token sub with a query: id', async () => {
     let owner, record;
     t.mock.method(userdata, 'getItem', async () => null);
     t.mock.method(userdata, 'countByType', async () => 0);
@@ -241,25 +387,6 @@ test('user data controller', async (t) => {
       params: PARAMS,
       savedAt: '2026-08-03T00:00:00.000Z'
     }]);
-  });
-
-  await t.test('another user’s saved query is never returned', async () => {
-    // listAll is partition-scoped, so the assertion that matters is the argument it is called
-    // with: a query row belonging to someone else is only reachable by reading their partition.
-    let asked;
-    t.mock.method(userdata, 'listAll', async (userId) => {
-      asked = userId;
-      return userId === 'someone.else'
-        ? [{ id: 'query:theirs', userId: 'someone.else', type: 'query', slug: 'theirs',
-          name: 'Theirs', params: 'record=documents', savedAt: '2026-08-03T00:00:00.000Z' }]
-        : [];
-    });
-
-    const res = mockRes();
-    await controller.getMyData(req({ query: { userId: 'someone.else' }, params: { userId: 'someone.else' } }), res);
-
-    assert.strictEqual(asked, ME);
-    assert.deepStrictEqual(res.body.queries, []);
   });
 
   await t.test('a bad name, bad params or an oversized body is a 400 that never reaches storage', async () => {
@@ -468,7 +595,7 @@ test('user data controller', async (t) => {
     assert.deepStrictEqual(res.body, { minimizedActs: [], openProjects: [] });
   });
 
-  await t.test('the view is stored under the lowercased owner as one workplans-view row, deduplicated and sorted', async () => {
+  await t.test('the view is stored under the token sub as one workplans-view row, deduplicated and sorted', async () => {
     let owner, record;
     t.mock.method(userdata, 'put', async (userId, item) => { owner = userId; record = item; return item; });
 
