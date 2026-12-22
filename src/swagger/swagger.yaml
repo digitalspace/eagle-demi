@@ -12937,8 +12937,8 @@ components:
           description: >-
             Set when `failed` or `refused`. From the import job: `unsupported-type`, `too-large`,
             `bad-zip`, `unsafe-zip-member`, `zip-too-large`, `not-one-shapefile`, `unreadable-file`,
-            `bad-layer-name`, `too-many-features` (over 50,000), `outside-bc`, `no-features`,
-            `bad-source`. From the API: `scan-timeout`, `build-timeout`, `too-large` (over 50 MB), and
+            `bad-layer-name`, `too-many-features` (over 50,000), `outside-bc` (no feature touches B.C.),
+            `no-features`, `bad-source`. From the API: `scan-timeout`, `build-timeout`, `too-large` (over 50 MB), and
             on `refused` the scan reason (`malicious`, `not-scanned`, `scan-error`, `unknown-result`).
         message: { type: string, nullable: true, description: Short text for the owner. }
         counts:

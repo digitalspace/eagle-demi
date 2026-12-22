@@ -194,10 +194,11 @@ def write_tiles(layer, features, workdir, name="staff.pmtiles"):
     with src.open("w") as f:
         for feat in features:
             f.write(json.dumps(feat, separators=(",", ":")) + "\n")
+    # Drop rate 1 keeps every point at every zoom; tippecanoe's default thins points below the max zoom.
     run = subprocess.run(
         ["tippecanoe", "-o", str(workdir / name), "-l", layer, "-Z", str(TILE_MIN_ZOOM),
-         "-z", str(TILE_MAX_ZOOM), "--no-feature-limit", "--no-tile-size-limit", "--force", "--quiet",
-         str(src)],
+         "-z", str(TILE_MAX_ZOOM), "--drop-rate=1", "--no-feature-limit", "--no-tile-size-limit",
+         "--force", "--quiet", str(src)],
         capture_output=True, text=True, check=False)
     if run.returncode != 0:
         raise RuntimeError(f"tippecanoe failed: {run.stderr.strip()[-500:]}")
