@@ -50,8 +50,11 @@ function world(t, { groups = [MAP_ADMIN], listed = [FOOTPRINTS, AREAS], loads = 
   return { store, audits, seen, loadRecords };
 }
 
+// Not an IDIR sign-in: the admin routes need the map admin group only.
 const request = (layer, body) => ({
-  user: { sub: SUB, preferred_username: 'gis.admin', realm_access: { roles: ['staff'] } },
+  user: {
+    sub: SUB, iss: config.ssoIssuer, identity_provider: 'bceidbasic', preferred_username: 'gis.admin', realm_access: { roles: ['staff'] }
+  },
   params: { key: layer }, query: {}, body
 });
 const DELIVERY = { fileName: 'EAO_PROJECT_DATA.gpkg', size: 1048576 };
@@ -146,7 +149,7 @@ test('a rebuild while the layer has a load in flight answers 409 and starts noth
   assert.strictEqual(w.loadRecords().length, 3);
 });
 
-test('a style is stored on the layer matched on the tile label, and the audit holds the class count only', async (t) => {
+test('a map admin with no IDIR sign-in stores a style matched on the tile label; answer and audit hold the class count only', async (t) => {
   const w = world(t);
   const written = trail(t, w.audits);
   const res = mockRes();

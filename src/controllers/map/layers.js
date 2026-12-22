@@ -9,10 +9,11 @@ const { hiddenProjectIdsFor } = require('../../repositories/parent-gate');
 const { resolveAccess, TIER } = require('../../helpers/access-sql');
 const { redactForAccess } = require('../../vis/redact');
 const { serverError } = require('../../helpers/response');
-const { mapAccessOf } = require('../../map/access');
+const { mapAccessOf, inConsultationGroup } = require('../../map/access');
 const { LAYERS, STYLED_LAYERS, isListed } = require('../../map/settings');
 const { archiveLink } = require('../../map/tile-grants');
 const audit = require('../../utils/audit');
+const { logger } = require('../../utils/logger');
 
 const NO_STORE = 'private, no-store';
 const NO_MAP_ENTITLEMENT = Object.freeze({ level: 0, consultation: false, admin: false });
@@ -28,7 +29,7 @@ const holdsStaffTiles = access => access.tier !== TIER.SCOPED && access.level <=
  */
 async function manifestEntry(layer, mapAccess, hidden, now) {
   const descriptor = await mapLayers.readDescriptor(layer);
-  if (!descriptor || !descriptor.currentVersion || !mapFeatures.mayReadLayer(descriptor, mapAccess)) return null;
+  if (!descriptor || !descriptor.currentVersion || !mapFeatures.mayReadLayer(layer, descriptor, mapAccess)) return null;
   const archive = descriptor.archive || {};
   const entry = {
     layer,
@@ -59,6 +60,11 @@ exports.getMapLayers = async (req, res) => {
     res.set('Cache-Control', NO_STORE);
     if (!holdsStaffTiles(access)) return res.status(200).json({ layers: [] });
     const [mapAccess, hiddenIds] = await Promise.all([mapAccessOf(req), hiddenProjectIdsFor(access)]);
+    const sub = req.user && req.user.sub;
+    // A sysadmin key has no sub: no person whose sign-in could be at fault.
+    if (sub && inConsultationGroup(mapAccess) && !mapAccess.consultation) {
+      logger.info('[map] consultation areas withheld', { sub, reason: 'not-idir' });
+    }
     const hidden = new Set(hiddenIds.map(String));
     const now = Date.now();
     const entries = await Promise.all(Object.keys(LAYERS).filter(isListed)

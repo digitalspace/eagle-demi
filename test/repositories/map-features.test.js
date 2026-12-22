@@ -106,11 +106,26 @@ test('features come newest dateReceived first, missing dates last, then label, t
   assert.deepStrictEqual(features.map(f => f.sourceId), ['S1', 'S3', 'S2', 'S4', 'S5', 'S6']);
 });
 
-test('consultation areas need the map consultation entitlement', async (t) => {
-  stored(t, AREAS, [{ id: `${AREAS}:load-1:G1`, sourceId: 'G1', contacts: [{ contactName: 'Test Contact' }] }], { requiredMapLevel: 1 });
-  const read = mapAccess => mapFeatures.featureBySourceId({ layer: AREAS, sourceId: 'G1', access: staff(), mapAccess });
-  assert.strictEqual(await read({ level: 0, admin: false }), null);
-  assert.strictEqual((await read({ level: 1, admin: false })).sourceId, 'G1');
+const G1 = { id: `${AREAS}:load-1:G1`, sourceId: 'G1', contacts: [{ contactName: 'Test Contact' }] };
+const readArea = mapAccess => mapFeatures.featureBySourceId({ layer: AREAS, sourceId: 'G1', access: staff(), mapAccess });
+const ENTITLED = { level: 1, consultation: true, admin: false };
+const ADMIN_ONLY = { level: 2, consultation: false, admin: true };
+
+test('consultation areas open on the consultation entitlement, never on map admin alone', async (t) => {
+  stored(t, AREAS, [G1], { requiredMapLevel: 1 });
+  assert.strictEqual(await readArea(ADMIN_ONLY), null);
+  assert.strictEqual((await readArea(ENTITLED)).sourceId, 'G1');
+});
+
+test('a stored consultation record with no level stays closed without the entitlement', async (t) => {
+  const store = stored(t, AREAS, [G1]);
+  delete store.layers.get(AREAS).requiredMapLevel;
+  assert.strictEqual(await readArea(ADMIN_ONLY), null);
+});
+
+test('a stored level above 1 closes the layer to everyone', async (t) => {
+  stored(t, AREAS, [G1], { requiredMapLevel: 2 });
+  assert.strictEqual(await readArea({ level: 2, consultation: true, admin: true }), null);
 });
 
 test('a spatial query carries the layer filter and leaves out invalid geometry', async (t) => {

@@ -11496,8 +11496,10 @@ paths:
         Routed on `dev` and `test`, and elsewhere only when the map store is configured (`MAP_STORAGE_ACCOUNT` set);
         otherwise every caller gets the router's 404.
         Signed-in staff (`authMiddleware`). One entry per layer in `ENRICHMENT_SOURCES` with a committed
-        version whose map entitlement the caller holds; consultation areas are left out, not marked, for a
-        caller without consultation access. A project-scoped key or a caller above level 2 gets an empty
+        version the caller may read. `pip-consultation-areas` is listed only for a person who holds a map
+        group (`MAP/CONSULTATION`, `MAP/ADMIN`, `CENTRE/SUPER_USER`) or the `sysadmin` role, and who signed in
+        with IDIR. It is left out, not marked, for any other person and for every API key, API Management
+        subscription and service account. A project-scoped key or a caller above level 2 gets an empty
         list. A staff caller gets a read-only archive link valid for 60 minutes; read the manifest again
         before `expiresAt`. Each call that hands out a link writes one `map.tiles.grant` audit event. No
         query parameters.
@@ -11558,7 +11560,8 @@ paths:
         Routed on `dev` and `test`, and elsewhere only when the map store is configured (`MAP_STORAGE_ACCOUNT` set).
         Signed-in staff (`authMiddleware`). The row's
         `read[]` and its project's live access both apply, then the field redactor. A consultation area
-        needs consultation access; a read that returns `contacts` writes one `map.contacts.read` audit
+        needs a map group or the `sysadmin` role, and an IDIR sign-in, as in `GET /api/map/layers`; keys and
+        service accounts get 404. A read that returns `contacts` writes one `map.contacts.read` audit
         event. No query parameters.
       security:
         - ApiKeyAuth: []
@@ -11588,7 +11591,7 @@ paths:
         '404':
           description: >-
             Unknown or unlisted layer, no such feature, a row the caller cannot read, a consultation area
-            without consultation access, or not routed in this environment.
+            the caller may not read (same text as an unknown id), or not routed in this environment.
 
   /api/map/whats-here:
     post:
@@ -11599,7 +11602,9 @@ paths:
         project-scoped key or a caller above level 2 gets 403 before any read. A read sent as POST because
         the body holds geometry; it writes nothing. Each target answers on its own, so one failure never
         fails the others. Matches carry no geometry and no contacts; the detail is
-        `GET /api/map/features/{layer}/{id}`. No query parameters.
+        `GET /api/map/features/{layer}/{id}`. `pip-consultation-areas` needs a map group or the `sysadmin`
+        role, and an IDIR sign-in, as in `GET /api/map/layers`. For anyone else it is left out as a target,
+        and an area sent as a selection is listed in `unavailableSelections`. No query parameters.
       security:
         - ApiKeyAuth: []
         - BearerAuth: []
