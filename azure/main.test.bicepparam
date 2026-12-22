@@ -255,7 +255,7 @@ param mapFrontendOrigins = [
   centreTestSite
   'http://localhost:4200'
 ]
-param mapBuildJobImage = 'ghcr.io/digitalspace/eagle-demi/map-build-job@sha256:8d1c142a1dfd29f838271991b034bd62f3f74a04f1d22780d2ea6689377d35e2'
+param mapBuildJobImage = 'ghcr.io/digitalspace/eagle-demi/map-build-job@sha256:800ec9e1fcbfd48fbd78de797473c0b3e98fc8b94434cb49655aa857b9cc059c'
 
 // The test realm's eagle-admin-console client has an audience mapper for demi-api (measured
 // 2026-10-16: aud is ["demi-api","epictrack-web","account"]). Prod has the same mapper.
