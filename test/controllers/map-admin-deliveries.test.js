@@ -173,6 +173,15 @@ test('a style for the footprints layer answers 404 and stores nothing', async (t
   assert.doesNotMatch(written(), /Sample Area/);
 });
 
+test('a style for a layer missing from ENRICHMENT_SOURCES answers 404, stores nothing and is not audited', async (t) => {
+  const w = world(t, { listed: [FOOTPRINTS] });
+  const res = mockRes();
+  await putLayerStyle(request(AREAS, style()), res);
+  assert.strictEqual(res.statusCode, 404);
+  assert.strictEqual(w.store.layers.get(AREAS).style, undefined);
+  assert.deepStrictEqual(w.audits, []);
+});
+
 test('a style that is not line colour and width matched on one field answers 400 and stores nothing', async (t) => {
   const w = world(t);
   const written = trail(t, w.audits);
