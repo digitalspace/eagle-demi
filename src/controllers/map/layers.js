@@ -10,7 +10,7 @@ const { resolveAccess, TIER } = require('../../helpers/access-sql');
 const { redactForAccess } = require('../../vis/redact');
 const { serverError } = require('../../helpers/response');
 const { mapAccessOf } = require('../../map/access');
-const { LAYERS, isListed } = require('../../map/settings');
+const { LAYERS, STYLED_LAYERS, isListed } = require('../../map/settings');
 const { archiveLink } = require('../../map/tile-grants');
 const audit = require('../../utils/audit');
 
@@ -47,7 +47,8 @@ async function manifestEntry(layer, mapAccess, hidden, now) {
   // The job writes no archive when every row is level 1.
   if (entry.sourceLayers.length === 0) return { ...entry, status: 'empty' };
   if ((descriptor.archiveProjects || []).some(id => hidden.has(String(id)))) return { ...entry, status: 'rebuilding' };
-  return { ...entry, ...await archiveLink(layer, descriptor.currentVersion, now), style: descriptor.style ?? null };
+  const style = STYLED_LAYERS.includes(layer) ? descriptor.style ?? null : null;
+  return { ...entry, ...await archiveLink(layer, descriptor.currentVersion, now), style };
 }
 
 exports.getMapLayers = async (req, res) => {

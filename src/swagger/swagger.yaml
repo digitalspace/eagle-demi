@@ -11527,8 +11527,9 @@ paths:
                           description: >-
                             The layer's stored line style, set by `PUT /api/admin/map/layers/{key}/style`:
                             `{ paint: { line-color, line-width }, minZoom }`, each paint value a MapLibre
-                            `match` on `["get", "label"]`. It names features, so it is null whenever `url`
-                            is null (`empty`, `rebuilding`), and when none is stored.
+                            `match` on `["get", "label"]`. Only `pip-consultation-areas` has one. It names
+                            features, so it is null whenever `url` is null (`empty`, `rebuilding`), and when
+                            none is stored.
         '400':
           description: A query parameter was sent.
         '401':
@@ -12390,10 +12391,12 @@ paths:
 
   /api/admin/map/layers/{key}/style:
     put:
-      summary: Store the line style of a map layer
+      summary: Store the line style of the consultation areas layer
       description: >-
         Routed on `dev` and `test`, and elsewhere only when the map store is configured (`MAP_STORAGE_ACCOUNT` set).
         Map admins only; the handler checks this itself.
+        Only `pip-consultation-areas` takes a style. A style names features, and a layer tied to projects
+        could name one hidden from the caller.
         Stores the colour and width each feature draws in, as two MapLibre `match` expressions on the same
         feature field. The stored matches read `label`, the field the tiles carry, whatever field was sent.
         The style replaces any stored before and survives later loads. `GET /api/map/layers` returns it
@@ -12406,7 +12409,7 @@ paths:
         - name: key
           in: path
           required: true
-          schema: { type: string, enum: [eao-project-features, pip-consultation-areas] }
+          schema: { type: string, enum: [pip-consultation-areas] }
       requestBody:
         required: true
         content:
@@ -12446,7 +12449,7 @@ paths:
         '403':
           description: Forbidden. Not a map admin.
         '404':
-          description: Unknown or unlisted layer, a layer with no load yet, or not routed in this environment.
+          description: A layer that takes no style, an unlisted layer, a layer with no load yet, or not routed in this environment.
         '409':
           description: A load of the layer is committing, or the layer changed while saving. Try again.
 

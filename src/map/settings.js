@@ -12,6 +12,9 @@ const LAYERS = Object.freeze({
   'pip-consultation-areas': Object.freeze({ requiredMapLevel: 1, trackLinked: false })
 });
 
+// Layers that may hold a style. Never a `trackLinked` one: a style names features, hidden projects' too.
+const STYLED_LAYERS = Object.freeze(['pip-consultation-areas']);
+
 // The job fixes the queue name (`map-build/job.py`); it lives on the Flex host account.
 const BUILD_QUEUE = 'map-build';
 const INCOMING_CONTAINER = 'incoming';
@@ -46,6 +49,7 @@ const isListed = layer => Object.hasOwn(LAYERS, layer) && config.enrichmentSourc
 module.exports = {
   map,
   LAYERS,
+  STYLED_LAYERS,
   BUILD_QUEUE,
   INCOMING_CONTAINER,
   QUARANTINE_CONTAINER,

@@ -97,7 +97,7 @@ exports.rebuildLayer = mapAdminOnly(async (req, res) => {
 
 exports.putLayerStyle = mapAdminOnly(async (req, res) => {
   const layer = String((req.params && req.params.key) || '');
-  if (!settings.isListed(layer)) return res.status(404).json({ error: 'Layer not found.' });
+  if (!settings.isListed(layer) || !settings.STYLED_LAYERS.includes(layer)) return res.status(404).json({ error: 'Layer not found.' });
   const { error, style, classes } = parseStyle(req.body);
   if (error) return res.status(400).json({ error });
   try {

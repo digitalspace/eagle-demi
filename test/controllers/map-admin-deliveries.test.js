@@ -32,9 +32,9 @@ function world(t, { groups = [MAP_ADMIN], listed = [FOOTPRINTS, AREAS], loads = 
   t.after(() => { config.enrichmentSources = held; });
   t.mock.method(kc, 'userGroups', async () => groups);
   const store = mapStore(t);
-  store.layers.set(FOOTPRINTS, {
-    id: FOOTPRINTS, type: 'layer', layer: FOOTPRINTS, currentVersion: 'load-1', commitLoad: null, commitLeaseUntil: null, _etag: '"e0"'
-  });
+  for (const layer of [FOOTPRINTS, AREAS]) {
+    store.layers.set(layer, { id: layer, type: 'layer', layer, currentVersion: 'load-1', commitLoad: null, commitLeaseUntil: null, _etag: '"e0"' });
+  }
   for (const load of [
     { loadId: 'load-0', status: 'committed', source: OLD_SOURCE, uploadedBy: 'gis.first', startedAt: '2026-11-01T00:00:00Z' },
     { loadId: 'load-1', status: 'committed', source: `${FOOTPRINTS}/${'d'.repeat(64)}/EAO.gpkg`, startedAt: '2026-12-01T00:00:00Z' },
@@ -77,10 +77,10 @@ test('a staff caller without map admin gets 403 on every admin layer route', asy
   const styled = mockRes();
   await createDelivery(request(FOOTPRINTS, DELIVERY), upload);
   await rebuildLayer(request(FOOTPRINTS, {}), again);
-  await putLayerStyle(request(FOOTPRINTS, style()), styled);
+  await putLayerStyle(request(AREAS, style()), styled);
   assert.deepStrictEqual([upload.statusCode, again.statusCode, styled.statusCode], [403, 403, 403]);
   assert.strictEqual(w.loadRecords().length, 2);
-  assert.strictEqual(w.store.layers.get(FOOTPRINTS).style, undefined);
+  assert.strictEqual(w.store.layers.get(AREAS).style, undefined);
 });
 
 test('a delivery for a layer missing from ENRICHMENT_SOURCES answers 404 and creates no load', async (t) => {
@@ -150,17 +150,27 @@ test('a style is stored on the layer matched on the tile label, and the audit ho
   const w = world(t);
   const written = trail(t, w.audits);
   const res = mockRes();
-  await putLayerStyle(request(FOOTPRINTS, style()), res);
+  await putLayerStyle(request(AREAS, style()), res);
   assert.strictEqual(res.statusCode, 200);
-  assert.deepStrictEqual(res.body, { layer: FOOTPRINTS, classes: 2 });
-  const stored = w.store.layers.get(FOOTPRINTS);
+  assert.deepStrictEqual(res.body, { layer: AREAS, classes: 2 });
+  const stored = w.store.layers.get(AREAS);
   assert.deepStrictEqual(stored.style.paint['line-color'].slice(0, 2), ['match', ['get', 'label']]);
   assert.deepStrictEqual(stored.style.paint['line-width'].slice(0, 2), ['match', ['get', 'label']]);
   assert.deepStrictEqual(stored.style.paint['line-color'].slice(2), colours().slice(2));
   assert.strictEqual(stored.style.minZoom, 6);
   assert.strictEqual(stored.currentVersion, 'load-1');
-  assert.deepStrictEqual(w.audits.map(e => [e.action, e.targetId, e.detail]), [['map.layer.style', FOOTPRINTS, { layer: FOOTPRINTS, classes: 2 }]]);
+  assert.deepStrictEqual(w.audits.map(e => [e.action, e.targetId, e.detail]), [['map.layer.style', AREAS, { layer: AREAS, classes: 2 }]]);
   assert.doesNotMatch(written(), /Sample Area|#FF7F7F|cnsltn/);
+});
+
+test('a style for the footprints layer answers 404 and stores nothing', async (t) => {
+  const w = world(t);
+  const written = trail(t, w.audits);
+  const res = mockRes();
+  await putLayerStyle(request(FOOTPRINTS, style()), res);
+  assert.strictEqual(res.statusCode, 404);
+  assert.strictEqual(w.store.layers.get(FOOTPRINTS).style, undefined);
+  assert.doesNotMatch(written(), /Sample Area/);
 });
 
 test('a style that is not line colour and width matched on one field answers 400 and stores nothing', async (t) => {
@@ -180,37 +190,37 @@ test('a style that is not line colour and width matched on one field answers 400
   };
   for (const [name, body] of Object.entries(bad)) {
     const res = mockRes();
-    await putLayerStyle(request(FOOTPRINTS, body), res);
+    await putLayerStyle(request(AREAS, body), res);
     assert.strictEqual(res.statusCode, 400, name);
     assert.doesNotMatch(res.body.error, /Sample Area|#[0-9a-f]{3}|other_field|cnsltn/i, name);
   }
-  assert.strictEqual(w.store.layers.get(FOOTPRINTS).style, undefined);
+  assert.strictEqual(w.store.layers.get(AREAS).style, undefined);
   assert.doesNotMatch(written(), /Sample Area/);
 });
 
 test('a style sent while a load holds the commit lease answers 409 and leaves the descriptor alone', async (t) => {
   const w = world(t);
-  const leased = { ...w.store.layers.get(FOOTPRINTS), commitLoad: 'load-2', commitLeaseUntil: new Date(Date.now() + 60000).toISOString() };
-  w.store.layers.set(FOOTPRINTS, leased);
+  const leased = { ...w.store.layers.get(AREAS), commitLoad: 'load-2', commitLeaseUntil: new Date(Date.now() + 60000).toISOString() };
+  w.store.layers.set(AREAS, leased);
   const res = mockRes();
-  await putLayerStyle(request(FOOTPRINTS, style()), res);
+  await putLayerStyle(request(AREAS, style()), res);
   assert.strictEqual(res.statusCode, 409);
-  assert.strictEqual(w.store.layers.get(FOOTPRINTS)._etag, leased._etag);
+  assert.strictEqual(w.store.layers.get(AREAS)._etag, leased._etag);
 });
 
 test('a commit lease that ran out does not block a style', async (t) => {
   const w = world(t);
-  Object.assign(w.store.layers.get(FOOTPRINTS), { commitLoad: 'load-2', commitLeaseUntil: new Date(Date.now() - 60000).toISOString() });
+  Object.assign(w.store.layers.get(AREAS), { commitLoad: 'load-2', commitLeaseUntil: new Date(Date.now() - 60000).toISOString() });
   const res = mockRes();
-  await putLayerStyle(request(FOOTPRINTS, style()), res);
+  await putLayerStyle(request(AREAS, style()), res);
   assert.strictEqual(res.statusCode, 200);
-  assert.ok(w.store.layers.get(FOOTPRINTS).style);
+  assert.ok(w.store.layers.get(AREAS).style);
 });
 
 test('a style sent while another write changes the layer answers 409', async (t) => {
   world(t);
   t.mock.method(cosmos, 'replace', async () => { throw Object.assign(new Error('etag mismatch'), { code: 412 }); });
   const res = mockRes();
-  await putLayerStyle(request(FOOTPRINTS, style()), res);
+  await putLayerStyle(request(AREAS, style()), res);
   assert.strictEqual(res.statusCode, 409);
 });
