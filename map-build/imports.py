@@ -25,7 +25,8 @@ MAX_UNPACKED_BYTES = 200 * 1024 * 1024
 MAX_FEATURES = 50_000
 # Same box as BC_BBOX in src/merge/project.js: (min lon, min lat, max lon, max lat).
 BC_BBOX = box(-139.5, 47.5, -113.5, 60.5)
-# Tippecanoe leaves a feature with a position off the globe out of the tiles, so it is dropped everywhere.
+# A feature with a position off the globe is dropped, to match the eagle-centre browser preview,
+# which rejects any such position.
 GLOBE = box(-180, -90, 180, 90)
 DRIVERS = {".geojson": "GeoJSON", ".json": "GeoJSON", ".kml": "KML", ".gpkg": "GPKG", ".zip": "ESRI Shapefile"}
 SHAPEFILE_PARTS = (".shp", ".shx", ".dbf", ".prj", ".cpg")
