@@ -23,8 +23,8 @@ const refusedParam = req => Object.keys(req.query || {})[0];
 const holdsStaffTiles = access => access.tier !== TIER.SCOPED && access.level <= 2;
 
 /**
- * One manifest entry, or null when the layer has no version or needs a map entitlement the caller
- * lacks. An archive holding a project now hidden from the caller is `rebuilding` and has no link.
+ * One manifest entry, or null for a layer with no version or an entitlement the caller lacks. An archive
+ * holding a now hidden project is `rebuilding`: no link, and no style, because the style names features.
  */
 async function manifestEntry(layer, mapAccess, hidden, now) {
   const descriptor = await mapLayers.readDescriptor(layer);
@@ -42,12 +42,12 @@ async function manifestEntry(layer, mapAccess, hidden, now) {
     sourceLayers: archive.sourceLayers || [],
     sourceUpdatedAt: descriptor.sourceUpdatedAt ?? null,
     loadedAt: descriptor.loadedAt ?? null,
-    style: descriptor.style ?? null
+    style: null
   };
   // The job writes no archive when every row is level 1.
   if (entry.sourceLayers.length === 0) return { ...entry, status: 'empty' };
   if ((descriptor.archiveProjects || []).some(id => hidden.has(String(id)))) return { ...entry, status: 'rebuilding' };
-  return { ...entry, ...await archiveLink(layer, descriptor.currentVersion, now) };
+  return { ...entry, ...await archiveLink(layer, descriptor.currentVersion, now), style: descriptor.style ?? null };
 }
 
 exports.getMapLayers = async (req, res) => {

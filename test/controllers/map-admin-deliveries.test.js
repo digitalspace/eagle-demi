@@ -9,6 +9,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 const kc = require('../../src/centre/keycloak-admin');
 const config = require('../../src/config');
+const cosmos = require('../../src/db/cosmos-nosql');
 const audit = require('../../src/utils/audit');
 const deliveries = require('../../src/map/deliveries');
 const { mockRes } = require('../helpers/mock-res');
@@ -195,4 +196,21 @@ test('a style sent while a load holds the commit lease answers 409 and leaves th
   await putLayerStyle(request(FOOTPRINTS, style()), res);
   assert.strictEqual(res.statusCode, 409);
   assert.strictEqual(w.store.layers.get(FOOTPRINTS)._etag, leased._etag);
+});
+
+test('a commit lease that ran out does not block a style', async (t) => {
+  const w = world(t);
+  Object.assign(w.store.layers.get(FOOTPRINTS), { commitLoad: 'load-2', commitLeaseUntil: new Date(Date.now() - 60000).toISOString() });
+  const res = mockRes();
+  await putLayerStyle(request(FOOTPRINTS, style()), res);
+  assert.strictEqual(res.statusCode, 200);
+  assert.ok(w.store.layers.get(FOOTPRINTS).style);
+});
+
+test('a style sent while another write changes the layer answers 409', async (t) => {
+  world(t);
+  t.mock.method(cosmos, 'replace', async () => { throw Object.assign(new Error('etag mismatch'), { code: 412 }); });
+  const res = mockRes();
+  await putLayerStyle(request(FOOTPRINTS, style()), res);
+  assert.strictEqual(res.statusCode, 409);
 });

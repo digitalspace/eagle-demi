@@ -11527,7 +11527,8 @@ paths:
                           description: >-
                             The layer's stored line style, set by `PUT /api/admin/map/layers/{key}/style`:
                             `{ paint: { line-color, line-width }, minZoom }`, each paint value a MapLibre
-                            `match` on `["get", "label"]`. Null when none is stored.
+                            `match` on `["get", "label"]`. It names features, so it is null whenever `url`
+                            is null (`empty`, `rebuilding`), and when none is stored.
         '400':
           description: A query parameter was sent.
         '401':
