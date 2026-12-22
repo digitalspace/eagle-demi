@@ -6,11 +6,10 @@ const test = require('node:test');
 const assert = require('node:assert');
 const jwt = require('jsonwebtoken');
 
-const apiKeys = require('../../../src/repositories/api-keys');
-const { generateKey } = require('../../../src/helpers/api-key');
+const { setEnv, presentedKey, gatewayCaller, stubRegistry } = require('../../helpers/registry-callers');
 const { useConfig } = require('../../helpers/use-config');
 const { withServer } = require('../../helpers/with-server');
-const userdata =require('../../../src/repositories/userdata');
+const userdata = require('../../../src/repositories/userdata');
 const controller = require('../../../src/controllers/nosql/userdata');
 const { mockRes } = require('../../helpers/mock-res');
 
@@ -77,23 +76,6 @@ const bearer = (claims) => ({
 });
 const statuses = (answers) => answers.map((answer) => answer.status);
 
-function useEnv(t, name, value) {
-  const previous = process.env[name];
-  process.env[name] = value;
-  t.after(() => {
-    if (previous === undefined) delete process.env[name];
-    else process.env[name] = previous;
-  });
-}
-
-/** One live registry row named `name`, whatever id is asked for. */
-function registryRow(t, name, hash) {
-  t.mock.method(apiKeys, 'getById', async (id) => ({
-    id, name, hash, roles: ['staff'], projectScope: null, expiresAt: null, revokedAt: null
-  }));
-  t.mock.method(apiKeys, 'touchLastUsed', async () => {});
-}
-
 test('two people with one preferred_username read, write and delete only their own rows', async (t) => {
   useConfig(t, { keycloakEnabled: false });
   memoryStore(t);
@@ -125,11 +107,9 @@ test('two people with one preferred_username read, write and delete only their o
 });
 
 test('a registry key keeps its rows under its key name on every /me route', async (t) => {
-  const { plaintext, hash } = generateKey('dev');
-  useConfig(t, { environmentName: 'dev' });
-  registryRow(t, 'Nightly', hash);
+  const { row, headers } = presentedKey('Nightly', ['staff']);
+  stubRegistry(t, [row]);
   const rows = memoryStore(t);
-  const headers = { 'x-api-key': plaintext };
 
   assert.deepStrictEqual(statuses(await callRoutes(headers, PUTS)), [200, 200, 200, 200]);
   assert.deepStrictEqual([...rows.keys()].sort(), SAVED_IDS.map((id) => `key:nightly/${id}`));
@@ -141,20 +121,18 @@ test('a registry key keeps its rows under its key name on every /me route', asyn
 });
 
 test('an APIM subscription keeps its rows under its key name', async (t) => {
-  useEnv(t, 'APIM_GATEWAY_SECRET', 'suite-only-gateway-value');
-  registryRow(t, 'userdata-suite', null);
+  const { row, headers } = gatewayCaller(t, 'userdata-suite', ['staff']);
+  stubRegistry(t, [row]);
   const rows = memoryStore(t);
 
-  const answers = await callRoutes({
-    'x-gateway-secret': 'suite-only-gateway-value', 'x-apim-subscription': 'userdata-suite'
-  }, PUTS);
+  const answers = await callRoutes(headers, PUTS);
 
   assert.deepStrictEqual(statuses(answers), [200, 200, 200, 200]);
   assert.deepStrictEqual([...rows.keys()].sort(), SAVED_IDS.map((id) => `key:userdata-suite/${id}`));
 });
 
 test('the break-glass key is a 403 on every /me route and stores nothing', async (t) => {
-  useEnv(t, 'ADMIN_API_KEY', 'suite-only-admin-value');
+  setEnv(t, 'ADMIN_API_KEY', 'suite-only-admin-value');
   const rows = memoryStore(t);
 
   const answers = await callRoutes({ 'x-api-key': 'suite-only-admin-value' }, [...PUTS, ...GETS, ...DELETES]);

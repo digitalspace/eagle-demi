@@ -24,7 +24,7 @@ const { readForLevel } = require('../../../src/helpers/access-sql');
 const { logger } = require('../../../src/utils/logger');
 const {
   mockRes, STAFF, anonymous, storedDocument, DOCUMENT_EAGLE_ID
-} =require('../../helpers/eagle-mirror-fixtures');
+} = require('../../helpers/eagle-mirror-fixtures');
 
 const DOC_ID = DOCUMENT_EAGLE_ID;
 const NEW_TYPE_ID = 'cccccccccccccccccccccccc';

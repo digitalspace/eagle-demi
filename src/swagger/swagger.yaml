@@ -10400,6 +10400,8 @@ paths:
                 $ref: '#/components/schemas/MyData'
         '401':
           description: Unauthorized.
+        '403':
+          description: The caller has no session role, or the token has no `sub`.
 
   /api/me/lassos:
     put:
@@ -10441,6 +10443,8 @@ paths:
             the user already holds 50 saved areas. The body says which.
         '401':
           description: Unauthorized.
+        '403':
+          description: The caller has no session role, or the token has no `sub`.
 
   /api/me/lassos/{slug}:
     delete:
@@ -10459,6 +10463,8 @@ paths:
           description: Saved area deleted.
         '401':
           description: Unauthorized.
+        '403':
+          description: The caller has no session role, or the token has no `sub`.
         '404':
           description: The caller has no saved area with that slug.
 
@@ -10502,6 +10508,8 @@ paths:
             which.
         '401':
           description: Unauthorized.
+        '403':
+          description: The caller has no session role, or the token has no `sub`.
 
   /api/me/queries/{slug}:
     delete:
@@ -10520,6 +10528,8 @@ paths:
           description: Saved query deleted.
         '401':
           description: Unauthorized.
+        '403':
+          description: The caller has no session role, or the token has no `sub`.
         '404':
           description: The caller has no saved query with that slug.
 
@@ -10549,6 +10559,8 @@ paths:
           description: '`landing` is not a known screen key, `perPage` is not 6, 12 or 24, or an unknown field was sent.'
         '401':
           description: Unauthorized.
+        '403':
+          description: The caller has no session role, or the token has no `sub`.
 
   /api/me/workplans-view:
     get:
