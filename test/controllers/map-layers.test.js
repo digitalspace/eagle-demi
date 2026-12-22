@@ -20,6 +20,8 @@ const AREAS = 'pip-consultation-areas';
 const SUB = '0b0b0b0b-0000-4000-8000-000000000002';
 const CONSULTATION = { id: 'g-c', name: 'CONSULTATION', path: '/MAP/CONSULTATION', attributes: { level: ['1'] } };
 
+const STYLE = { paint: { 'line-color': ['match', ['get', 'label'], 'Sample Area 1', '#ff7f7f', '#000000'] }, minZoom: 6 };
+
 /** Both layers committed at `load-2`; footprint F1 under project p1, consultation area G1 with contacts. */
 function world(t, { groups = [], projects = [{ id: 'p1', read: ['staff'] }] } = {}) {
   useEnv(t, { DEMI_CENTRE_KC_READ_CLIENT_ID: 'demi-centre-read', MAP_STORAGE_ACCOUNT: 'eaglemaptest' });
@@ -58,6 +60,8 @@ async function manifest(req) {
   await getMapLayers(req, res);
   return res;
 }
+
+const areasEntry = async req => (await manifest(req)).body.layers.find(entry => entry.layer === AREAS);
 
 async function feature(req) {
   const res = mockRes();
@@ -118,11 +122,45 @@ test('a team member of the narrowed project still gets the link and the feature'
   assert.strictEqual((await feature(member({ layer: FOOTPRINTS, id: 'F1' }))).statusCode, 200);
 });
 
+test('a layer rebuilding for a caller withholds its style, and a team member still gets it', async (t) => {
+  const { store } = world(t, { groups: [CONSULTATION], projects: [{ id: 'p1', read: ['team'] }] });
+  Object.assign(store.layers.get(AREAS), { style: STYLE, archiveProjects: ['p1'] });
+  const withheld = await areasEntry(staff());
+  assert.deepStrictEqual([withheld.status, withheld.style], ['rebuilding', null]);
+  const sent = await areasEntry(caller({ realm_access: { roles: ['staff', 'project:p1'] } }));
+  assert.deepStrictEqual(sent.style, STYLE);
+});
+
+test('a layer with no row for the archive withholds its style', async (t) => {
+  const { store } = world(t, { groups: [CONSULTATION] });
+  const layer = store.layers.get(AREAS);
+  layer.style = STYLE;
+  layer.archive.sourceLayers = [];
+  const entry = await areasEntry(staff());
+  assert.deepStrictEqual([entry.status, entry.style], ['empty', null]);
+});
+
+test('a style on the footprints record is never returned', async (t) => {
+  const { store } = world(t);
+  store.layers.get(FOOTPRINTS).style = STYLE;
+  const [entry] = (await manifest(staff())).body.layers;
+  assert.deepStrictEqual([entry.layer, entry.status, entry.style], [FOOTPRINTS, 'ready', null]);
+});
+
 test('without consultation access the manifest omits consultation areas and their detail is 404', async (t) => {
   world(t);
   const { layers } = (await manifest(staff())).body;
   assert.deepStrictEqual(layers.map(entry => entry.layer), [FOOTPRINTS]);
   assert.strictEqual((await feature(staff({ layer: AREAS, id: 'G1' }))).statusCode, 404);
+});
+
+test('the consultation entry carries its stored style only for a caller with consultation access', async (t) => {
+  const { store } = world(t, { groups: [CONSULTATION] });
+  store.layers.get(AREAS).style = STYLE;
+  assert.deepStrictEqual((await areasEntry(staff())).style, STYLE);
+  t.mock.method(kc, 'userGroups', async () => []);
+  const without = (await manifest(staff())).body.layers;
+  assert.deepStrictEqual(without.map(entry => [entry.layer, entry.style]), [[FOOTPRINTS, null]]);
 });
 
 test('a contacts read with consultation access writes one audit event', async (t) => {

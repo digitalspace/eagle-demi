@@ -1,9 +1,11 @@
 'use strict';
 
-// POST /admin/map/layers/:key/deliveries and POST /admin/map/layers/:key/rebuild, map admins only. A layer
-// missing from ENRICHMENT_SOURCES answers 404 before anything is written.
+// Uploads, rebuilds and styles of a map layer, map admins only. A layer missing from
+// ENRICHMENT_SOURCES answers 404 before anything is written.
 
 const deliveries = require('../../map/deliveries');
+const mapLayers = require('../../repositories/map-layers');
+const { parseStyle } = require('../../map/layer-style');
 const { mapAdminOnly } = require('../../map/access');
 const settings = require('../../map/settings');
 const { MAX_SCAN_BYTES } = require('../../intake/decision');
@@ -91,4 +93,27 @@ exports.rebuildLayer = mapAdminOnly(async (req, res) => {
   } catch (err) {
     return serverError(res, err, '[map] rebuild failed');
   }
+});
+
+exports.putLayerStyle = mapAdminOnly(async (req, res) => {
+  const layer = String((req.params && req.params.key) || '');
+  if (!settings.isListed(layer) || !settings.STYLED_LAYERS.includes(layer)) return res.status(404).json({ error: 'Layer not found.' });
+  const { error, style, classes } = parseStyle(req.body);
+  if (error) return res.status(400).json({ error });
+  try {
+    const descriptor = await mapLayers.readDescriptor(layer);
+    if (!descriptor) return res.status(404).json({ error: 'The layer has no load yet.' });
+    // A write under a live commit lease would fail that commit's own descriptor write.
+    if (descriptor.commitLoad && Date.parse(descriptor.commitLeaseUntil) > Date.now()) {
+      return res.status(409).json({ error: 'A load of the layer is committing. Try again in a few minutes.' });
+    }
+    await mapLayers.replaceDescriptor({ ...descriptor, style });
+  } catch (err) {
+    if (err.code === 412) return res.status(409).json({ error: 'The layer changed while saving. Try again.' });
+    return serverError(res, err, '[map] layer style write failed');
+  }
+  audit.auditEvent(req, { action: 'map.layer.style', targetType: 'mapLayer', targetId: layer, detail: { layer, classes } });
+  logger.info('[map] layer style stored', { layer, classes });
+  res.set('Cache-Control', NO_STORE);
+  return res.status(200).json({ layer, classes });
 });
