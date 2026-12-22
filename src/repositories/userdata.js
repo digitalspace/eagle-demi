@@ -2,8 +2,7 @@
 
 /**
  * Partitioned by `/userId`, id `<type>:<key>`, so a new stored type is a new id prefix, not a new
- * container. The partition is the IDIR username for the GET /me/data rows and the token `sub` for
- * centre and map rows.
+ * container. The partition is the token `sub`, or `key:<name>` for the /me rows of a registry key.
  */
 
 const cosmos = require('../db/cosmos-nosql');

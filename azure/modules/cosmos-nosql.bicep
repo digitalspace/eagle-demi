@@ -1244,7 +1244,8 @@ resource projectSummariesContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDat
   }
 }
 
-// Partitioned on the owner's IDIR username; the id carries the type (`lasso:<slug>`).
+// Partitioned on the owner's token `sub`, or `key:<name>` for a registry key; the id carries the
+// type (`lasso:<slug>`).
 resource userDataContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers@2024-11-15' = {
   parent: database
   name: 'userdata'

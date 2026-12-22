@@ -1,13 +1,14 @@
 'use strict';
 
 /**
- * Saved lassos, saved queries, prefs and the Workplans view. The partition key comes from the verified token, never
- * from a client `userId`. Reads are unaudited; every write leaves an audit row.
+ * Saved lassos, saved queries, prefs and the Workplans view. The partition key comes from the verified credential,
+ * never from a client `userId`. Reads are unaudited; every write leaves an audit row.
  */
 
 const userdata = require('../../repositories/userdata');
 const { logger } = require('../../utils/logger');
 const { serverError } = require('../../helpers/response');
+const { isRegistryIdentity } = require('../../helpers/auth');
 const { auditEvent } = require('../../utils/audit');
 const { PROJECT_ID } = require('./works-staff');
 
@@ -36,12 +37,17 @@ const VIEW_ID = 'workplans-view';
 const ACT_YEARS = [1996, 2002, 2018];
 const MAX_OPEN_PROJECTS = 1000;
 
-/** The owner, and the partition key. Lowercased so `createdBy` casing cannot split one user's rows. */
+/**
+ * The owner, and the partition key: a person's token `sub`, since two people can share a `preferred_username`.
+ * A registry key has no `sub` and keeps its `key:<name>`; the shared break-glass key owns nothing.
+ */
 function owner(req) {
-  return ((req.user && req.user.preferred_username) || '').toLowerCase();
+  const user = req.user || {};
+  if (isRegistryIdentity(user)) return user.preferred_username.toLowerCase();
+  return typeof user.sub === 'string' ? user.sub : '';
 }
 
-/** Every token with no username would share the '' partition, so each handler refuses it first. */
+/** Every credential with no owner would share the '' partition, so each handler refuses it first. */
 const NO_OWNER = { error: 'The token names no user.' };
 
 /** The stored key, derived from the name. Same rule for every named row here. */
