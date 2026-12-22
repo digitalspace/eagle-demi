@@ -1,8 +1,7 @@
 'use strict';
 
-// POST /admin/map/layers/:key/deliveries, POST /admin/map/layers/:key/rebuild and PUT
-// /admin/map/layers/:key/style, map admins only. A layer missing from ENRICHMENT_SOURCES answers 404
-// before anything is written.
+// Uploads, rebuilds and styles of a map layer, map admins only. A layer missing from
+// ENRICHMENT_SOURCES answers 404 before anything is written.
 
 const deliveries = require('../../map/deliveries');
 const mapLayers = require('../../repositories/map-layers');
