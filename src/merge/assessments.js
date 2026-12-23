@@ -207,6 +207,23 @@ const finiteOr = (value, fallback) => (Number.isFinite(value) ? value : fallback
 const bySequence = (a, b) => a.stageRank - b.stageRank || finiteOr(a.order, Infinity) - finiteOr(b.order, Infinity) ||
   (timeOf(a.startDate) ?? Infinity) - (timeOf(b.startDate) ?? Infinity) || 0;
 
+/**
+ * Staged phases in `compare` order. A phase with no stage goes before the first staged phase that starts
+ * later, else after the last dated phase, else after the undated staged ones; one with no date goes last.
+ */
+function placePhases(phases, compare) {
+  const sorted = [...phases].sort(compare);
+  const placed = sorted.filter(phase => phase.stage);
+  const unstaged = sorted.filter(phase => !phase.stage);
+  const start = (phase) => timeOf(phase.startDate);
+  for (const phase of unstaged.filter(one => start(one) !== null)) {
+    const next = placed.findIndex(one => start(one) > start(phase));
+    const end = placed.findLastIndex(one => start(one) !== null) + 1 || placed.length;
+    placed.splice(next < 0 ? end : next, 0, phase);
+  }
+  return [...placed, ...unstaged.filter(one => start(one) === null)];
+}
+
 const catalogDocument = (catalog, year, phase) => {
   const entry = entryForName(catalog, year, phase.name) ||
     phase.phaseIds.map(id => entryForEagleId(catalog, year, id)).find(Boolean);
@@ -248,7 +265,8 @@ function markStatus(phases, { catalog, year, currentPhase, completed }) {
   let at = phases.findIndex(phase => (entry && phase.catalogId === entry.catalogId) || phase.phaseIds.includes(id));
   if (at < 0) at = phases.findIndex(phase => phase.source !== 'documents' && phase.source !== 'eagle' && !completed.has(phase));
   const place = entry && { stageRank: stageRank(year, entry.stage ?? null), order: entry.order, startDate: null };
-  const split = at >= 0 ? at : place ? phases.filter(phase => bySequence(phase, place) <= 0).length : 0;
+  const after = place ? phases.findIndex(phase => phase.stage && bySequence(phase, place) > 0) : 0;
+  const split = at >= 0 ? at : after < 0 ? phases.length : after;
   phases.forEach((phase, index) => {
     if (index === at) phase.status = 'current';
     else if (phase.source === 'eagle') phase.status = 'undated';
@@ -266,7 +284,7 @@ function sequenceOf(year, { own, track, block, catalog, lists, currentPhase }) {
     return { entry, work: one.work };
   });
   const dated = datedPhases(year, documentEntries(year, own).map(phase => catalogDocument(catalog, year, phase)), workPhases);
-  const phases = [...dated, ...eagleEntries(catalog, year, block, lists, dated)].sort(bySequence);
+  const phases = placePhases([...dated, ...eagleEntries(catalog, year, block, lists, dated)], bySequence);
   return markStatus(phases, { catalog, year, currentPhase, completed });
 }
 
@@ -292,9 +310,9 @@ function deriveAssessments(row, { lists, previous, worksForDerive, catalog } = {
     const currentPhase = refOf(block.currentPhaseName, lists, before.currentPhase);
     const phases = catalog
       ? sequenceOf(year, { own, track: workPhasesIn(year), block, catalog, lists, currentPhase })
-      : datedPhases(year, documentEntries(year, own),
-        workPhasesIn(year).map(one => ({ entry: workEntry(year, one, stageRowFor(year, one.phase.name)), work: one.work })))
-        .sort((a, b) => a.stageRank - b.stageRank);
+      : placePhases(datedPhases(year, documentEntries(year, own),
+        workPhasesIn(year).map(one => ({ entry: workEntry(year, one, stageRowFor(year, one.phase.name)), work: one.work }))),
+      (a, b) => a.stageRank - b.stageRank);
 
     const transition = transitions.find(one => Number(one.fromYear) === year);
     return {

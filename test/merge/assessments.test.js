@@ -59,6 +59,36 @@ function sequenceWorks() {
   ] }];
 }
 
+const documentsPhase = (name, stage, day) => ({ legislationYear: 2018, stage, name, phaseIds: [],
+  startDate: `${day}T00:00:00.000Z`, endDate: null, documentCount: 1 });
+const trackPhase = (name, phaseCodeId, day, isCompleted) => ({ ...trackWorks()[0].phases[0], name, phaseCodeId, isCompleted,
+  startDate: day && `${day}T00:00:00.000Z`, endDate: null });
+
+/** The 2018 phases of a row with no Eagle current phase. */
+function phases2018({ documentPhases = [], track = [], block = {}, catalog = CATALOG }) {
+  const row = fx.only2018WithWorks();
+  delete row.currentPhaseName;
+  delete row.legislation_2018.currentPhaseName;
+  Object.assign(row.legislation_2018, block);
+  const worksForDerive = [{ ...trackWorks()[0], isActive: true, phases: track }];
+  return yearOf(deriveAssessments({ ...row, documentPhases }, { worksForDerive, catalog }), 2018).phases;
+}
+
+/** Cariboo's 2018 dates: Process Planning documents start before Readiness Decision ones. */
+const CARIBOO_2018 = Object.freeze({
+  documentPhases: [
+    documentsPhase('Early Engagement', 'Early Engagement', '2020-01-17'),
+    documentsPhase('Readiness Decision', 'Readiness Decision', '2020-10-30'),
+    documentsPhase('Process Planning', 'Process Planning', '2020-10-23'),
+    documentsPhase('Referral', 'Referral and Decision', '2023-08-14'),
+    documentsPhase('Project Designation', null, '2020-02-21')
+  ],
+  track: [trackPhase('Pre-EA (EAC Assessment)', 38, '2019-06-07', true)]
+});
+const CARIBOO_ORDER = ['Pre-EA (EAC Assessment)', 'Early Engagement', 'Project Designation', 'Readiness Decision',
+  'Process Planning', 'Referral'];
+const names = (phases) => phases.map(phase => phase.name);
+
 const sequenceOf = (row) => yearOf(deriveAssessments(row, { worksForDerive: sequenceWorks(), catalog: CATALOG }), 2018).phases;
 const statuses = (phases) => phases.map(phase => [phase.name, phase.source, phase.status]);
 
@@ -162,6 +192,10 @@ test('deriveAssessments', async (t) => {
     assert.deepStrictEqual(phases.map(phase => [phase.stage, phase.source]), [
       ['Early Engagement', 'track'], ['Readiness Decision', 'track'],
       ['Effects Assessment and Recommendation', 'documents']]);
+  });
+
+  await t.test('without a catalog a phase with no stage is placed the same way', () => {
+    assert.deepStrictEqual(names(phases2018({ ...CARIBOO_2018, catalog: null })), CARIBOO_ORDER);
   });
 
   await t.test('Cariboo 2002 has null decisionDate and transitionDate 2019-12-16', () => {
@@ -317,11 +351,11 @@ test('the phase sequence with a catalog', async (t) => {
   await t.test('Eagle history sits undated beside the dated phases, less those on a stage already dated', () => {
     assert.deepStrictEqual(statuses(sequenceOf(sequenceRow())), [
       ['Early Engagement', 'track', 'done'],
+      ['Pre-EA (EAC Assessment)', 'track', 'done'],
       ['Readiness Decision', 'track', 'done'],
       ['Process Planning', 'eagle', 'current'],
       ['Effects Assessment', 'documents', 'planned'],
-      ['Referral', 'track', 'planned'],
-      ['Pre-EA (EAC Assessment)', 'track', 'done']
+      ['Referral', 'track', 'planned']
     ]);
   });
 
@@ -341,7 +375,7 @@ test('the phase sequence with a catalog', async (t) => {
     const row = sequenceRow();
     delete row.currentPhaseName;
     delete row.legislation_2018.currentPhaseName;
-    assert.deepStrictEqual(statuses(sequenceOf(row)).slice(1, 3),
+    assert.deepStrictEqual(statuses(sequenceOf(row)).slice(2, 4),
       [['Readiness Decision', 'track', 'current'], ['Process Planning', 'eagle', 'undated']]);
   });
 
@@ -354,6 +388,48 @@ test('the phase sequence with a catalog', async (t) => {
     const derived = deriveAssessments(dated(fx.only2002(), fx.only2002Documents()), { catalog: CATALOG });
     assert.deepStrictEqual(statuses(yearOf(derived, 2002).phases),
       [['Pre-Application', 'eagle', 'undated'], ['Application Review', 'documents', 'done']]);
+  });
+
+  await t.test('a phase with no stage sits where its start date puts it, and staged phases with overlapping dates keep stage order', () => {
+    assert.deepStrictEqual(names(phases2018(CARIBOO_2018)), CARIBOO_ORDER);
+  });
+
+  await t.test('with no Eagle current phase and nothing completed, an earlier phase with no stage is current', () => {
+    const track = [trackPhase('Early Engagement', 11, '2024-04-01', false), trackPhase('Readiness Decision', 12, '2025-07-02', false),
+      trackPhase('Pre-EA (EAC Assessment)', 38, '2024-01-01', false)];
+    assert.deepStrictEqual(statuses(phases2018({ track })), [
+      ['Pre-EA (EAC Assessment)', 'track', 'current'],
+      ['Early Engagement', 'track', 'planned'],
+      ['Readiness Decision', 'track', 'planned']
+    ]);
+  });
+
+  await t.test('phases with no stage that start after every dated stage go before undated stages, one with no date last', () => {
+    const track = [trackPhase('No date', 90, null, true), { ...trackPhase('Later', 91, '2023-01-01', true), sortOrder: 1 },
+      { ...trackPhase('Late', 92, '2022-01-01', true), sortOrder: 2 }, trackPhase('Early Engagement', 11, '2020-01-01', true)];
+    assert.deepStrictEqual(names(phases2018({ track, block: { phaseHistory: [PLANNING] } })),
+      ['Early Engagement', 'Late', 'Later', 'Process Planning', 'No date']);
+  });
+
+  await t.test('a dated phase with no stage goes after the staged phases when none of them has a date', () => {
+    const block = { phaseHistory: [fx.PHASES.earlyEngagement.id, PLANNING] };
+    const documentPhases = [documentsPhase('Project Designation', null, '2020-06-01')];
+    assert.deepStrictEqual(names(phases2018({ documentPhases, block })), ['Early Engagement', 'Process Planning', 'Project Designation']);
+  });
+
+  await t.test('a phase with no stage after a current first phase is planned', () => {
+    const documentPhases = [documentsPhase('Early Engagement', 'Early Engagement', '2020-01-01'),
+      documentsPhase('Project Designation', null, '2020-06-01'), documentsPhase('Readiness Decision', 'Readiness Decision', '2020-10-01')];
+    const block = { currentPhaseName: { _id: fx.PHASES.earlyEngagement.id, name: 'Early Engagement' } };
+    assert.deepStrictEqual(phases2018({ documentPhases, block }).map(phase => [phase.name, phase.status]),
+      [['Early Engagement', 'current'], ['Project Designation', 'planned'], ['Readiness Decision', 'planned']]);
+  });
+
+  await t.test('a current phase on no listed phase counts the phases with no stage before its place as done', () => {
+    const documentPhases = CARIBOO_2018.documentPhases.filter(phase => phase.stage !== 'Process Planning');
+    const block = { currentPhaseName: { _id: PLANNING, name: 'Process Planning' } };
+    assert.deepStrictEqual(phases2018({ documentPhases, block }).map(phase => [phase.name, phase.status]), [
+      ['Early Engagement', 'done'], ['Project Designation', 'done'], ['Readiness Decision', 'done'], ['Referral', 'planned']]);
   });
 
   await t.test('a dial on works keeps worksForDerive out of assessments and activeWork', () => {
