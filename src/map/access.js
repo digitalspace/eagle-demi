@@ -15,11 +15,11 @@ const MAP_APP = 'epic_map';
 const CONSULTATION_LEVEL = 1;
 
 /** Direct groups of a Keycloak user; none for a key caller, an unconfigured read client or a failed read. */
-async function groupsOf(user) {
+async function groupsOf(user, { fresh }) {
   const sub = String((user && user.sub) || '');
   if (!kc.KEYCLOAK_ID.test(sub) || !kc.isConfigured('read')) return [];
   try {
-    return await kc.userGroups(sub);
+    return await (fresh ? kc.userGroups(sub) : kc.recentUserGroups(sub));
   } catch (err) {
     // A failed read hides consultation areas; the base map still loads.
     logger.warn('[demi-api] map access group read failed; no map level', { error: err.message, stack: err.stack });
@@ -30,9 +30,12 @@ async function groupsOf(user) {
 /** The group half of the consultation rule; reading the areas also takes an IDIR sign-in. */
 const inConsultationGroup = ({ level, admin }) => admin || level >= CONSULTATION_LEVEL;
 
-/** `{ level, consultation, admin }` for the caller. Only `consultation` opens consultation areas. Never rejects. */
-async function mapAccessOf(req) {
-  const groups = await groupsOf(req.user);
+/**
+ * `{ level, consultation, admin }` for the caller. Only `consultation` opens consultation areas. Never rejects.
+ * The groups may be 60 s old, which is for viewing only; `fresh` asks Keycloak now.
+ */
+async function mapAccessOf(req, { fresh = false } = {}) {
+  const groups = await groupsOf(req.user, { fresh });
   const entry = appLevels(groups)[MAP_APP];
   const level = entry ? entry.level : 0;
   const admin = canAdminApp(groups, MAP_APP) || resolveAccess(req).roles.includes('sysadmin');
@@ -41,7 +44,7 @@ async function mapAccessOf(req) {
 
 /** Guard for the admin map routes; mount after authMiddleware. */
 async function requireMapAdmin(req, res, next) {
-  if (!(await mapAccessOf(req)).admin) {
+  if (!(await mapAccessOf(req, { fresh: true })).admin) {
     return res.status(403).json({ error: 'Forbidden. Only a map admin may do this.' });
   }
   return next();

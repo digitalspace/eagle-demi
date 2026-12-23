@@ -30,7 +30,8 @@ async function listForMap(access) {
     access,
     partitionField: PARTITION_FIELD,
     criteria: [eq('isActive', true, '@isActive'), isDefinedAndNotNull('centroid.type')],
-    select: `TOP ${MAP_CAP + 1} ${feedSelect(access)}`
+    // No TOP: the SDK runs a cross-partition TOP in pages of 10 rows, one round trip each.
+    select: feedSelect(access)
   });
   const rows = await fetchAll(CONTAINER, spec);
   if (rows.length > MAP_CAP) throw new Error(`[project-map] more than ${MAP_CAP} projects match the map feed`);

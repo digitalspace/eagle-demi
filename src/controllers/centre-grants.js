@@ -115,6 +115,7 @@ async function removeAppGroups(sub, userId, app, keepId = null) {
   for (const group of removable) {
     await keycloakManage.removeUserFromGroup(userId, group.id);
     keycloakAdmin.forgetGroupMembers(group.id);
+    keycloakAdmin.forgetUserGroups(userId);
   }
   return removable.map(group => group.name);
 }
@@ -200,6 +201,7 @@ async function writeGrant(req, { sub, userId, user, app, level, request, decided
       detail.removed = await removeAppGroups(sub, userId, app, level.id);
       await keycloakManage.addUserToGroup(userId, level.id);
       keycloakAdmin.forgetGroupMembers(level.id);
+      keycloakAdmin.forgetUserGroups(userId);
       // A second pass drops a group a concurrent grant added between the first read and the add.
       detail.removed.push(...await removeAppGroups(sub, userId, app, level.id));
       // Two grants at once can each remove the other's level in their second pass.

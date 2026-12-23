@@ -38,7 +38,7 @@ function world(t, { groups = [], projects = [{ id: 'p1', read: ['staff'] }], row
   const held = config.enrichmentSources;
   config.enrichmentSources = [FOOTPRINTS, AREAS];
   t.after(() => { config.enrichmentSources = held; });
-  t.mock.method(kc, 'userGroups', async () => groups);
+  t.mock.method(kc, 'recentUserGroups', async () => groups);
   const audits = [];
   t.mock.method(audit, 'auditEvent', (req, event) => audits.push(event));
   const store = mapStore(t, { projects });

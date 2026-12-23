@@ -12,6 +12,8 @@ const json = (body, status = 200) => new Response(JSON.stringify(body), { status
 const USER = '0b0b0b0b-0000-4000-8000-000000000001';
 const TRACK = '0b0b0b0b-0000-4000-8000-00000000000a';
 const ADMINS = '0b0b0b0b-0000-4000-8000-00000000000b';
+const OTHER_USER = '0b0b0b0b-0000-4000-8000-000000000002';
+const groupsPath = id => `/users/${id}/groups?briefRepresentation=false`;
 
 /**
  * A fake Keycloak: token mints answer `expires_in` 300 and are counted, admin paths answer from
@@ -21,6 +23,7 @@ function fakeKeycloak(t, routes, { expiresIn = 300, tokenBody } = {}) {
   useEnv(t, { DEMI_CENTRE_KC_READ_CLIENT_ID: 'demi-centre-read', DEMI_CENTRE_KC_READ_CLIENT_SECRET: 'test-only' });
   const seen = { mints: 0, admin: [], adminInits: [] };
   let clock = 1_000_000;
+  const cache = new Map();
   const fetch = async (url, init) => {
     if (url.endsWith('/protocol/openid-connect/token')) {
       seen.mints += 1;
@@ -32,8 +35,8 @@ function fakeKeycloak(t, routes, { expiresIn = 300, tokenBody } = {}) {
     const route = routes[path];
     return route ? route() : json({ error: 'not found' }, 404);
   };
-  const kc = createKeycloakAdmin({ fetch, now: () => clock });
-  return { kc, seen, advance: ms => { clock += ms; } };
+  const kc = createKeycloakAdmin({ fetch, now: () => clock, cache });
+  return { kc, seen, cache, advance: ms => { clock += ms; } };
 }
 
 test('a 401 re-mints the token once, then fails with that status', async (t) => {
@@ -135,6 +138,61 @@ test('forgetting a group drops its cached members', async (t) => {
   kc.forgetGroupMembers(ADMINS);
   await kc.groupMembers(ADMINS);
   assert.strictEqual(seen.admin.filter(p => p === MEMBERS).length, 2);
+});
+
+test('a person\'s kept groups answer for 60 s, then Keycloak is asked again', async (t) => {
+  const { kc, seen, advance } = fakeKeycloak(t, { [groupsPath(USER)]: () => json([{ path: '/MAP/ADMIN' }]) });
+  await kc.recentUserGroups(USER);
+  advance(59_000);
+  assert.deepStrictEqual((await kc.recentUserGroups(USER)).map(g => g.path), ['/MAP/ADMIN']);
+  assert.strictEqual(seen.admin.length, 1);
+  advance(2_000);
+  await kc.recentUserGroups(USER);
+  assert.strictEqual(seen.admin.length, 2);
+});
+
+test('a fresh group read asks Keycloak even when an answer is kept', async (t) => {
+  let groups = [{ path: '/MAP/ADMIN' }];
+  const { kc } = fakeKeycloak(t, { [groupsPath(USER)]: () => json(groups) });
+  await kc.recentUserGroups(USER);
+  groups = [];
+  assert.deepStrictEqual(await kc.userGroups(USER), []);
+});
+
+test('two people never share kept groups', async (t) => {
+  const { kc } = fakeKeycloak(t, {
+    [groupsPath(USER)]: () => json([{ path: '/MAP/ADMIN' }]),
+    [groupsPath(OTHER_USER)]: () => json([{ path: '/TRACK/USER' }])
+  });
+  await kc.recentUserGroups(USER);
+  assert.deepStrictEqual((await kc.recentUserGroups(OTHER_USER)).map(g => g.path), ['/TRACK/USER']);
+});
+
+test('a failed group read is not kept', async (t) => {
+  t.mock.method(logger, 'error', () => {});
+  let status = 503;
+  const { kc } = fakeKeycloak(t, { [groupsPath(USER)]: () => json([{ path: '/MAP/ADMIN' }], status) });
+  await assert.rejects(kc.recentUserGroups(USER));
+  status = 200;
+  assert.deepStrictEqual((await kc.recentUserGroups(USER)).map(g => g.path), ['/MAP/ADMIN']);
+});
+
+test('forgetting a user drops their kept groups and nobody else\'s', async (t) => {
+  const { kc, seen } = fakeKeycloak(t, { [groupsPath(USER)]: () => json([]), [groupsPath(OTHER_USER)]: () => json([]) });
+  await kc.recentUserGroups(USER);
+  await kc.recentUserGroups(OTHER_USER);
+  kc.forgetUserGroups(USER);
+  await kc.recentUserGroups(USER);
+  await kc.recentUserGroups(OTHER_USER);
+  assert.deepStrictEqual(seen.admin, [groupsPath(USER), groupsPath(OTHER_USER), groupsPath(USER)]);
+});
+
+test('keeping one person\'s groups deletes the expired answers of others', async (t) => {
+  const { kc, cache, advance } = fakeKeycloak(t, { [groupsPath(USER)]: () => json([]), [groupsPath(OTHER_USER)]: () => json([]) });
+  await kc.recentUserGroups(USER);
+  advance(60_000);
+  await kc.recentUserGroups(OTHER_USER);
+  assert.deepStrictEqual([...cache.keys()], [`user-groups:${OTHER_USER}`]);
 });
 
 test('an id that is not a Keycloak id never reaches a URL', async (t) => {

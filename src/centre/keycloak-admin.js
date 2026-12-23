@@ -20,6 +20,9 @@ const USER_SEARCH_MAX = 2000;
 const CHILDREN_MAX = 100;
 // Short, so a membership change made outside DEMI shows within a minute.
 const MEMBERS_CACHE_MS = 60 * 1000;
+// A person removed from a group can still pass view checks for this long. A tile link GET /map/layers
+// gives them in that time works for 60 minutes (READ_LINK_SECONDS in src/map/tile-grants.js).
+const USER_GROUPS_CACHE_MS = 60 * 1000;
 
 // Keycloak mints user and group ids as UUIDs. encodeURIComponent leaves '.' and '..' alone, so the
 // shape check is what keeps caller text from moving a path.
@@ -47,10 +50,9 @@ const isConfigured = kind => Boolean(credentials(kind).clientId);
 
 const enc = encodeURIComponent;
 
-/** One instance per process; tests build their own with a fake `fetch` and clock. */
-function createKeycloakAdmin({ fetch = (...args) => globalThis.fetch(...args), now = () => Date.now() } = {}) {
+/** One instance per process; tests build their own with a fake `fetch`, clock and cache. */
+function createKeycloakAdmin({ fetch = (...args) => globalThis.fetch(...args), now = () => Date.now(), cache = new Map() } = {}) {
   const tokens = new Map();
-  const cache = new Map();
 
   function failure(op, status, cause) {
     const line = `centre keycloak ${op} failed status=${status}`;
@@ -108,9 +110,8 @@ function createKeycloakAdmin({ fetch = (...args) => globalThis.fetch(...args), n
     // The realm can end a cached token early; mint once more, then a 401 is real.
     if (res.status === 401) res = await send(true);
     if (allow404 && res.status === 404) return null;
-    // A 403 here is the realm refusing the service account, never the caller: the caller's own
-    // authorization was settled before this call. Naming the grant turns an opaque 403 into the one
-    // thing it can be - see src/centre/keycloak-grants.js.
+    // A 403 here is the realm refusing the service account, never the caller, who was checked earlier.
+    // src/centre/keycloak-grants.js names the missing grant.
     if (res.status === 403) throw failure(op, 403, missingGrant(kind));
     if (!res.ok) throw failure(op, res.status);
     return res.status === 204 ? null : res.json();
@@ -120,7 +121,11 @@ function createKeycloakAdmin({ fetch = (...args) => globalThis.fetch(...args), n
     const hit = cache.get(key);
     if (hit && hit.expiresAt > now()) return hit.value;
     const value = await load();
-    if (value !== null) cache.set(key, { value, expiresAt: now() + ms });
+    if (value !== null) {
+      // Per-person keys would otherwise pile up for the life of the process.
+      for (const [heldKey, held] of cache) if (held.expiresAt <= now()) cache.delete(heldKey);
+      cache.set(key, { value, expiresAt: now() + ms });
+    }
     return value;
   }
 
@@ -134,6 +139,15 @@ function createKeycloakAdmin({ fetch = (...args) => globalThis.fetch(...args), n
 
   /** The groups the user is a direct member of, with attributes (level, display_name, hide_in_centre). */
   const userGroups = async sub => read('user-groups', `/users/${keycloakId('user id', sub)}/groups?briefRepresentation=false`);
+
+  /** `userGroups` kept 60 s per user, for what a person may view. A check that guards a write or a grant uses `userGroups`. */
+  const recentUserGroups = async sub => cached(`user-groups:${sub}`, () => userGroups(sub), USER_GROUPS_CACHE_MS);
+
+  /**
+   * Call after adding the user to a group or removing them from one. Drops their kept groups on this instance
+   * only, and a read already under way can still store the old groups for up to 60 s.
+   */
+  const forgetUserGroups = (sub) => { cache.delete(`user-groups:${sub}`); };
 
   /** A top-level app group with `subGroups` holding its children with attributes; cached 300 s. A missing group rejects with status 404. */
   const appGroup = name => cached(`group:${name}`, async () => {
@@ -160,7 +174,9 @@ function createKeycloakAdmin({ fetch = (...args) => globalThis.fetch(...args), n
   /** Drops the cached members of a group; call it after adding or removing a member. */
   const forgetGroupMembers = groupId => { cache.delete(`members:${groupId}`); };
 
-  return { clientToken, adminCall, userGroups, appGroup, searchUsers, getUser, groupMembers, forgetGroupMembers };
+  return {
+    clientToken, adminCall, userGroups, recentUserGroups, forgetUserGroups, appGroup, searchUsers, getUser, groupMembers, forgetGroupMembers
+  };
 }
 
 module.exports = { KEYCLOAK_ID, keycloakId, isConfigured, createKeycloakAdmin, ...createKeycloakAdmin() };

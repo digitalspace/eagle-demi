@@ -98,7 +98,7 @@ exports.me = async (req, res) => {
   let adminApps = [];
   if (kc.isConfigured('read')) {
     try {
-      groups = await kc.userGroups(String(user.sub));
+      groups = await kc.recentUserGroups(String(user.sub));
       // canAdminApp counts the DST admin as admin of every app, which adminApps() alone does not.
       adminApps = APPS.filter(app => model.canAdminApp(groups, app.name)).map(app => app.name);
     } catch (err) {
