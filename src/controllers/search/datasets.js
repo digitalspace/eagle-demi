@@ -15,7 +15,9 @@ const {
   stripLimit
 } = require('./params');
 const { cosmosRows, updateResults, notificationRows, commentRows } = require('./cosmos-rows');
-const { openPeriods, periodKeywords, periodList, periodSortDropped, periodRows } = require('./periods');
+const {
+  openPeriods, periodKeywords, periodList, periodSortDropped, periodRows, readableParentIds
+} = require('./periods');
 
 /**
  * The Cosmos-backed `/search` datasets, each answering `{searchResults, count}`. `applied` names the
@@ -68,6 +70,11 @@ const COSMOS_DATASETS = {
       };
     }
 
+    // Every row of one partition shares the parent, so one the caller cannot read empties page and count.
+    const readable = await readableParentIds(access, [String(projectId)]);
+    if (readable && readable.length === 0) {
+      return { searchResults: [], count: 0, applied: ['project'], sortDropped };
+    }
     const [rows, count] = await Promise.all([
       commentPeriodsRepo.listByProject(projectId, access, { pageNum, pageSize, sortBy }),
       commentPeriodsRepo.countByProject(projectId, access)

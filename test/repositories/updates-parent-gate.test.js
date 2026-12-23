@@ -85,6 +85,27 @@ test('the list gate caches parent rows per process', async (t) => {
     assert.deepStrictEqual(await updates.hiddenParentIds(anonymous()), ['e-note']);
   });
 
+  await t.test('a hidden project with no Eagle id adds no id: Updates hold Eagle ids', async () => {
+    scans(t, { projects: [{ id: '300', read: PRIVATE }, { id: '301', eagleId: null, read: PRIVATE }] });
+
+    assert.deepStrictEqual(await updates.hiddenParentIds(anonymous()), []);
+  });
+
+  await t.test('a public DEMI-created notification wins its Eagle id over a private project carrying it', async () => {
+    scans(t, {
+      projects: [{ id: '353', eagleId: 'e-note', read: PRIVATE }],
+      notifications: [{ id: 'n-1', eagleId: 'e-note', read: PUBLIC }]
+    });
+
+    assert.deepStrictEqual(await updates.hiddenParentIds(anonymous()), []);
+  });
+
+  await t.test('a closed notification does not hide the Eagle id a public one is stored under', async () => {
+    scans(t, { notifications: [{ id: 'n-1', eagleId: 'e-note', read: PRIVATE }, { id: 'e-note', eagleId: 'e-note', read: PUBLIC }] });
+
+    assert.deepStrictEqual(await updates.hiddenParentIds(anonymous()), ['n-1']);
+  });
+
   await t.test('a failed read is not cached', async () => {
     let calls = 0;
     t.mock.method(cosmos, 'query', async () => {
@@ -107,7 +128,10 @@ test('a point read checks its own parent, not the scan', async (t) => {
   /** One stored Update; any whole-container parent scan fails the case. */
   function stored(t) {
     t.mock.method(cosmos, 'readItem', async (container, id) => (container === updates.CONTAINER && id === 'u1' ? { ...row } : null));
-    t.mock.method(cosmos, 'query', async (container) => { throw new Error(`scanned ${container}`); });
+    t.mock.method(cosmos, 'query', async (container, spec) => {
+      if (!/ WHERE c\.eagleId = @eagleId /.test(spec.query)) throw new Error(`scanned ${container}`);
+      return { items: [] };
+    });
   }
 
   await t.test('under a public project, the row', async () => {

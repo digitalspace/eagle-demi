@@ -186,13 +186,13 @@ test('GET /search?dataset=CommentPeriod', async (t) => {
   });
 
   await t.test('a period under a notification this caller cannot see is withheld', async () => {
-    // The lookup is ACL-enforcing on the notification too, and a period row that survived the
-    // period ACL must not reach a caller who may not read its parent.
+    // A period row that survived its own ACL must not reach a caller who may not read its parent.
     stubCosmos(t, { notifications: [], commentPeriods: [periodRow({ projectId: 'PN1' })] });
 
     const { body } = await get('/api/search?dataset=CommentPeriod&and%5Bproject%5D=PN1');
 
     assert.deepStrictEqual(body[0].searchResults, []);
+    assert.strictEqual(body[0].count, 0, 'the total counts no row the page withholds');
   });
 
   await t.test('and[_id] fetches one period', async () => {
@@ -370,7 +370,7 @@ test('GET /search?dataset=RecentActivity', async (t) => {
       ['Project 0', 'Project 1', 'Project 2']);
 
     // The parent gate's one whole-container read aside, which is per request, not per row.
-    const projectSpecs = specsFor(seen, 'projects').filter(spec => !/c\.read FROM c WHERE IS_DEFINED/.test(spec.query));
+    const projectSpecs = specsFor(seen, 'projects').filter((_, i, all) => i !== all.findIndex(spec => /^SELECT c\.id, c\.eagleId, c\.read FROM c$/.test(spec.query)));
     assert.strictEqual(projectSpecs.length, 1, 'one batched read, not one per row');
     assert.match(projectSpecs[0].query, /c\.eagleId IN \(@eid0, @eid1, @eid2\)/);
     assert.match(projectSpecs[0].query, /SELECT c\.id, c\.name, c\.eagleId, c\.address, c\.vis FROM/,

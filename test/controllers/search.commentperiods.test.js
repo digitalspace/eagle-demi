@@ -17,6 +17,10 @@ const {
 const OPEN = '/api/search?dataset=CommentPeriod&and%5Bstatus%5D=open';
 const LIST = '/api/search?dataset=CommentPeriod';
 
+/** The period reads and counts, in order, without the parent-id lookup an unscoped list makes first. */
+const periodSpecs = (seen) =>
+  specsFor(seen, 'commentPeriods').filter(spec => !/^SELECT DISTINCT VALUE c\.projectId /.test(spec.query));
+
 /** `days` from now, as the mirror stores a date. */
 const daysOut = (days) => new Date(Date.now() + days * 86400000).toISOString();
 
@@ -98,7 +102,7 @@ test('GET /search?dataset=CommentPeriod&and[status]=open', async (t) => {
     const { status } = await get(OPEN);
 
     assert.strictEqual(status, 200);
-    const [read] = specsFor(seen, 'commentPeriods');
+    const [read] = periodSpecs(seen);
     assert.deepStrictEqual(applyOpenPredicate(read, STATE_ROWS).map(r => r.id), [PERIOD_EAGLE_ID],
       'a period that has not started, and one that has closed, are both outside the window');
     // Soonest to close first: the rail's whole ordering claim, and a key `SORTABLE` already allows.
@@ -122,7 +126,7 @@ test('GET /search?dataset=CommentPeriod&and[status]=open', async (t) => {
 
     await get(OPEN);
 
-    const specs = specsFor(seen, 'commentPeriods');
+    const specs = periodSpecs(seen);
     assert.strictEqual(specs.length, 2, 'the list and the count are two reads');
     for (const spec of specs) {
       assert.ok(boundValues(spec).includes('public'),
@@ -142,14 +146,14 @@ test('GET /search?dataset=CommentPeriod&and[status]=open', async (t) => {
 
     const anon = stubPeriods(t, rows);
     await get(OPEN);
-    const anonAcl = boundValues(specsFor(anon, 'commentPeriods')[0]);
+    const anonAcl = boundValues(periodSpecs(anon)[0]);
     t.mock.restoreAll();
 
     const staff = stubPeriods(t, rows);
     const staffRes = await getAsStaff(t, OPEN);
 
     assert.strictEqual(staffRes.status, 200);
-    const staffAcl = boundValues(specsFor(staff, 'commentPeriods')[0]);
+    const staffAcl = boundValues(periodSpecs(staff)[0]);
     assert.ok(anonAcl.includes('public'), 'the anonymous read asks for public rows');
     assert.ok(!anonAcl.includes('staff'),
       'and must not carry a role it did not present — that is the whole isolation');
@@ -170,7 +174,7 @@ test('GET /search?dataset=CommentPeriod&and[status]=open', async (t) => {
     assert.strictEqual(body[0].count, 1);
     assert.strictEqual(body[0].meta[0].searchResultsTotal, 1);
 
-    const specs = specsFor(seen, 'commentPeriods');
+    const specs = periodSpecs(seen);
     const openRead = specs.find(s => /dateStarted/.test(s.query));
     const count = specs.find(s => /COUNT\(1\)/.test(s.query));
     assert.match(count.query, /\(\(c\.dateCompleted < @now AND NOT .*\)\) AND \(c\.dateCompleted >= @since\)$/);
@@ -277,7 +281,7 @@ test('GET /search?dataset=CommentPeriod&and[status]=open', async (t) => {
 
     assert.strictEqual(status, 400);
     assert.match(body.error, /and\[status\] must be one of open, upcoming, closed/);
-    assert.deepStrictEqual(specsFor(seen, 'commentPeriods'), [],
+    assert.deepStrictEqual(periodSpecs(seen), [],
       'and it is refused before any read is made');
   });
 
@@ -300,8 +304,30 @@ test('GET /search?dataset=CommentPeriod with no project lists every period', asy
     assert.strictEqual(status, 200);
     assert.deepStrictEqual(body[0].searchResults.map(r => r._id), ['CP-c', 'CP-d']);
     assert.strictEqual(body[0].meta[0].searchResultsTotal, 9);
-    const read = seen.find(s => s.container === 'commentPeriods' && !/COUNT\(1\)/.test(s.spec.query));
+    const read = seen.find(s => s.container === 'commentPeriods' && /OFFSET @skip/.test(s.spec.query));
     assert.strictEqual(read.options.partitionKey, undefined, 'no project, so no partition');
+  });
+
+  // A period whose parent the caller cannot read (unpublished, or gone) is left out by the read
+  // itself, so the total is every row the pages send and no page comes back short.
+  await t.test('a period under a parent the public cannot read is neither paged nor counted', async () => {
+    const hidden = periodRow({ id: 'CP-hidden', eagleId: 'CP-hidden', projectId: '999' });
+    stubPeriods(t, [hidden, ...ROWS]);
+
+    const { body } = await get(`${LIST}&pageNum=0&pageSize=2`);
+
+    assert.deepStrictEqual(body[0].searchResults.map(r => r._id), ['CP-a', 'CP-b'], 'a full page');
+    assert.strictEqual(body[0].count, ROWS.length);
+  });
+
+  await t.test('staff still page and count a period whose parent does not resolve', async () => {
+    const hidden = periodRow({ id: 'CP-hidden', eagleId: 'CP-hidden', projectId: '999' });
+    stubPeriods(t, [hidden, ...ROWS]);
+
+    const { body } = await getAsStaff(t, `${LIST}&pageNum=0&pageSize=2`, ['sysadmin']);
+
+    assert.deepStrictEqual(body[0].searchResults.map(r => r._id), ['CP-hidden', 'CP-a']);
+    assert.strictEqual(body[0].count, ROWS.length + 1);
   });
 
   await t.test('rows carry their Eagle project id and project name', async () => {
@@ -328,11 +354,11 @@ test('GET /search?dataset=CommentPeriod with no project lists every period', asy
   await t.test('the anonymous ACL reaches the list and the count, and staff widens it', async () => {
     const anon = stubPeriods(t, ROWS);
     await get(LIST);
-    const [anonRead, anonCount] = specsFor(anon, 'commentPeriods');
+    const [anonRead, anonCount] = periodSpecs(anon);
     t.mock.restoreAll();
     const staff = stubPeriods(t, ROWS);
     await getAsStaff(t, LIST);
-    const [staffRead] = specsFor(staff, 'commentPeriods');
+    const [staffRead] = periodSpecs(staff);
 
     assert.ok(boundValues(anonRead).includes('public'));
     assert.ok(!boundValues(anonRead).includes('staff'), 'no role the caller did not present');
@@ -353,7 +379,7 @@ test('GET /search?dataset=CommentPeriod with no project lists every period', asy
     const { status } = await get(`${LIST}&keywords=%22WIND%22`);
 
     assert.strictEqual(status, 200);
-    const [read, count] = specsFor(seen, 'commentPeriods');
+    const [read, count] = periodSpecs(seen);
     assert.deepStrictEqual(bound(read)['@keywordProjects'], ['207'], 'only the project named "wind"');
     assert.deepStrictEqual(applyKeywordPredicate(read, rows).map(r => r.id),
       [PERIOD_EAGLE_ID, 'CP-label'],
@@ -371,8 +397,8 @@ test('GET /search?dataset=CommentPeriod with no project lists every period', asy
 
     let seen = stubCosmos(t, { projects: [PROJECT_ROW], commentPeriods: rows });
     await get(`${LIST}&keywords=wind`);
-    assert.strictEqual(specsFor(seen, 'commentPeriods').length, 2, 'the page and its count');
-    for (const spec of specsFor(seen, 'commentPeriods')) {
+    assert.strictEqual(periodSpecs(seen).length, 2, 'the page and its count');
+    for (const spec of periodSpecs(seen)) {
       assert.deepStrictEqual(bound(spec)['@keywordProjects'], ['207']);
       assert.deepStrictEqual(applyKeywordPredicate(spec, rows).map(r => r.id), [], 'anonymous, level 4');
     }
@@ -380,8 +406,8 @@ test('GET /search?dataset=CommentPeriod with no project lists every period', asy
     t.mock.restoreAll();
     seen = stubCosmos(t, { projects: [PROJECT_ROW], commentPeriods: rows });
     await getAsStaff(t, `${LIST}&keywords=wind`);
-    assert.strictEqual(specsFor(seen, 'commentPeriods').length, 2, 'the page and its count');
-    for (const spec of specsFor(seen, 'commentPeriods')) {
+    assert.strictEqual(periodSpecs(seen).length, 2, 'the page and its count');
+    for (const spec of periodSpecs(seen)) {
       assert.deepStrictEqual(applyKeywordPredicate(spec, rows, 2).map(r => r.id), ['CP-hidden-label', 'CP-hidden-link'],
         'staff, level 2');
     }
@@ -406,7 +432,7 @@ test('GET /search?dataset=CommentPeriod with no project lists every period', asy
       const res = await get(`${LIST}&and%5Bstatus%5D=${status}`);
 
       assert.strictEqual(res.status, 200);
-      const [read, count] = specsFor(seen, 'commentPeriods');
+      const [read, count] = periodSpecs(seen);
       assert.deepStrictEqual(applyStatusPredicate(read, rows).map(r => r.id), expected);
       assert.deepStrictEqual(applyStatusPredicate(count, rows).map(r => r.id), expected);
       assert.strictEqual(res.body[0].meta[0].dropped, undefined, 'status is applied, not dropped');
@@ -423,7 +449,7 @@ test('GET /search?dataset=CommentPeriod with no project lists every period', asy
 
   /** The list read and count, each narrowed to open periods matching `wind`, as Cosmos would. */
   function assertOpenKeywordList(seen) {
-    const [read, count] = specsFor(seen, 'commentPeriods');
+    const [read, count] = periodSpecs(seen);
     for (const spec of [read, count]) {
       assert.deepStrictEqual(
         applyKeywordPredicate(spec, applyOpenPredicate(spec, TAB_ROWS)).map(r => r.id),
@@ -451,7 +477,7 @@ test('GET /search?dataset=CommentPeriod with no project lists every period', asy
 
     const { body } = await get(`${OPEN}&sortBy=-dateStarted`);
 
-    const [read] = specsFor(seen, 'commentPeriods');
+    const [read] = periodSpecs(seen);
     assert.deepStrictEqual(applyOpenPredicate(read, TAB_ROWS).map(r => r.id),
       [PERIOD_EAGLE_ID, 'CP-open-label', 'CP-open-other']);
     assert.strictEqual(body[0].meta[0].searchResultsTotal, 9);
@@ -486,7 +512,7 @@ test('GET /search?dataset=CommentPeriod with no project lists every period', asy
 
       await get(`${LIST}${sortBy}&pageNum=1&pageSize=2`);
 
-      const [read] = specsFor(seen, 'commentPeriods');
+      const [read] = periodSpecs(seen);
       assert.deepStrictEqual(pageOf(read, SORT_ROWS).map(r => r.id), page);
     });
   }
@@ -502,10 +528,18 @@ test('GET /search/counts carries a CommentPeriod total', async (t) => {
 
     assert.strictEqual(status, 200);
     assert.strictEqual(body[0].counts.CommentPeriod, 6);
-    const [count] = specsFor(seen, 'commentPeriods');
+    const [count] = periodSpecs(seen);
     assert.match(count.query, /COUNT\(1\)/);
     assert.ok(boundValues(count).includes('public'));
     assert.deepStrictEqual(applyKeywordPredicate(count, [OPEN_NOW]).map(r => r.id), [PERIOD_EAGLE_ID]);
+  });
+
+  await t.test('it leaves out a period whose parent the public cannot read, as the list does', async () => {
+    stubPeriods(t, [OPEN_NOW, periodRow({ id: 'CP-hidden', eagleId: 'CP-hidden', projectId: '999' })]);
+
+    const { body } = await get('/api/search/counts?datasets=CommentPeriod');
+
+    assert.strictEqual(body[0].counts.CommentPeriod, 1);
   });
 });
 
@@ -528,7 +562,7 @@ test('the unscoped CommentPeriod list: paging, limits and routing', async (t) =>
     assert.strictEqual(body[0].searchResults[0]._id, 'CP-1100');
     assert.strictEqual(body[0].searchResults[99]._id, 'CP-1199');
     assert.strictEqual(body[0].meta[0].searchResultsTotal, 1200);
-    const [read] = specsFor(seen, 'commentPeriods');
+    const [read] = periodSpecs(seen);
     assert.deepStrictEqual([bound(read)['@skip'], bound(read)['@size']], [1100, 100]);
   });
 
@@ -546,7 +580,7 @@ test('the unscoped CommentPeriod list: paging, limits and routing', async (t) =>
 
     const { body } = await getAsStaff(t, `${LIST}&pageSize=2000`);
 
-    assert.strictEqual(bound(specsFor(seen, 'commentPeriods')[0])['@size'], 1000);
+    assert.strictEqual(bound(periodSpecs(seen)[0])['@size'], 1000);
     assert.strictEqual(body[0].searchResults.length, 1000);
   });
 
@@ -556,7 +590,7 @@ test('the unscoped CommentPeriod list: paging, limits and routing', async (t) =>
     const over = await get(`${LIST}&pageSize=101`);
     assert.strictEqual(over.status, 400);
     assert.match(over.body.error, /pageSize above 100 requires an authenticated request/);
-    assert.deepStrictEqual(specsFor(seen, 'commentPeriods'), [], 'refused before any read');
+    assert.deepStrictEqual(periodSpecs(seen), [], 'refused before any read');
 
     const atCap = await get(`${LIST}&pageSize=100`);
     assert.strictEqual(atCap.status, 200);
@@ -574,7 +608,7 @@ test('the unscoped CommentPeriod list: paging, limits and routing', async (t) =>
 
     await get(LIST);
 
-    const [read, count] = specsFor(seen, 'commentPeriods');
+    const [read, count] = periodSpecs(seen);
     for (const spec of [read, count]) {
       assert.match(spec.query, /NOT \(IS_BOOL\(c\.isDeleted\) AND c\.isDeleted = true\)/);
     }
@@ -585,7 +619,7 @@ test('the unscoped CommentPeriod list: paging, limits and routing', async (t) =>
 
     const { body } = await get(`${OPEN}&pageNum=1&pageSize=2`);
 
-    const [read] = specsFor(seen, 'commentPeriods');
+    const [read] = periodSpecs(seen);
     assert.deepStrictEqual([bound(read)['@skip'], bound(read)['@size']], [2, 2]);
     assert.ok(!('closedCount' in body[0]), 'the rail count belongs to the rail read only');
   });
@@ -604,7 +638,7 @@ test('the unscoped CommentPeriod list: paging, limits and routing', async (t) =>
 
     await get(`${LIST}&q=wind`);
 
-    assert.strictEqual(bound(specsFor(seen, 'commentPeriods')[0])['@keywords'], 'wind');
+    assert.strictEqual(bound(periodSpecs(seen)[0])['@keywords'], 'wind');
   });
 
   await t.test('a one-character keyword matches labels only, with no project-name read', async () => {
@@ -613,7 +647,7 @@ test('the unscoped CommentPeriod list: paging, limits and routing', async (t) =>
     await get(`${LIST}&keywords=w`);
 
     assert.deepStrictEqual(specsFor(seen, 'projects').filter(s => /CONTAINS\(c\.name/.test(s.query)), []);
-    const [read] = specsFor(seen, 'commentPeriods');
+    const [read] = periodSpecs(seen);
     assert.strictEqual(bound(read)['@keywords'], 'w');
     assert.deepStrictEqual(bound(read)['@keywordProjects'], []);
   });
@@ -625,7 +659,7 @@ test('the unscoped CommentPeriod list: paging, limits and routing', async (t) =>
 
     assert.strictEqual(status, 400);
     assert.match(body.error, /and\[status\] takes one value/);
-    assert.deepStrictEqual(specsFor(seen, 'commentPeriods'), []);
+    assert.deepStrictEqual(periodSpecs(seen), []);
   });
 
   await t.test('an unusable sortBy is reported dropped and the default order applies', async () => {
@@ -634,7 +668,7 @@ test('the unscoped CommentPeriod list: paging, limits and routing', async (t) =>
     const { body } = await get(`${LIST}&sortBy=-score`);
 
     assert.deepStrictEqual(body[0].meta[0].dropped, { filter: [], sort: ['score'] });
-    assert.match(specsFor(seen, 'commentPeriods')[0].query, /ORDER BY c\.dateStarted DESC/);
+    assert.match(periodSpecs(seen)[0].query, /ORDER BY c\.dateStarted DESC/);
   });
 
   await t.test('status beside a project filter is reported dropped', async () => {
@@ -650,12 +684,12 @@ test('the unscoped CommentPeriod list: paging, limits and routing', async (t) =>
   await t.test('the badge and the list bind the same keyword for "wind  farm"', async () => {
     const list = stubPeriods(t, [OPEN_NOW]);
     await get(`${LIST}&keywords=wind%20%20farm`);
-    const listCount = specsFor(list, 'commentPeriods').find(s => /COUNT\(1\)/.test(s.query));
+    const listCount = periodSpecs(list).find(s => /COUNT\(1\)/.test(s.query));
     t.mock.restoreAll();
 
     const badge = stubPeriods(t, [OPEN_NOW]);
     await get('/api/search/counts?datasets=CommentPeriod&keywords=wind%20%20farm');
-    const [badgeCount] = specsFor(badge, 'commentPeriods');
+    const [badgeCount] = periodSpecs(badge);
 
     assert.strictEqual(bound(listCount)['@keywords'], 'wind farm');
     assert.strictEqual(bound(badgeCount)['@keywords'], bound(listCount)['@keywords']);
@@ -685,7 +719,7 @@ test('the closing day follows the Pacific calendar, as eagle-public does', async
     at(tt, NOW);
     const open = stubPeriods(tt, ROWS);
     await get(`${OPEN}&sortBy=-dateStarted`);
-    const [openRead, openCount] = specsFor(open, 'commentPeriods');
+    const [openRead, openCount] = periodSpecs(open);
     for (const spec of [openRead, openCount]) {
       assert.deepStrictEqual(applyOpenPredicate(spec, ROWS).map(r => r.id), ['today', 'today-no-ms', 'tomorrow']);
     }
@@ -693,7 +727,7 @@ test('the closing day follows the Pacific calendar, as eagle-public does', async
 
     const closed = stubPeriods(tt, ROWS);
     await get(`${LIST}&and%5Bstatus%5D=closed`);
-    for (const spec of specsFor(closed, 'commentPeriods')) {
+    for (const spec of periodSpecs(closed)) {
       assert.deepStrictEqual(applyStatusPredicate(spec, ROWS).map(r => r.id), ['this-morning', 'yesterday']);
     }
   });
@@ -704,7 +738,7 @@ test('the closing day follows the Pacific calendar, as eagle-public does', async
 
     await get(OPEN);
 
-    const [read, count] = specsFor(seen, 'commentPeriods');
+    const [read, count] = periodSpecs(seen);
     assert.match(count.query, /COUNT\(1\)/);
     assert.deepStrictEqual(applyOpenPredicate(read, ROWS).map(r => r.id), ['today', 'today-no-ms', 'tomorrow']);
     assert.deepStrictEqual(applyStatusPredicate(count, ROWS).map(r => r.id), ['this-morning', 'yesterday']);
@@ -721,7 +755,7 @@ test('the closing day follows the Pacific calendar, as eagle-public does', async
 
     await get(OPEN);
 
-    const [read, count] = specsFor(seen, 'commentPeriods');
+    const [read, count] = periodSpecs(seen);
     assert.deepStrictEqual(applyOpenPredicate(read, rows).map(r => r.id), ['pdt-midnight']);
     assert.deepStrictEqual(applyStatusPredicate(count, rows).map(r => r.id), ['one-am']);
   });

@@ -167,7 +167,9 @@ test('Track work, phase and event routes', async (t) => {
 
       assert.deepStrictEqual(res.body, { id: '2001', action: 'skipped', reason: 'adopted' });
       assert.strictEqual(counts.adopted, 1);
-      assert.deepStrictEqual([work(), writesTo(store, 'works')], [adopted, []]);
+      const staff = { id: 'track-staff', projectId: PID, kind: 'track-staff', source: 'track', owner: 'track',
+        works: { 'track-2001': { team: null, staff: [] } } };
+      assert.deepStrictEqual([work(), writesTo(store, 'works')], [adopted, [{ container: 'works', item: staff, op: 'create' }]]);
       assert.deepStrictEqual(warn.mock.calls.filter(c => /etag race/.test(c.arguments[0])), []);
     });
 

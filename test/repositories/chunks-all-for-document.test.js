@@ -9,9 +9,9 @@ const chunks = require('../../src/repositories/chunks');
 const cosmos = require('../../src/db/cosmos-nosql');
 const { systemAccess } = require('../../src/helpers/access-sql');
 
-const row = (page) => ({
-  id: `docB::p${page}::c0`, documentId: 'docB', projectId: '272',
-  pageNumber: page, chunkIndex: 0, content: `page ${page} text`
+const row = (page, index = 0) => ({
+  id: `docB::p${page}::c${index}`, documentId: 'docB', projectId: '272',
+  pageNumber: page, chunkIndex: index, content: `page ${page} text`
 });
 
 test('chunks.allForDocument', async (t) => {
@@ -26,16 +26,19 @@ test('chunks.allForDocument', async (t) => {
   });
 
   await t.test('follows the continuation token to the end of the partition', async () => {
-    // Schedule B alone runs to hundreds of chunks against a 1,000-row page. Stopping at the first
-    // page would summarise part of the document and report success.
+    // Documents run past 2,000 chunks and the container returns them in no set order, so stopping
+    // early leaves gaps anywhere in the page order. Here the lowest pages arrive last.
+    const ordered = Array.from({ length: 2025 }, (_, i) => row(Math.floor(i / 10) + 1, i % 10));
+    const late = ordered.slice(25).reverse();
     const pages = [
-      { items: [row(1)], continuationToken: 'tok' },
-      { items: [row(2)], continuationToken: null }
+      { items: late.slice(0, 1000), continuationToken: 'tok1' },
+      { items: late.slice(1000), continuationToken: 'tok2' },
+      { items: ordered.slice(0, 25), continuationToken: null }
     ];
     t.mock.method(cosmos, 'query', async () => pages.shift());
 
     const rows = await chunks.allForDocument(systemAccess(), 'docB');
-    assert.deepStrictEqual(rows.map(r => r.pageNumber), [1, 2]);
+    assert.deepStrictEqual(rows.map(r => r.id), ordered.map(r => r.id));
   });
 
   await t.test('reads one partition, pinned to the document', async () => {

@@ -521,11 +521,66 @@ test('a DEMI takedown survives a re-seed', async (t) => {
     assert.strictEqual(out.levelHeldAt, held.levelHeldAt);
   });
 
+  const legacy = ['project-admin', 'project-intake', 'project-team', 'project-system-admin'];
+
+  await t.test('Eagle\'s old project roles keep its level, and the project still caps read', () => {
+    const out = transformDocument({ ...EAGLE_DOC, read: legacy }, '207', LIST,
+      { ...OPTS, existing: held, projectRead: ['sysadmin'] });
+
+    assert.deepStrictEqual([out.read, out.ownRead], [['sysadmin'], ['staff']]);
+  });
+
+  await t.test('a row held at the old project roles keeps them through a push of the same roles', () => {
+    const offLadder = { ...held, read: legacy, ownRead: legacy };
+    const out = transformDocument({ ...EAGLE_DOC, read: legacy }, '207', LIST, { ...OPTS, existing: offLadder });
+
+    assert.deepStrictEqual([out.read, out.ownRead], [legacy, legacy]);
+  });
+
   await t.test('without the stamp the same re-seed takes Eagle\'s read', () => {
     const { levelHeldAt: _none, ...unheld } = held;
     const out = transformDocument(EAGLE_DOC, '207', LIST, { ...OPTS, existing: unheld });
 
     assert.strictEqual(out.isPublished, true);
+  });
+});
+
+test('a row released back to Eagle at level 3 keeps it through a staff-level push', async (t) => {
+  const STAFF_PUSH = { ...EAGLE_DOC, read: ['staff', 'sysadmin'] };
+  const idir = ['staff', 'idir'];
+  const released = {
+    id: EAGLE_DOC._id, levelHeldAt: '2026-10-01T00:00:00.000Z', levelThreeReleasedAt: '2026-12-01T00:00:00.000Z',
+    read: idir, ownRead: idir
+  };
+  const push = (existing, projectRead) => transformDocument(STAFF_PUSH, '207', LIST, { ...OPTS, existing, projectRead });
+
+  await t.test('a staff project caps read, ownRead stays at level 3', () => {
+    const out = push(released, ['staff']);
+
+    assert.deepStrictEqual(out.read, ['staff']);
+    assert.deepStrictEqual(out.ownRead, idir);
+  });
+
+  await t.test('a public project, or a notification parent, leaves both at level 3', () => {
+    assert.deepStrictEqual([push(released, ['public']).read, push(released, ['public']).ownRead], [idir, idir]);
+    assert.deepStrictEqual([push(released).read, push(released).ownRead], [idir, idir]);
+  });
+
+  await t.test('without the marker the held row drops to staff', () => {
+    const { levelThreeReleasedAt: _none, ...unmarked } = released;
+
+    assert.deepStrictEqual(push(unmarked, ['public']).read, ['staff']);
+  });
+
+  await t.test('other held levels still only lower', () => {
+    const heldAt = released.levelHeldAt;
+    const sysadminPush = transformDocument({ ...EAGLE_DOC, read: ['sysadmin'] }, '207', LIST,
+      { ...OPTS, existing: { id: EAGLE_DOC._id, levelHeldAt: heldAt, read: ['staff'], ownRead: ['staff'] } });
+    const publicPush = transformDocument(EAGLE_DOC, '207', LIST,
+      { ...OPTS, existing: { id: EAGLE_DOC._id, levelHeldAt: heldAt, read: ['team'], ownRead: ['team'] } });
+
+    assert.deepStrictEqual(sysadminPush.read, ['sysadmin']);
+    assert.deepStrictEqual(publicPush.read, ['team']);
   });
 });
 

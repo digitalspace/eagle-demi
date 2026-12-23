@@ -37,6 +37,16 @@ test('azure/monitor', async (t) => {
       calls[0].headers.Authorization,
       'Bearer token-for-https://api.loganalytics.io/.default'
     );
+    assert.strictEqual(calls[0].headers['Cache-Control'], undefined, 'a plain read keeps the service cache');
+  });
+
+  await t.test('queryLogs with fresh asks the query API to skip its cached answer', async () => {
+    const calls = stubFetch(t, { tables: [] });
+
+    await monitor.queryLogs('ws-guid', 'DemiAudit_CL', 'P7D', { fresh: true });
+
+    assert.strictEqual(calls[0].headers['Cache-Control'], 'no-cache');
+    assert.strictEqual(calls[0].headers['Content-Type'], 'application/json');
   });
 
   await t.test('column names line up with their own values, not the next ones', async () => {

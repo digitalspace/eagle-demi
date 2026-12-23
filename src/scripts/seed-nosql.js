@@ -8,6 +8,9 @@ const path = require('path');
 
 const sources = require('../seed/sources');
 const transform = require('../seed/transform');
+const documentWrite = require('../seed/document-write');
+const { notificationParents } = require('../seed/notification-parent');
+const { settleStamped } = require('./backfill-document-list-ids');
 const {
   buildRegistry, buildProjectIndex, carryEagleOnlyFields, carryDemiOnlyFields, notificationShadowedProjects,
   eagleOnlyProjectId, isEagleOnlyProjectId, heldRead, markDeleted, carryDelete, deletedBy, hasValue,
@@ -21,6 +24,7 @@ const { systemAccess } = require('../helpers/access-sql');
 const { pickParent } = require('../helpers/parent-admit');
 const { refId } = require('../seed/transform');
 const projectCascade = require('../domain/project-cascade');
+const { lacksCacEmail } = require('../domain/cac');
 const projectTwin = require('../helpers/project-twin');
 const { writeGuarded } = require('../helpers/etag-write');
 const { logger } = require('../utils/logger');
@@ -34,6 +38,7 @@ const documentsRepo = require('../repositories/documents');
 const boundariesRepo = require('../repositories/boundaries');
 const linksRepo = require('../repositories/links');
 const chunksRepo = require('../repositories/chunks');
+const notificationsRepo = require('../repositories/notifications');
 const { ensureProjectShortLink, carryShortLink } = require('../helpers/short-links');
 
 /** The failure line for each `buildRegistry` native conflict. */
@@ -134,27 +139,25 @@ async function truncatedReads(access, pairs) {
 }
 
 /**
- * Notification-parented documents partition under the notification's own _id: eagle-public sends
- * it as `project`, and no source field links it to a project. Precedence: `parent-admit.js:pickParent`.
- * @returns {Promise<{admit: function, notificationIds: Set, fetch: object}>} `admit(ref)` gives the canonical parent id, or null when the document has no home
+ * A document under a notification partitions on that notification's DEMI id. Precedence: `parent-admit.js:pickParent`.
+ * @returns {Promise<{admit: function, notificationIds: Set, sent: Map, fetch: object}>} `admit(ref)` gives the canonical parent id, or null when the document has no home
  */
-async function documentAdmission(src, projectIndex) {
+async function documentAdmission(src, projectIndex, repos, cosmosReady = true) {
   let total = null;
   const notifications = await src.fetchAllPages(src.EAGLE_API_BASE, 'ProjectNotification',
     { onTotal: (t) => { total = t; } });
-  const notificationIds = new Set(notifications.map(n => String(n._id)));
+  const { ids, sent, parentFor } = await notificationParents(notifications.map(n => String(n._id)), repos, cosmosReady);
   return {
-    notificationIds,
+    notificationIds: ids,
+    sent,
     fetch: { total, fetched: notifications.length },
     admit: ref => {
       // `refId` on both lookups, so a populated `{_id}` ref resolves as a bare ObjectId does.
       const eagleId = refId(ref);
       if (!eagleId) return null;
       const projectId = projectIndex.resolve(eagleId);
-      const parent = pickParent(
-        projectId ? { id: projectId } : null,
-        notificationIds.has(eagleId) ? { id: eagleId } : null
-      );
+      const project = projectId ? { id: projectId } : null;
+      const parent = pickParent(project, parentFor(eagleId, project));
       return parent ? parent.id : null;
     }
   };
@@ -162,8 +165,7 @@ async function documentAdmission(src, projectIndex) {
 
 // An empty upstream (`searchResults: []`, total 0) passes every completeness gate, so only this cap
 // stops it computing the whole corpus as surplus; `--max-surplus` lifts it.
-const surplusCeiling = (rowCount, maxSurplus) =>
-  Math.max(50, Math.ceil(rowCount * 0.02), maxSurplus || 0);
+const surplusCeiling = (rowCount, maxSurplus) => Math.max(50, Math.ceil(rowCount * 0.02), maxSurplus || 0);
 
 /**
  * Where every surplus id goes. The console preview is capped at 20 — this file is not, because a
@@ -416,6 +418,7 @@ async function runSeed(args, deps, summary) {
     documents: documentsRepo,
     boundaries: boundariesRepo,
     links: linksRepo,
+    notifications: notificationsRepo,
     chunks: chunksRepo
   };
   const purge = deps.purge || purgeHelpers;
@@ -524,8 +527,7 @@ async function runSeed(args, deps, summary) {
   }
 
   const projectIndex = buildProjectIndex(projects);
-  // Parent ACLs by canonical id: documents are narrowed against these, and the pre-write gate
-  // checks the same invariant.
+  // Parent ACLs by canonical id: documents are narrowed against these; the pre-write gate checks the same invariant.
   const projectRead = new Map(projects.map(p => [String(p.id), p.read]));
   summary.stages.projects = {
     built: projects.length - nativeIds.size, report, written: 0, visCarried: 0, shortLinks: 0, nativeKept: nativeIds.size
@@ -536,20 +538,17 @@ async function runSeed(args, deps, summary) {
 
   if (args.only.includes('projects')) {
     if (args.live) {
-      // Projects partition on /id, so every project is its own partition and bulk cannot batch
-      // across them. 392 sequential upserts is a few seconds.
+      // Projects partition on /id, so bulk cannot batch across them; 392 sequential upserts take seconds.
       for (const project of projects) {
         if (nativeIds.has(String(project.id))) continue;
-        // A Cosmos upsert replaces the item, so without this every re-seed wipes vis and any
-        // source block the run itself did not rebuild.
+        // An upsert replaces the item: without this a re-seed wipes vis and any source block it did not rebuild.
         const existing = await repos.projects.getById(access, project.id);
         if (existing) {
           if (existing.vis) {
             project.vis = existing.vis;
             summary.stages.projects.visCarried++;
           }
-          // A minted code is printable, so a re-seed must never mint a second one for the project,
-          // nor drop the legacy codes that still resolve to it.
+          // Minted codes are printable: a re-seed never mints a second one nor drops legacy codes that still resolve.
           carryShortLink(project, existing);
           project.sources = { ...existing.sources, ...project.sources };
           // A row that lost its Eagle id drops that project's Eagle data and its CAC, whose members sit
@@ -566,8 +565,7 @@ async function runSeed(args, deps, summary) {
           // The public feed never says a project was deleted, so a rebuilt row would republish it.
           carryDelete(project, existing);
         } else if (project.eagleId && !isEagleOnlyProjectId(project.id)) {
-          // A Track row built for the first time beside its `eagle-<id>` twin takes the twin's
-          // tags, the same as the Track relink. Not its sync-out state: that row was never sent.
+          // A first-built Track row takes its `eagle-<id>` twin's tags, as the relink does; not its never-sent sync-out state.
           const twinId = eagleOnlyProjectId(String(project.eagleId));
           carryDemiOnlyFields(project, await repos.projects.getById(access, twinId), TWIN_CARRY_FIELDS);
         } else {
@@ -590,6 +588,10 @@ async function runSeed(args, deps, summary) {
           if (failure) summary.failures.push(`projects: restored project ${saved.id}: ${failure}`);
         }
       }
+      const cacNoEmail = projects.filter(p => p.projectCAC === true && lacksCacEmail(p)).map(p => p.id);
+      summary.stages.projects.cacNoEmail = cacNoEmail;
+      log(`  projects with a CAC and no cacEmail (CAC publish refuses them): ${cacNoEmail.length} ` +
+        cacNoEmail.slice(0, SUMMARY_LIST_CAP).join(', '));
     }
     log(`  projects ${args.live ? 'written' : 'would write'}: ${projects.length - nativeIds.size}\n`);
   }
@@ -604,7 +606,7 @@ async function runSeed(args, deps, summary) {
     log(`  ${listLookup.size} List items`);
 
     log('Fetching Project Notifications (the other document parent)...');
-    const { admit, notificationIds, fetch } = await documentAdmission(src, projectIndex);
+    const { admit, notificationIds, sent, fetch } = await documentAdmission(src, projectIndex, repos, cosmosReady);
     notificationFetch = fetch;
     log(`  ${notificationIds.size} notifications`);
 
@@ -622,19 +624,18 @@ async function runSeed(args, deps, summary) {
     const buffers = new Map();          // projectId -> pending raw docs
     const perProject = new Map();       // projectId -> total transformed
     const unresolvedRefs = new Set();
-    // Complete, not capped: the reconcile gate intersects these against the ids in Cosmos, and a
-    // sample would let a dropped row that IS in Cosmos through.
+    const keptIds = await documentWrite.keptEagleIds(repos, cosmosReady);
+    // Never capped: the reconcile gate must see every dropped id that IS in Cosmos.
     const droppedIds = [];
     const stats = {
       fetched: 0, built: 0, unresolved: 0, notificationParented: 0,
-      noKey: 0, preserved: 0, written: 0, writeFailed: 0,
+      noKey: 0, preserved: 0, owned: 0, sealed: 0, written: 0, writeFailed: 0,
       // Documents and chunk operations (~19 per document) are counted apart so both stay readable.
       reStamped: 0, reStampFailedDocuments: 0, reStampFailedChunks: 0, reStampSkipped: 0,
       // `pendingRaised` counts flags written (would be, in a dry run); the other three are their fates:
       // cleared, `conflict` (a newer write owns it), `missing` (row gone before the clear).
       pendingRaised: 0, pendingCleared: 0, pendingConflicts: 0, pendingMissed: 0,
-      // Documents left flagged because their re-stamp did not land. Capped in the summary, as
-      // the dropped ids beside it are.
+      // Documents whose chunks were not proved to match the stored row. Capped in the summary.
       pendingLeftRaised: []
     };
     // Run-wide, so a systematic fault names its first few documents and then goes quiet.
@@ -654,12 +655,16 @@ async function runSeed(args, deps, summary) {
       String(row.id),
       [...(row.eagleId ? [eagleOnlyProjectId(String(row.eagleId))] : []), ...(clashTrackIds.get(String(row.id)) || [])]
     ]));
+    // The same for documents an earlier seed filed under a DEMI-created notification's Eagle id.
+    sent.forEach((id, eagleId) => formerPartitionsOf.set(id, [eagleId]));
     const existingFor = async (projectId) => {
       if (!cosmosReady) return null;
       if (!existingByProject.has(projectId)) {
         const rows = [];
         for (const partition of [...(formerPartitionsOf.get(String(projectId)) || []), projectId]) {
-          rows.push(...await repos.documents.extractionRowsForProject(access, partition));
+          const read = await repos.documents.extractionRowsForProject(access, partition);
+          // Only the project's own rows sit where the upsert lands, so only their `_etag` can guard it.
+          rows.push(...(partition === projectId ? read : read.map(({ _etag, ...row }) => row)));
         }
         // Later partitions win, so the project's own row beats a former one.
         existingByProject.set(projectId, new Map(rows.map(r => [String(r.id), r])));
@@ -682,90 +687,66 @@ async function runSeed(args, deps, summary) {
       // read per partition, and an upsert without it marks the corpus unextracted.
       const existingRows = await existingFor(projectId);
       await holdParentRead(projectId);
-      const docs = [];
-      // Chunks keep their own copy of these refs (`chunks.CHUNK_PARENT_FIELDS`); patched only after the
-      // write lands, so a row that failed to save never triggers a re-stamp.
-      const reStamp = [];
-      // Newest token this flush minted: a chunk stamped with it is current for every flag in the batch,
-      // so a later repair cannot undo this flush.
-      let stampedAt = null;
-      for (const raw of rawDocs) {
-        const existing = existingRows && existingRows.get(String(raw._id));
-        if (existing) stats.preserved++;
-        const transformed = transform.transformDocument(raw, projectId, listLookup,
-          { now, existing, projectRead: projectRead.get(projectId) });
-        // Only against a row DEMI already had: a document being written for the first time has no
-        // chunks yet, and the ingest that creates them stamps the fields itself.
-        let row = transformed;
-        if (existing && repos.chunks.parentFieldsChanged(existing, transformed)) {
-          // Flag rides the same upsert as the change (`domain/documents.js stampParentFieldsPending`), so a killed
-          // run stays visible to the reconcile. No etag: offline, nothing else writes this corpus.
-          row = { ...transformed, ...repos.documents.pendingRaiseOps(existing.parentFieldsPendingAt) };
-          if (!stampedAt || row.parentFieldsPendingAt > stampedAt) {
-            stampedAt = row.parentFieldsPendingAt;
-          }
-          reStamp.push(row);
-        }
+      const transformOne = (raw, existing) => transform.transformDocument(raw, projectId, listLookup,
+        { now, existing, projectRead: projectRead.get(projectId) });
+      const batch = documentWrite.buildBatch(rawDocs, existingRows, transformOne, repos, keptIds);
+      stats.preserved += batch.preserved;
+      documentWrite.addKept(stats, batch);
+      // Fetched, though not written: the reconcile must not read an older copy's id as missing from the feed.
+      [...batch.ownedIds, ...batch.sealedIds].forEach(id => fetchedKeys.add(`${projectId}|${id}`));
+      for (const row of batch.docs) {
         if (!row.s3Key) stats.noKey++;
-        // id is unique per PARTITION in Cosmos, so a repeat within one project silently
-        // overwrites. Counted so a shortfall is attributable rather than mysterious.
+        // id is unique per PARTITION in Cosmos, so a repeat within one project silently overwrites.
         const key = `${projectId}|${row.id}`;
         if (fetchedKeys.has(key)) duplicateIds++; else fetchedKeys.add(key);
-        docs.push(row);
       }
-      // Counted outside the write, so a dry run reports how many rows this seed would put on the
-      // reconcile line without writing one of them.
-      stats.pendingRaised += reStamp.length;
+      // Counted outside the write, so a dry run reports it too.
+      stats.pendingRaised += batch.reStamp.length;
 
-      // Verify each batch rather than the whole corpus: the gates are per-item, and holding
-      // 60,661 documents just to check them is what streaming exists to avoid.
-      gateFailures.push(...verifyItems(docs, 'documents', 'projectId', projectRead));
+      // Verified per batch: the gates are per-item, and streaming avoids holding the whole corpus.
+      gateFailures.push(...verifyItems(batch.docs, 'documents', 'projectId', projectRead));
       if (args.live) {
         // Count what landed, not what was sent: Cosmos bulk reports per-operation status and never throws.
-        const r = await repos.documents.bulkUpsertForProject(projectId, docs);
+        const r = await documentWrite.writeBatch(batch, { projectId, rawDocs, existingRows, transformOne, repos, access });
+        gateFailures.push(...verifyItems(r.retried, 'documents', 'projectId', projectRead));
+        // A retried row was rebuilt on a fresh read, which may raise its flag or clear it.
+        stats.pendingRaised += r.reStamp.length - batch.reStamp.length;
         stats.written += r.succeeded;
         stats.writeFailed += r.failed;
-        for (const id of r.failedIds || []) writeFailedIds.add(String(id));
+        documentWrite.addKept(stats, r);
+        for (const id of r.failedIds) writeFailedIds.add(String(id));
         for (const [code, n] of Object.entries(r.statusCounts)) {
           writeStatus[code] = (writeStatus[code] || 0) + n;
         }
+        const reStamp = r.reStamp;
+        // Newest token this flush minted: a chunk stamped with it is current for every flag in the batch,
+        // so a later repair cannot undo this flush.
+        const stampedAt = reStamp.reduce((newest, row) => (row.parentFieldsPendingAt > newest ? row.parentFieldsPendingAt : newest), '');
 
         // Best-effort like the API path: a failure stays on the row as `parentFieldsPending` for
         // `backfill-chunk-parent-fields.js --pending`; `failedIds` keeps unlanded rows' chunks untouched.
         if (reStamp.length) {
-          const restamp = await repos.chunks.reStampAfterWrite(access, reStamp, r.failedIds || [], {
+          // Once per document, so the cap counts documents, not chunks.
+          const warnOf = what => (doc, err) => {
+            if (++reStampErrorsLogged <= chunksRepo.MAX_LOGGED_RESTAMP_ERRORS) {
+              log(`  WARNING: ${what} failed for ${doc.id}: ${err.message}`);
+            }
+          };
+          const restamp = await repos.chunks.reStampAfterWrite(access, reStamp, r.failedIds, {
             // Newer-only: a chunk a later walk already stamped keeps what it has and comes back as
             // `skippedNewer`, so a slow flush cannot put stale values back.
             stampedAt,
-            // Fires once per DOCUMENT, so the cap counts documents rather than going quiet after
-            // the first document whose chunks all failed.
-            onError: (doc, err) => {
-              if (++reStampErrorsLogged <= chunksRepo.MAX_LOGGED_RESTAMP_ERRORS) {
-                log(`  WARNING: chunk parent-field patch failed for ${doc.id}: ${err.message}`);
-              }
-            }
+            onError: warnOf('chunk parent-field patch')
           });
           stats.reStamped += restamp.stamped;
           stats.reStampFailedDocuments += restamp.failedDocuments;
           stats.reStampFailedChunks += restamp.failedChunks;
           stats.reStampSkipped += restamp.skipped;
 
-          // Cleared only against this flush's token: a push or edit that landed meanwhile raised a newer
-          // flag, and clearing it would hide that drift; a mismatch comes back as `conflict`.
-          const stamped = new Map(reStamp.map(d => [String(d.id), d]));
-          for (const id of restamp.stampedDocumentIds) {
-            // The row's own projectId, never the loop's — `setParentFieldsPending` partitions on
-            // it, and it is what the transform wrote onto the row.
-            const doc = stamped.get(String(id));
-            const outcome = await repos.documents.setParentFieldsPending(
-              doc.id, doc.projectId, false, { pendingAt: doc.parentFieldsPendingAt });
-            if (outcome.status === 'cleared') stats.pendingCleared++;
-            else if (outcome.status === 'conflict') stats.pendingConflicts++;
-            else stats.pendingMissed++;
+          if (await settleStamped(repos, access, reStamp, restamp, stats, warnOf('chunk check after the re-stamp'))) {
+            gateFailures.push('the chunks of some re-stamped documents could not be checked — run ' +
+              'backfill-chunk-parent-fields.js --live');
           }
-          // Left raised deliberately: their chunks hold a mix of old and new values, which is the
-          // state the repair exists for. Named as well as counted — a count cannot say WHICH.
-          stats.pendingLeftRaised.push(...restamp.failedDocumentIds);
         }
       }
     };
@@ -781,8 +762,7 @@ async function runSeed(args, deps, summary) {
         if (projectId && notificationIds.has(projectId)) stats.notificationParented++;
 
         if (!projectId) {
-          // Dropped, not filed under an invented parent; refs go into the summary so a new class of drops
-          // shows in the run output.
+          // Dropped, not filed under an invented parent; the summary shows the refs.
           stats.unresolved++;
           unresolvedRefs.add(String(doc.project));
           droppedIds.push(String(doc._id));
@@ -813,7 +793,8 @@ async function runSeed(args, deps, summary) {
     }
     buffers.clear();
 
-    log(`  ${count} fetched · ${stats.built} transformed across ${perProject.size} parents`);
+    const kept = stats.owned + stats.sealed;
+    log(`  ${count} fetched · ${stats.built - kept} transformed, ${stats.owned} DEMI-owned and ${stats.sealed} sealed kept, across ${perProject.size} parents`);
     log(`  ${stats.notificationParented} filed under a Project Notification rather than a project`);
     log(`  dropped ${stats.unresolved} with an unresolvable parent ` +
       `(${unresolvedRefs.size} distinct refs: ${[...unresolvedRefs].slice(0, 3).join(', ')})`);
@@ -821,7 +802,7 @@ async function runSeed(args, deps, summary) {
       log(`  WARNING: ${stats.noKey} documents have no object key and cannot be downloaded`);
     }
     if (stats.reStamped || stats.reStampFailedDocuments) {
-      log(`  ${stats.reStamped} documents changed type/milestone/phase/author type — ` +
+      log(`  ${stats.reStamped} documents changed a list ref, parent or read[] — ` +
         `their chunks were re-stamped`);
     }
     if (stats.reStampFailedDocuments || stats.reStampFailedChunks) {
@@ -865,6 +846,7 @@ async function runSeed(args, deps, summary) {
       droppedIds: droppedIds.slice(0, 20),
       withoutObjectKey: stats.noKey,
       preserved: stats.preserved,
+      demiOwned: stats.owned, sealedKept: stats.sealed,
       duplicateIds,
       projects: perProject.size,
       written: stats.written,
@@ -890,18 +872,17 @@ async function runSeed(args, deps, summary) {
       summary.failures.push(`${stats.writeFailed} document writes FAILED after retries ` +
         `(status counts: ${JSON.stringify(writeStatus)})`);
     }
-    if (args.live && stats.written !== stats.built) {
+    if (args.live && stats.written + kept !== stats.built) {
       summary.failures.push(
         `document count mismatch: built ${stats.built} but only ${stats.written} were confirmed ` +
-        'written');
+        `written and ${kept} kept (${stats.owned} DEMI-owned, ${stats.sealed} sealed)`);
     }
-    // Deduplicated: a per-item fault repeats once per batch, which would otherwise print
-    // hundreds of identical lines.
+    // Deduplicated: a per-item fault repeats once per batch.
     summary.failures.push(...new Set(gateFailures.map(f => f.replace(/^\d+ /, 'some '))));
     gateFailures = [];
 
     log(`  extraction state carried forward on ${stats.preserved} existing rows`);
-    log(`  documents ${args.live ? 'written' : 'would write'}: ${stats.built}\n`);
+    log(`  documents ${args.live ? 'written' : 'would write'}: ${stats.built - kept}\n`);
 
     documentFetch = { keys: fetchedKeys, total: documentsTotal, fetched: count, droppedIds, writeFailedIds };
   }
@@ -1102,6 +1083,7 @@ module.exports = {
   RECONCILED_STAGES,
   parseArgs,
   surplusOf,
+  surplusCeiling,
   truncatedReads,
   documentAdmission,
   reconcileContainer,

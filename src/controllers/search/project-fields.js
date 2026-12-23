@@ -29,13 +29,13 @@ async function labelWithProjectNames(access, docs) {
   const projectIds = docs.map(d => d.project).filter(Boolean);
   if (projectIds.length === 0) return;
   // Redacted before anything reads a field off it, like every other repository row on this route
-  // (docs/rbac-architecture.md §2 item 9).
+  // (/demi/access/attribute-level-access/ "Registered entities").
   const byId = byStoredId('projects', await projectsRepo.listByIds(access, projectIds), access);
   for (const doc of docs) {
     const parent = byId.get(String(doc.project));
     doc.projectName = (parent && parent.name) || 'Associated Project';
     // The DEMI project id, kept separately: `project._id` below is the EAGLE ObjectId and neither
-    // is derived from the other. See wiki Search-Query-Construction#project-id-spaces.
+    // is derived from the other. See /demi/search/query-construction/ "Project id spaces".
     doc.projectId = String(doc.project);
     doc.project = eagleQuery.ref((parent && parent.eagleId) || doc.project, doc.projectName);
   }

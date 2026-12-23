@@ -172,6 +172,14 @@ test('multipart ETag with no recorded source ETag is md5-mismatch', async () => 
   assert.strictEqual(result.reason, 'md5-mismatch');
 });
 
+test('an Azure stat (opaque ETag) is judged by its Content-MD5', async () => {
+  const fake = fakeContainer(async () => archived());
+  const azure = { size: BYTES.length, etag: '"0x8DE1234ABCD5678"', contentMd5: MD5.toString('hex') };
+  assert.deepStrictEqual(await assertBackedUp(KEY, azure, configured(fake)), { ok: true });
+  const other = { ...azure, contentMd5: crypto.createHash('md5').update('other bytes').digest('hex') };
+  assert.strictEqual((await assertBackedUp(KEY, other, configured(fake))).reason, 'md5-mismatch');
+});
+
 test('a stat without size or etag is a caller fault, not a pass', async () => {
   const fake = fakeContainer(async () => archived());
   await assert.rejects(assertBackedUp(KEY, { size: BYTES.length }, configured(fake)), TypeError);

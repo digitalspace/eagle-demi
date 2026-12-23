@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Rewrite the environment-dependent lines of env.js before a deploy build.
-# Details: wiki CI-Workflows.
+# Details: /demi/operations/ci-workflows/ "Guards".
 
 usage() {
   cat <<'EOF'
@@ -34,9 +34,9 @@ ENV_JS="${2:-frontend/public/env.js}"
 
 # EAGLE_ADMIN_URL '' = no document links. Dev has no eagle-admin app.
 case "$ENV_NAME" in
-  dev)  KEYCLOAK_URL='https://dev.loginproxy.gov.bc.ca/auth';  NOTIFY_DEFAULT='https://notify-api-test.azurewebsites.net'
+  dev)  KEYCLOAK_URL='https://dev.loginproxy.gov.bc.ca/auth';  NOTIFY_DEFAULT='https://notify-api-fc-test.azurewebsites.net'
         EAGLE_ADMIN_URL='' ;;
-  test) KEYCLOAK_URL='https://test.loginproxy.gov.bc.ca/auth'; NOTIFY_DEFAULT='https://notify-api-test.azurewebsites.net'
+  test) KEYCLOAK_URL='https://test.loginproxy.gov.bc.ca/auth'; NOTIFY_DEFAULT='https://notify-api-fc-test.azurewebsites.net'
         EAGLE_ADMIN_URL='https://test.projects.eao.gov.bc.ca/admin' ;;
   prod) KEYCLOAK_URL='https://loginproxy.gov.bc.ca/auth';      NOTIFY_DEFAULT=''
         EAGLE_ADMIN_URL='' ;;

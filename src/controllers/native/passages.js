@@ -7,10 +7,10 @@
 
 const aiSearch = require('../../search/ai-search');
 const chunkQuery = require('../../search/chunk-query');
+const { chunksAcl } = require('../../search/document-query');
 const { andOData, indexFilter } = require('../../search/native-index');
 const { DOCUMENT_FACETS } = require('../../search/eagle-query');
 const { CHUNK_PARENT_LIST_REFS } = require('../../repositories/chunks');
-const { filterFor } = require('../../helpers/access-odata');
 const { MAX_IDS, projectParentJoin } = require('../../helpers/native-query');
 const { listHandler } = require('../nosql/mirror-reads');
 const { recoverChunkFilters } = require('../search/index-filters');
@@ -47,7 +47,7 @@ async function readPassages(access, parsed) {
     throw failure(400, `pageSize takes at most ${aiSearch.SERVICE_MAX_TOP} on passages`);
   }
 
-  const acl = filterFor(access, 'projectId', 'documentId');
+  const acl = await chunksAcl(access);
   if (acl.empty) return { rows: [], count: 0 };
 
   const facets = CHUNK_PARENT_LIST_REFS.filter(column => parsed.filters[column]);
@@ -55,27 +55,23 @@ async function readPassages(access, parsed) {
   const recovery = await recoverFacets(access, parsed, live);
   const { filter } = indexFilter(INDEX_MAP, recovery.parsed, access, acl);
 
-  const { items, count } = await aiSearch.searchChunks({
+  const { visible, docById, count } = await chunkQuery.searchVisibleChunks(access, {
     filter: recovery.clauses.length ? andOData(filter, ...recovery.clauses) : filter,
     keywords: parsed.q,
     fuzzy: parsed.fuzzy,
     skip: parsed.pageNum * parsed.pageSize,
     top: parsed.pageSize
-  });
-  if (items.length === 0) return { rows: [], count };
-
-  const gated = await chunkQuery.gateChunksByParent(access, items, count);
-  const checked = chunkQuery.checkParents(gated, recovery.checks);
-  const rows = checked.visible.map(chunk => ({
+  }, recovery.checks);
+  const rows = visible.map(chunk => ({
     id: String(chunk.chunkId),
     documentId: String(chunk.documentId),
     projectId: String(chunk.projectId),
     pageNumber: chunk.pageNumber,
     pageNumbered: chunk.pageNumbered === true,
     snippet: chunk.snippet || '',
-    ...parentFields(gated.docById.get(String(chunk.documentId)))
+    ...parentFields(docById.get(String(chunk.documentId)))
   }));
-  return { rows, count: checked.count };
+  return { rows, count };
 }
 
 /**

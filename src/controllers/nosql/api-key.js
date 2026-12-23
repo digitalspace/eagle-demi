@@ -51,7 +51,7 @@ exports.createApiKey = async (req, res) => {
     const held = rolesFor(req);
 
     // `requireAdmin` passes staff and demi-admin too, so without this any of them could mint
-    // itself into level 0 (docs/rbac-architecture.md §1, condition 3).
+    // itself into level 0 (/demi/access/attribute-level-access/ "Level 0: sealed compartment").
     if (roles.includes(SEALED_TOKEN) && !holdsSealed(held)) {
       return res.status(400).json({ error: `${SEALED_TOKEN} is not grantable by this caller` });
     }

@@ -112,12 +112,15 @@ async function create(ctx, id, input) {
     { projectCAC: true, cacEmail: checked.value.cacEmail, projectCACPublished: false }, 'cac.create', { created: true });
 }
 
+/** True when the CAC email is missing or blank, which `publish` refuses. */
+const lacksCacEmail = (project) => typeof project.cacEmail !== 'string' || project.cacEmail.trim() === '';
+
 /** Publishes the CAC (cac.js:23). Unlike eagle-api, a project with no CAC or no email is refused. */
 async function publish(ctx, id) {
   const { project, refused } = await writable(ctx, id);
   if (refused) return refused;
   if (project.projectCAC !== true) return { status: 'conflict', error: 'The project has no CAC.' };
-  if (typeof project.cacEmail !== 'string' || project.cacEmail.trim() === '') return { status: 'conflict', error: 'The CAC has no email.' };
+  if (lacksCacEmail(project)) return { status: 'conflict', error: 'The CAC has no email.' };
   return writeFields(ctx, project, { projectCACPublished: true }, 'cac.publish');
 }
 
@@ -179,4 +182,4 @@ async function removeMember(ctx, id, input) {
   return { status: 'ok', value: viewOf(project) };
 }
 
-module.exports = { bodyOf, get, create, publish, unpublish, remove, removeMember };
+module.exports = { bodyOf, get, create, publish, unpublish, remove, removeMember, lacksCacEmail };

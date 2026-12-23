@@ -182,7 +182,8 @@ test('GET /suggest', async (t) => {
     const { reads } = fakeStores(t, { ranked: { documents: ['d1', 'd4'] } });
     const res = await call('kind=documents&q=site&limit=1');
     assert.deepStrictEqual(res.body.items.map(item => item.id), ['d1']);
-    assert.deepStrictEqual(reads.filter(read => read.container === 'projects').map(read => read.ids), [['p1']]);
+    // The notification gate's parent scan reads `projects` with no ids; it is not a per-row read.
+    assert.deepStrictEqual(reads.filter(read => read.container === 'projects' && read.ids.length).map(read => read.ids), [['p1']]);
   });
 
   await t.test('drops a row whose label the redactor withheld or that has an empty label', async (t) => {

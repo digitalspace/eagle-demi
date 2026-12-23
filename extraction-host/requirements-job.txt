@@ -1,6 +1,8 @@
-# The extraction job image. docling matches the host so both produce the same markdown.
+# The extraction job image. docling and rapidocr match the host so both produce the same markdown.
+# Move the pair together: docling needs names some rapidocr releases dropped, and then has no OCR engine.
 --extra-index-url https://download.pytorch.org/whl/cpu
-docling==2.132.0
+docling==2.116.0
+rapidocr==3.9.2
 requests==2.34.2
 azure-storage-queue==12.18.1
 azure-identity==1.27.0

@@ -18,7 +18,7 @@ const documentsRepo = require('../../../src/repositories/documents');
 const projectsRepo = require('../../../src/repositories/projects');
 const { logger } = require('../../../src/utils/logger');
 const { makeRes } = require('../../../src/http/router');
-const { storedDocuments, DIALLED_DOCUMENT } = require('../../helpers/stored-documents');
+const { storedContainers, DIALLED_DOCUMENT } = require('../../helpers/stored-documents');
 
 const STAFF = { realm_access: { roles: ['staff'] } };
 
@@ -168,7 +168,9 @@ test('passages', async (t) => {
       milestone: null, datePosted: ''
     };
 
-    storedDocuments(t, [DIALLED_DOCUMENT]);
+    // The notification gate's parent-row read finds no notification, so it hides nothing.
+    const stored = documents => storedContainers(t, { documents, projects: [], notifications: [] });
+    stored([DIALLED_DOCUMENT]);
     const anon = await call(get, 'q=water');
     assert.deepStrictEqual(anon.body.map(row => row.documentId), ['d1', 'd1']);
     assert.strictEqual(anon.body[0].documentName, 'water-plan.pdf', 'a dialled display name falls back');
@@ -178,7 +180,7 @@ test('passages', async (t) => {
     assert.ok(!JSON.stringify(anon.body).includes('memo.pdf'), 'a hidden parent lends no field');
     assert.ok(anon.body.every(row => !('vis' in row)));
 
-    storedDocuments(t, [DIALLED_DOCUMENT, MEMO]);
+    stored([DIALLED_DOCUMENT, MEMO]);
     const staff = await call(get, 'q=water', { user: STAFF });
     assert.strictEqual(staff.body[0].documentName, 'Water Plan');
     assert.strictEqual(staff.body[0].milestone, 'Application');

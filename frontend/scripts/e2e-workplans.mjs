@@ -94,6 +94,18 @@ export async function checkActs(context, base, timeout) {
   return reasons;
 }
 
+/** Runs in the page before the app: `read` gives each Act's axis labels by section id, `first` holds those of the first draw. */
+const watchAxes = (ids) => {
+  const read = () => Object.fromEntries(ids.map((id) => [id, [...document.querySelectorAll(`#${id} .wp-ov-tkl`)].map((el) => el.textContent).join(' | ')]));
+  window.axes = { read, first: null };
+  new MutationObserver((_, observer) => {
+    const got = read();
+    if (!Object.values(got).some(Boolean)) return;
+    window.axes.first = got;
+    observer.disconnect();
+  }).observe(document, { childList: true, subtree: true });
+};
+
 /**
  * Each Act's axis labels by section id, once every Act named in `equal` shows those labels and every one in `differ`
  * shows others. Which labels fit follows the track width the Overview last measured.
@@ -101,18 +113,18 @@ export async function checkActs(context, base, timeout) {
 const axisLabels = (page, timeout, { equal = {}, differ = {} } = {}) =>
   page
     .waitForFunction(
-      ({ ids, equal, differ }) => {
-        const got = Object.fromEntries(ids.map((id) => [id, [...document.querySelectorAll(`#${id} .wp-ov-tkl`)].map((el) => el.textContent).join(' | ')]));
+      ({ equal, differ }) => {
+        const got = window.axes.read();
         return Object.keys(equal).every((id) => got[id] === equal[id]) && Object.keys(differ).every((id) => got[id] !== differ[id]) && got;
       },
-      { ids: ACT_IDS, equal, differ },
+      { equal, differ },
       { timeout }
     )
     .then((handle) => handle.jsonValue());
 
 /**
  * Reasons a window resize with the 2018 Act minimized fails to lay out the other Acts' axes as a fresh load at the
- * new width does, or the 2018 axis once it reopens. A hidden Act measures 0 px wide, so measuring it would keep the old width.
+ * new width does, or the 2018 axis once it reopens. Measuring a hidden Act that has no layout (0 px) would keep the old width.
  */
 export async function checkResize(context, base, timeout) {
   const [from, to] = [1440, 1100];
@@ -120,10 +132,24 @@ export async function checkResize(context, base, timeout) {
   const page = await context.newPage();
   try {
     await page.clock.setFixedTime(FIXTURE_TODAY);
+    await page.addInitScript(watchAxes, ACT_IDS);
     const load = async (width) => {
       await page.setViewportSize({ width, height: 900 });
       await page.goto(new URL('/workplans', base).toString(), { waitUntil: 'domcontentloaded' });
-      await page.locator('#act-1996 .wp-ov-tkl').first().waitFor({ timeout });
+      // The Overview first draws at a placeholder width, then redraws every Act at the measured one.
+      const redrawn = () => {
+        const { first, read } = window.axes;
+        const got = read();
+        return first !== null && Object.keys(first).some((id) => got[id] !== first[id]);
+      };
+      await page.waitForFunction(redrawn, null, { timeout }).catch(async () => {
+        const first = await page.evaluate(() => window.axes.first);
+        throw new Error(
+          first
+            ? `the axis labels at ${width}px never changed from the first draw, so the check cannot tell a measured draw from the placeholder; change the widths`
+            : `the axis labels never rendered at ${width}px`
+        );
+      });
     };
     const trackPx = () => page.locator('#act-2002 .wp-ov-tlx').evaluate((box) => box.clientWidth - 368);
 
@@ -146,6 +172,59 @@ export async function checkResize(context, base, timeout) {
 
     await page.locator('#act-2018').getByRole('button', { name: '2018 Act' }).click({ timeout });
     await axisLabels(page, timeout, { equal: want }).catch(() => reasons.push(`2018 Act reopened at ${to}px: its axis labels differ from a fresh load at ${to}px`));
+  } catch (e) {
+    reasons.push(String(e.message ?? e));
+  } finally {
+    await page.close();
+  }
+  return reasons;
+}
+
+/**
+ * Reasons setting Team on the Overview moves a filter field or resizes the filter band, or draws the hidden sheet works
+ * note anywhere but under the band. Twelve copies of each work give counts of two or three digits that the filter shrinks.
+ */
+export async function checkFilterBand(context, base, timeout) {
+  const reasons = [];
+  const page = await context.newPage();
+  try {
+    await page.clock.setFixedTime(FIXTURE_TODAY);
+    const { works } = JSON.parse(readFileSync(path.join(FIXTURE_DIR, 'workplans.json'), 'utf-8'));
+    const copies = works.flatMap((work) =>
+      Array.from({ length: 12 }, (_, i) => ({
+        ...work,
+        projectId: `${work.projectId}${String(i).padStart(2, '0')}`,
+        workId: `${work.workId}-${i}`,
+        ...(work.source === 'track' && { team: i % 4 ? 'Team B' : 'Team A', staff: [{ name: `Staff ${i % 4}`, role: 'Work lead' }] })
+      }))
+    );
+    await page.route((url) => new URL(url).pathname === '/api/workplans', (route) => route.fulfill({ json: { works: copies } }));
+    await page.goto(new URL('/workplans', base).toString(), { waitUntil: 'domcontentloaded' });
+    const band = page.getByRole('group', { name: 'Filter' });
+    await band.waitFor({ timeout });
+    const measure = () =>
+      band.evaluate((el) => {
+        const box = (e) => {
+          const r = e.getBoundingClientRect();
+          return `${Math.round(r.left)},${Math.round(r.top)} ${Math.round(r.width)}x${Math.round(r.height)}`;
+        };
+        return { band: box(el), fields: [...el.querySelectorAll(':scope > .wp-ov-fld')].map(box), counts: [...el.querySelectorAll('.wp-qn')].map((q) => q.textContent).join(' ') };
+      });
+    const before = await measure();
+
+    await page.getByRole('combobox', { name: 'Team' }).selectOption('Team A', { timeout });
+    await page.waitForFunction((was) => [...document.querySelectorAll('.wp-ov-band--filt .wp-qn')].map((q) => q.textContent).join(' ') !== was, before.counts, { timeout });
+    const after = await measure();
+    const digits = (s) => s.replace(/\D/g, '').length;
+    if (digits(after.counts) >= digits(before.counts)) reasons.push(`counts ${before.counts} became ${after.counts}, no shorter, so the check proves nothing`);
+    if (after.band !== before.band) reasons.push(`Filter band moved from ${before.band} to ${after.band}`);
+    after.fields.forEach((box, i) => box !== before.fields[i] && reasons.push(`filter field ${i + 1} moved from ${before.fields[i]} to ${box}`));
+
+    const note = page.getByText(/hidden by these filters\.$/);
+    // The note's negative top margin tucks it into the band's padding, so compare against the lowest field.
+    const noteTop = await note.evaluate((n) => n.getBoundingClientRect().top);
+    const fieldsBottom = await band.evaluate((b) => Math.max(...[...b.querySelectorAll(':scope > .wp-ov-fld')].map((f) => f.getBoundingClientRect().bottom)));
+    if (noteTop < fieldsBottom) reasons.push(`hidden sheet works note starts at y ${Math.round(noteTop)}, above the last filter field's bottom at ${Math.round(fieldsBottom)}`);
   } catch (e) {
     reasons.push(String(e.message ?? e));
   } finally {

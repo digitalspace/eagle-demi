@@ -43,6 +43,15 @@ test('test gets the test realm, not prod', () => {
   assert.match(content, /window\.__env\.ENVIRONMENT = 'test';/);
 });
 
+test('dev and test get the test notify host when NOTIFY_API_LOCATION is unset', () => {
+  for (const env of ['dev', 'test']) {
+    const { status, content } = pointAt(env, { vars: { NOTIFY_API_LOCATION: '' } });
+    assert.strictEqual(status, 0, env);
+    assert.ok(content.includes(
+      "window.__env.NOTIFY_API_LOCATION = 'https://notify-api-fc-test.azurewebsites.net';"), env);
+  }
+});
+
 test('each environment gets its own eagle-admin base, empty where it has no link', () => {
   const expected = { dev: '', test: 'https://test.projects.eao.gov.bc.ca/admin', prod: '' };
   for (const [env, url] of Object.entries(expected)) {

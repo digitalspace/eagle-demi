@@ -12,13 +12,14 @@ This repository houses:
    `eagle-search`.
 
 > **Status: live in staging and prod.** Staging (`c4b0a8-test`, resources `demi-*-test`) redeploys
-> on every push to `main`. Dev is an empty sandbox shell (redeploy from Bicep on demand; the dev
-> estate was torn down 2026-08-11). Prod (`c4b0a8-prod`, resources `demi-*-prod`) deploys from a
-> tag verified on staging and has served EPIC's search since 2026-08-26.
->
-> This file covers what you need at the keyboard. Architecture, measured facts, Azure environment
-> detail and the traps live in the [wiki](https://github.com/digitalspace/eagle-demi/wiki) — start at
-> [Environment Reality & Operational Gotchas](https://github.com/digitalspace/eagle-demi/wiki/Environment-Reality-and-Operational-Gotchas).
+> on every push to `main`. Prod (`c4b0a8-prod`, resources `demi-*-prod`) deploys from a tag verified
+> on staging and serves EPIC's search; dev is an empty sandbox shell, redeployed from Bicep on demand.
+
+This file covers what you need at the keyboard. Architecture, measured facts, Azure environment
+detail and the traps live on the [EAO docs site](https://docs.eao.gov.bc.ca)
+(IDIR sign-in required). Start at `/demi/operations/known-issues/`.
+
+A path such as `/demi/architecture/`, here or in a code comment, is a page on that site.
 
 ---
 
@@ -170,7 +171,7 @@ scripts/with-search-admin.sh -- \
 what it would write, asks, and then does the three writes in the order that keeps the site up —
 index, data source, indexer reset and run. It reads the resource group, the tenant and the indexer
 identity off the resources themselves, so a prod run cannot inherit the test defaults. Outage
-symptoms and the rest of the response: `docs/runbook-search-outage.md`.
+symptoms and the rest of the response: `/demi/runbooks/search-outage/`.
 
 Each phase is one run command, and every one is a 20-45 s round trip through ARM.
 That is why a drift check is a single call and an apply is three or four, whatever `--only` names:
@@ -260,8 +261,9 @@ nothing.
 
 The run also reports documents marked extracted, not deleted, with no extraction error and no Cosmos
 chunk. With a chunk count above 0 or any index row, the document counts in `extractedNoChunks` and
-gets one `extracted-no-chunks` audit line, so you can re-extract it. With neither, it had no text and
-counts in `textless` only, as a listed document with chunk count 0 does once its rows are removed.
+gets one `extracted-no-chunks` audit line, so you can re-extract it. With neither, a sysadmin
+`?force=true` ingest recorded it as having no text, and it counts in `textless` only, as a listed
+document with chunk count 0 does once its rows are removed.
 
 | Flag | Effect |
 |---|---|
@@ -276,6 +278,17 @@ A re-seed **carries extraction state forward**. A Cosmos upsert replaces the ite
 reads `contentExtracted`, `contentExtractedAt`, `contentPageCount` and `contentExtractionError` out
 of each partition before writing it and puts them back on any document it already holds; new ids
 start unextracted. The run reports `preserved`.
+
+A re-seed skips a document DEMI owns: one staff took over from Eagle, or one DEMI created and sent
+there. It matches the Eagle id against the `id` and `eagleId` of every DEMI-owned row, under any
+project. It also leaves every sealed document as stored, whoever owns it.
+
+The run reports the skipped documents as `demiOwned`, and sealed ones Eagle owns as `sealedKept`. Each
+document in `built` must end as `written`, `demiOwned` or `sealedKept`, or the run fails with a count
+mismatch.
+
+A document created in DEMI and published while a live re-seed runs can still get a second row, so do
+not publish new uploads during one.
 
 The projects stage **resolves the Eagle slot into the same shape the push sends**. eagle-api pushes
 `proponentId`, `proponentName`, `pins` as `[{_id, name, province}]`, `applicableRegulation` and
@@ -377,9 +390,12 @@ the `demi-service-*` roles) are set aside, since those callers read every row an
 the sets must be equal, because `['team']`, `['sysadmin']` and `[]` are all level 1 but let in
 different callers. These count toward `drift=`. A row whose Eagle `read` is empty or missing is
 not compared, including a legacy Update with a missing `read` that takes its parent's read
-(`docs/public-read-backfill.md`). This script does not rewrite them, and nothing writes back to
-Eagle. Do not repair them with a full document re-push: it replaces whole rows and undoes
+(`/demi/data/eagle-mirror/` "Updates: publish gate and announce"). This script does not rewrite
+them, and nothing writes back to Eagle. Do not repair them with a full document re-push: it replaces whole rows and undoes
 DEMI-side changes.
+
+A document DEMI took over counts as the copy of its Eagle id, so Eagle's record is not `eagleOnly`.
+The row stays out of `aclMismatch`, because DEMI sets its read.
 
 One line is what a log alert matches:
 
@@ -390,7 +406,7 @@ One line is what a log alert matches:
 It covers the containers the Eagle push and the backfill write. Comments are behind `--comments`
 because the sweep costs one eagle-api request per comment period, which is too much for the nightly
 timer; a container the run did not sweep says `skipped` rather than reporting zero drift. The
-backfill itself is `docs/public-read-backfill.md`.
+backfill itself is `/demi/runbooks/public-read-backfill/`.
 
 Set `RECONCILE_SCHEDULE` to an NCRONTAB expression (six fields, seconds first) and the API app
 registers a Functions timer that runs the same check nightly and logs that line. **Prod only**
@@ -691,7 +707,7 @@ Routes moved from eagle-api, one line per ported object under its `port:` anchor
 `GET`, `POST` and `DELETE /projects/:id/cac`, `PUT /projects/:id/cac/publish` and `/unpublish`, and `POST /projects/:id/cac/members/remove` (all staff, sysadmin) are served by DEMI; no caller yet (eagle-api's admin CAC handlers are gone, eagle-admin moves at the flip). Members live only in eagle-notify, so `GET` answers `projectCAC`, `projectCACPublished` and `cacEmail` with no member list. Delete and member removal end the subscriptions in eagle-notify first, keyed by the project's Eagle id, and write nothing if that fails: 502 when eagle-notify fails, 503 when `NOTIFY_API_BASE` or `NOTIFY_API_KEY` is unset (these calls fail closed, unlike Update notifications). Differences: a member is named by `{ "address" }`, not an id; an address eagle-notify does not know answers 200 as already removed; delete also sets `projectCACPublished` false; publish refuses with 409 a project with no CAC; `cacEmail` must be an email; an unknown project is 404.
 
 <!-- port: document-feature -->
-`PUT /documents/:id` with `isFeatured` (any write credential, as for every document write) features or unfeatures a document; eagle-admin still calls eagle-api `/document/:id/feature` and `/unfeature` until the flip, and an Eagle push still sets `isFeatured` as sent. As in eagle-api, a project holds at most 5 featured documents (`FEATURED_DOCUMENTS_MAX`). Differences: the cap is a 409 with `{ error, limit }`, not a 403; re-sending `isFeatured: true` on a featured document is not refused, and a document Eagle deleted does not count; `isFeatured` other than true or false is a 400.
+`PUT /documents/:id` with `isFeatured` (any write credential, as for every document write) features or unfeatures a document; eagle-admin still calls eagle-api `/document/:id/feature` and `/unfeature` until the flip, and an Eagle push sets `isFeatured` as sent on a row Eagle owns. As in eagle-api, a project holds at most 5 featured documents (`FEATURED_DOCUMENTS_MAX`). Differences: the cap is a 409 with `{ error, limit }`, not a 403; re-sending `isFeatured: true` on a featured document is not refused, and a document Eagle deleted does not count; `isFeatured` other than true or false is a 400. `PUT /documents/:id`, `PUT /documents/:id/level` and `DELETE /documents/:id` take over a document Eagle mirrors, and sync-out sends the change to Eagle when `SYNC_OUT_EAGLE_DOCUMENT_ENABLED` is on. A level move writes `eaoStatus` (`Published` at level 4, `Rejected` below). A widen above the project is stored in `ownRead` while `read` stays capped, so it answers 200, not 409. `DELETE` flags the document, with no 409 for an Eagle row. `node src/scripts/release-document-takeover.js` returns taken-over documents to Eagle (`docs/eagle-api-port.md`, "Release taken-over documents to Eagle").
 
 ### Track team sync
 
@@ -731,7 +747,7 @@ run with no change logs `appended=0 closed=0`. A dry run reports the counts with
 
 ### NRPTI sync (test only)
 
-`src/scripts/sync-nrpti.js` copies NRPTI mines and regulatory records onto test projects that carry an EPIC project id. Rows with no matching project are dropped, and no project is created. Link rules, datasets, fields and routes: wiki `Sources-and-Status`.
+`src/scripts/sync-nrpti.js` copies NRPTI mines and regulatory records onto test projects that carry an EPIC project id. Rows with no matching project are dropped, and no project is created. Link rules, datasets, fields and routes: `/demi/data/sources-and-status/`.
 
 Set `NRPTI_SYNC_SCHEDULE` to an NCRONTAB expression and the API app registers a `syncNrpti` timer; unset, no timer is registered. Test and prod set no schedule, so no timer runs. The timer writes only when `ENRICHMENT_SOURCES` lists `nrpti`, and prod lists no source.
 
@@ -751,6 +767,26 @@ scripts/demi-devbox.sh run --env test -- 'git pull --ff-only && yarn install && 
 ```
 
 Drop `--live` and the variable for a dry run. The last line of output is the result, for example `nrpti: mode=live result=written linked=<n> projects=<n> stale=<n> cleared=<n>`. `mode` is `dry`, `live` or `clear-only`; `result` is `written`, `dry` or `skipped:disabled`. A failed run prints `nrpti: result=failed error=...` and exits 1.
+
+### Source sync runner and CORE (test only)
+
+`src/sync-in/` runs syncs that copy another system's data into DEMI. `src/sync-in/sources.js` lists its sources. CORE is the only one so far.
+
+CORE is the mines and permits system of Mines Digital Services (MDS), which also runs NRPTI. The sync reads the CORE test system through the Mineshare API.
+
+The sync copies mines and their permits onto linked projects, and creates no project. Links come only from the reviewed table `src/data/core-mine-projects.json`. Only staff can read the rows, on `GET /api/projects/{id}/mines`.
+
+| Command | Effect |
+|---|---|
+| `node src/scripts/sync-source.js core` | Dry run: fetches and checks, writes nothing |
+| `node src/scripts/sync-source.js core --live` | Writes `mines`, and the run record `sync-run-core` in `config` |
+| `node src/scripts/sync-source.js core --live --allow-drop` | The same, and accepts fewer than half the rows of the last good run |
+
+A live run writes only when `ENRICHMENT_SOURCES` lists `core`; otherwise it reports `skipped:disabled`. Both modes need `CORE_CLIENT_SECRET`. The API app gets it from Key Vault (see [Secrets live in Key Vault](#secrets-live-in-key-vault)); `demi-run` on the devbox does not export it, so read it from the vault there first.
+
+Set `CORE_SYNC_SCHEDULE` to an NCRONTAB expression and the API app registers a `syncCore` timer that makes the live run; unset, no timer is registered. Test runs it daily at 10:45 UTC. Prod sets no schedule, source or secret.
+
+Each run logs one `[sync-in] source=core mode=<mode> result=<result>` line, and the alert `demi-sync-core-<env>` reads it (see [Alerts](#alerts)). Rows expire 7 days after the last good run.
 
 ### Staff works route
 
@@ -854,8 +890,8 @@ read, minus blanks and `compliance`, capped by the parent's read through `capRea
 ladder token under a cap keeps only its privileged names and the names the cap also carries; it no
 longer lands at `team`. The old rule also stored an Update with a status and a missing or empty
 `read` as `[]`, so `--reverse` gives each such Update, archived ones aside, its parent's read
-(docs/public-read-backfill.md "Drafts with no read"). An Update with no status and `read: []` stays
-`[]` under both rules.
+(`/demi/runbooks/public-read-backfill/` "What the backfill cannot recover"). An Update with no status
+and `read: []` stays `[]` under both rules.
 
 Two checks go with a `--live` run:
 
@@ -944,7 +980,7 @@ implementation:
 | API | `demi-api-fc-test` — Functions **Flex Consumption** (FC1) on plan `demi-plan-fc-test`, scale 0-20 instances, 2048 MB each. Manage with `az functionapp` |
 | Database | **Azure Cosmos DB for NoSQL** (`@azure/cosmos`), account `demi-cosmos-test` |
 | Search | **Azure AI Search** `demi-search-test` — Basic, keyless, private endpoint only. Live indexes `chunks`, `projects`, `documents` since the cutover on 2026-08-22. The retired `demi-*` indexes are still present and still indexing — they are the rollback target (`azure/search/README.md`) |
-| Object store | `nrs.objectstore.gov.bc.ca`, bucket `zdspnb`, no key prefix (S3-compatible, `minio` client). Same bucket eagle-api TEST writes to |
+| Object store | Test reads the documents account `demidocstestvymaysch2agd`, container `documents-test` (`azure` backend). The NRS bucket `zdspnb` (`nrs.objectstore.gov.bc.ca`, S3-compatible) stays a full copy kept by store sync. Prod still reads NRS (`minio` backend) |
 | Frontend | React (Vite), built to `frontend/dist`, published to the `$web` container of the `demiweb…` storage account (`azure/modules/static-site.bicep`) and served through the Front Door profile in `eagle-search` |
 | Edge | Azure Front Door Standard, profile `eagle-edge-<env>` — **owned by `eagle-search`**, not by this repo. It supplies TLS, the security headers and the SPA fallback rewrite that `$web` cannot |
 | IaC | Bicep — `azure/main.bicep`, `azure/modules/` |
@@ -970,7 +1006,7 @@ Some implementation details worth knowing before you touch them:
 - **GeoJSON is `[longitude, latitude]`** end to end. Cosmos stores it, AI Search indexes it as a
   `GeographyPoint`, and the API returns it unchanged.
 
-Fuller detail: [Architecture](https://github.com/digitalspace/eagle-demi/wiki/Architecture).
+Fuller detail: `/demi/architecture/`.
 
 ---
 
@@ -1031,6 +1067,13 @@ To clear the counter after a fix is deployed, re-post the document as a sysadmin
 `chunkIngestFailedAt: null` on the document row. The counter also expires on its own once the last
 failure is older than the window.
 
+A markdown post that yields no chunks (a broken OCR engine returns only image placeholders) writes
+and deletes nothing. The document keeps its chunks and page fields, is marked extracted with an
+error starting `chunk ingest refused: extraction produced no chunks`, and answers 200 with
+`recordedError: true`; it does not count toward the 409 guard. A sysadmin re-posts with
+`?force=true` for a document that truly has no text. `db:purge-extraction` requeues such a
+document without deleting its chunks or index rows, and counts it in `kept`.
+
 A re-post skips chunks whose stored `itemHash` already matches and writes nothing for them; the
 chunk keeps its older parent stamp. A re-stamp walk clears `itemHash`, so the next re-post
 rewrites every chunk a walk touched. Skipping also means a re-post does not put back a chunk that
@@ -1047,8 +1090,7 @@ app never loads, and `scripts/package-api.py` excludes it from the deploy packag
 
 ## Authentication & authorization
 
-See [ADR-004: Read ACL Authorization Model](https://github.com/digitalspace/eagle-demi/wiki/ADR-004-Read-ACL-Authorization-Model)
-for the full rationale.
+See `/demi/decisions/adr-004-read-acl-authorization-model/` for the full rationale.
 
 **Authentication.** Keycloak (BC Gov loginproxy), realm `eao-epic`. Tokens are verified against JWKS
 with `RS256` pinned and the issuer checked (`src/helpers/auth.js`). `KEYCLOAK_URL`, `KEYCLOAK_REALM`,
@@ -1083,13 +1125,14 @@ ability to mint a wider key.
 The Eagle mirror, `PUT /api/eagle/*`, is narrower still: only eagle-api may call it. Its handlers
 write any project, so `requireEagleMirror` also demands that the caller's registry row id
 (`req.user.keyId`) is listed in `DEMI_EAGLE_MIRROR_PRINCIPALS`, that it holds
-`demi-service-write`, and that it has no project scope. The setting is a comma list and
-defaults to `apim:eagle-api`, which is eagle-api arriving through API Management. Set but empty,
-it refuses everyone. Staff users, the break-glass `ADMIN_API_KEY`, the extractor key and any
-other minted `demi-service-write` key get 403, and each refusal logs a warning with the
-principal and route. See
-[ADR-007](https://github.com/digitalspace/eagle-demi/wiki/ADR-007-Service-to-Service-Credentials)
-and [Connecting an Application to DEMI](https://github.com/digitalspace/eagle-demi/wiki/Connecting-an-Application-to-DEMI).
+`demi-service-write`, and that it has no project scope.
+
+The setting is a comma list and defaults to `apim:eagle-api`, which is eagle-api arriving through
+API Management. Set but empty, it refuses everyone.
+
+Staff users, the break-glass `ADMIN_API_KEY`, the extractor key and any other minted
+`demi-service-write` key get 403, and each refusal logs a warning with the principal and route. See
+`/demi/decisions/adr-007-service-to-service-credentials/` and `/demi/access/connect-an-application/`.
 
 The PDF title worker routes, `/api/documents/pdf-title/*` and `/api/documents/:id/pdf-title*`,
 use the same check with their own list, `DEMI_PDF_TITLE_WORKER_PRINCIPALS` (bicep
@@ -1172,14 +1215,20 @@ segment deeper. The prefix is applied inside the backend; callers pass the recor
 (`zdspnb`) and prod (`ozwdez`) keep keys at the bucket root and set no prefix.
 
 **Downloads:** `GET /api/documents/:id/download` returns a 5-minute presigned URL, gated by the same
-ACL as the metadata read — a caller who cannot see a document cannot fetch its bytes. The URL says
-`attachment`; `?inline=1` makes a PDF or a PNG, JPEG, GIF or WebP image open in the browser instead,
-and every other type stays a download. The JSON body's `inline` field says which one this file got.
-A `HEAD` on the same path is answered by DEMI itself and never redirects, because the presigned URL is signed
-for GET only: 200 with the file's `Content-Type`, `Content-Length` and `Content-Disposition`, or the
-same 404 as GET. HEAD also checks the store. If the store says the object is missing, HEAD returns
-404, while GET still returns a link. If the store times out (3 seconds) or is down, HEAD answers from
-the document record. Any other store error, such as access denied, is a 500.
+ACL as the metadata read. One case differs: a public document's file also opens under a project
+notification the caller cannot read, where the metadata read answers 404.
+
+The URL says `attachment`; `?inline=1` makes a PDF or a PNG, JPEG, GIF or WebP image open in the
+browser instead, and every other type stays a download. The JSON body's `inline` field says which one
+this file got.
+
+DEMI answers a `HEAD` on the same path itself and never redirects it, because the presigned URL is
+signed for GET only. The answer is 200 with the file's `Content-Type`, `Content-Length` and
+`Content-Disposition`, or the same 404 as GET.
+
+HEAD also checks the store. If the store says the object is missing, HEAD returns 404, while GET still
+returns a link. If the store times out (3 seconds) or is down, HEAD answers from the document record;
+any other store error, such as access denied, is a 500.
 
 ---
 
@@ -1242,9 +1291,9 @@ the `demiwebtest…` static-website storage account, deployed from `azure/main.t
 
 `FRONTEND_STORAGE_ACCOUNT` has **no default and cannot be guessed** — the account name carries a
 `uniqueString` suffix. Take it from the `frontendStorageAccountName` output of the newest
-`deploy-infra.sh <env> --foundation` run (deployment `infra-fnd-<sha>-<hhmmss>`). An
-application-only run emits that output, `frontendStaticSiteHostName` and `apimGatewayUrl` as empty
-strings. The script aborts rather than inventing one, and `all` therefore needs it too.
+foundation deployment (`infra-fnd-<sha>-<hhmmss>`), because an application-only run emits it,
+`frontendStaticSiteHostName` and `apimGatewayUrl` empty. The script aborts rather than inventing
+one, and `all` therefore needs it too.
 
 ```bash
 # API by hand (Flex publishes through config-zip; deploy-azure.sh is frontend-only):
@@ -1263,8 +1312,100 @@ Build the package from a checkout that already has `node_modules` installed — 
 
 Order matters when an infra deploy adds a setting that turns on a function, such as
 `INTAKE_STORAGE_ACCOUNT` for `intakeScanSweep`. The function registers only when the API code
-deploys again. `deploy-infra.sh --live` ends with `scripts/check-api-functions.sh <env>`, which fails
-and names the workflow to re-run when a function is missing.
+deploys again. After a successful apply, `infra.yaml` runs `scripts/check-api-functions.sh <env>`,
+which warns and names the API workflow to re-run when a function is missing.
+
+### Infrastructure deploy
+
+`.github/workflows/infra.yaml` deploys `azure/main.bicep` with `azure/main.<env>.bicepparam`.
+
+| Trigger | Environment | What runs |
+|---|---|---|
+| Pull request that touches `azure/**` (not `azure/search/**`) or the infra scripts | test | What-if, written to the job summary |
+| Push to `main` | test | What-if and app settings check, then apply when the `test-infra` variable `INFRA_APPLY` is `true` |
+| Manual run on `main` | test | What-if and app settings check, then apply |
+| Manual run on a `v*` tag | prod | What-if and app settings check, then apply |
+
+| Manual-run input | Default | Effect |
+|---|---|---|
+| `what-if-only` | `false` | Stops after the what-if |
+| `foundation` | `false` | Deploys the foundation layer too |
+
+```bash
+# prod what-if, nothing is applied
+gh workflow run infra.yaml --ref <tag> -f what-if-only=true
+
+# prod apply
+gh workflow run infra.yaml --ref <tag>
+```
+
+Before the apply, `scripts/infra-preflight.sh` checks that the vault holds every secret name the app
+resolves and that the devbox key matches the live VM. It turns the extraction job off when the vault
+lacks `extraction-job-api-key`, and it tells the deploy whether the devbox VM exists. An existing VM
+is deployed without its OS disk type, so a deploy does not fail while the VM is starting or stopping.
+
+After the apply, `scripts/infra-postdeploy.sh` checks that the Key Vault references resolve.
+
+The application layer is the Function App, the secret sync, the availability test and the devbox.
+A run also deploys the foundation when the `foundation` input is on, when no foundation deployment
+has succeeded yet, or when a foundation file changed since the last one. Foundation files are
+`azure/main.bicep`, the `main.*.bicepparam` files and these modules under `azure/modules/`:
+`identity`, `key-vault`, `cosmos-nosql`, `cosmos-alerts`, `observability`, `audit-logs`, `foundry`,
+`ai-search`, `search-existing`, `apim`, `static-site`, `document-storage`, `document-intake`,
+`cost-budget`.
+
+The workflow uses three GitHub environments. `test-infra-plan` runs pull-request what-ifs with an
+identity that cannot apply. `test-infra` and `prod-infra` run the what-if and the apply; `prod-infra`
+accepts only `v*` tags. Each of the three holds the variable `DEVBOX_SSH_PUBLIC_KEY`, a public key.
+
+Anyone who can push a `v*` tag can apply prod. The repository admin sets two things in GitHub:
+
+- required reviewers on the `prod-infra` environment
+- a tag ruleset on `v*` that limits who creates those tags
+
+`scripts/bootstrap-infra.sh` creates the identities, roles and federated credentials. A person with
+rights to create identities on the resource group, and roles and role assignments on the resource
+group and its subscription, runs it, with `gh` signed in. Each credential's subject is
+the repository's OIDC subject prefix, read from GitHub, plus `:environment:<github environment>`.
+
+The deploy identity's role cannot list storage, Cosmos,
+search, Foundry or function keys, or API Management secrets.
+
+The deploy identity grants and removes Azure role assignments only under a condition. The role must
+be one the templates grant, and the principal one the templates grant roles to. The script reads
+those principals from Azure, so rerun it after a deploy creates a new module identity.
+
+On-upload malware scanning adds one exception. The first time it is turned on for an account,
+Defender assigns the Defender Storage Malware Data Scanner role to the subscription's
+`storageDataScanner` identity, on the deploy identity's behalf. The condition allows that role for
+that identity only.
+
+A role on the subscription gives the deploy identity `Microsoft.Security/datascanners/read` and
+`write`. Without both, Azure accepts the setting and stores scanning as off. When the scanner does
+not exist yet, the script says so; rerun it after scanning is first turned on in that subscription.
+
+That condition does not cover Cosmos data-plane role assignments. The templates deploy them, so the
+deploy identity can create one for any principal, itself included. The required reviewers on
+`prod-infra` and the `v*` tag ruleset are the control for that.
+
+On a new environment, deploy `azure/modules/identity.bicep` by hand before the first run.
+
+An apply replaces each function app's whole app settings list, so it deletes any setting the
+template does not name. Before the apply, `scripts/infra-appsettings-check.sh <env>` compares the
+live setting names on `demi-api-fc-<env>`, `demi-pdf-title-<env>`, `demi-secret-rotator-<env>` and
+`demi-secret-sync-<env>` with the names in their modules. It reads names only, never values.
+
+A name that is live but not in the module fails the run, so nothing is applied. To clear it, add
+the setting to the module's `appSettings` block, or remove it from the app. Pull requests skip the
+check because the plan identity cannot list app settings.
+
+The what-if summary does not show app settings. What-if does not evaluate a resource whose name or
+condition depends on another resource in the same deployment. The summary lists it as Unsupported,
+with its template expression and the reason.
+
+These stay hand-run and are not in the workflow:
+`azure/document-backup.<env>.bicepparam` (it writes a delete lock), `azure/ai-search.prod.bicepparam`
+and `scripts/apply-cosmos-index.sh`.
 
 ### Prod infrastructure
 
@@ -1297,37 +1438,14 @@ Object-store credentials come from the `nr-object-store-credential` secret in `6
 (`user_account` / `password`). The credentials the app resolves by reference come from
 `demi-kv-prod` — see "Secrets live in Key Vault" below.
 
-```bash
-# what-if — the default, nothing is applied
-./scripts/deploy-infra.sh prod
-
-# apply
-CONFIRM_PROD=yes ./scripts/deploy-infra.sh prod --live
-```
-
-`--live` is required to apply in every environment; prod additionally refuses without
-`CONFIRM_PROD=yes`.
-
-The plain command deploys the application layer only — the Function App, the secret sync, the
-availability test and the devbox. `--foundation` deploys everything, and is required after a change
-to one of the thirteen foundation modules under `azure/modules/`: `identity`, `key-vault`,
-`cosmos-nosql`, `observability`, `audit-logs`, `foundry`, `ai-search`, `search-existing`, `apim`,
-`static-site`, `document-storage`, `document-intake`, `cost-budget`.
-
-```bash
-# foundation and application together
-CONFIRM_PROD=yes ./scripts/deploy-infra.sh prod --foundation --live
-```
-
-An application run compares those modules against the commit the last `--foundation` run deployed
-from. If any of them changed, or has an uncommitted edit, it refuses under `--live` and warns under
-what-if. A change to `azure/main.bicep` or a `.bicepparam` file only warns, because those files
-change for application work too.
+Prod applies come from a manual `infra.yaml` run on a `v*` tag; see
+[Infrastructure deploy](#infrastructure-deploy). Run it with `what-if-only=true` first and read the
+summary before the apply.
 
 ### Cosmos indexing policy only
 
 A change to one container's `indexingPolicy` in `azure/modules/cosmos-nosql.bicep` does not need a
-`--foundation` run (about 32 minutes on prod). `scripts/apply-cosmos-index.sh` applies just that
+foundation run (about 32 minutes on prod). `scripts/apply-cosmos-index.sh` applies just that
 policy in about a minute.
 
 ```bash
@@ -1359,8 +1477,8 @@ because `az cosmosdb sql container update` does not carry them over.
 Exit codes: 0 no drift, or applied and confirmed; 1 failure, including a diff error and a live
 policy that still differs after the update; 2 bad usage or refused; 3 dry run found drift.
 
-It does not record a foundation deployment. The next `deploy-infra.sh <env> --live` still sees
-`cosmos-nosql.bicep` changed since the last `--foundation` run and refuses until one runs.
+It does not record a foundation deployment. The next `infra.yaml` run sees `cosmos-nosql.bicep`
+changed since the last foundation run and deploys the foundation.
 
 ### Secrets live in Key Vault
 
@@ -1383,6 +1501,7 @@ It does not record a foundation deployment. The next `deploy-infra.sh <env> --li
 | `access-gate-password` | password `POST /api/gate` accepts, gating the public site | only where the site runs a curtain; not prod | renew |
 | `pdf-title-worker-api-key` | registry key the PDF title worker presents as `X-Api-Key` | only where `deployPdfTitleWorker` is true; see [PDF title worker](#pdf-title-worker) | renew; replace by hand before the key's own `expiresAt` |
 | `eagle-sync-out-client-secret` | Keycloak client secret the Eagle sync-out consumer uses | only where `syncOutQueue` is set: test | renew |
+| `core-client-secret` | Keycloak client secret of the CORE mines sync, issued by the MDS team | only where `coreSyncSchedule` is set: test | renew |
 | `edge-ban-policy` | the edge ban policy JSON, config and not a credential | only where the ban timer runs | renew |
 | `openshift-token-<env>` | ServiceAccount token the secret sync writes OpenShift Secrets with | `demi-kv-test` only; prod runs no sync | renew |
 | `dev-openshift-token` | the same for `6cdc9e-dev`, which `demi-kv-test` also serves | `demi-kv-test` only | renew |
@@ -1424,8 +1543,8 @@ The same list from anywhere else answers `ForbiddenByConnection`, owner or not: 
 vault's private endpoint. That failure is the control, not a problem to route around — it is also
 why `peSubnetId` has no default in `azure/modules/key-vault.bicep`.
 
-`deploy-infra.sh` checks the live vault against the expected names from the devbox before it
-deploys anything, and refuses when one is missing, because a reference to a secret nobody set
+`scripts/infra-preflight.sh` checks the live vault against the expected names before `infra.yaml`
+deploys anything. It refuses when one is missing, because a reference to a secret nobody set
 resolves to nothing and reports no error.
 
 Landing-zone policy refuses a secret write without an expiry date. Key Vault sends a
@@ -1546,7 +1665,8 @@ stay in OpenShift and are set by hand; `demi-kv-prod` holds only what Azure itse
 Key Vault references from `demi-api-fc-prod`. `deploySecretSync` in `azure/main.prod.bicepparam` is
 false, so a prod infrastructure deploy creates no sync app.
 
-- Code: `src/secret-sync/`. Infrastructure: `azure/modules/secret-sync.bicep`.
+- Code: `src/secret-sync/`. Infrastructure: `azure/modules/secret-sync.bicep`. OpenShift RBAC:
+  `openshift/secret-sync/`.
 - The app routes ALL outbound traffic through the VNet (`outboundVnetRouting.allTraffic: true`), not
   just vault traffic. Its subnet also needs the landing-zone route table `openshift-public-endpoint`
   attached, or hub BGP routes swallow the OpenShift API's public range (`142.34.0.0/16`) and port
@@ -1576,12 +1696,18 @@ An OpenShift Secret with several keys is several entries merged into one Secret 
 Dev names carry a `dev-` prefix because `demi-kv-test` is the nonprod vault and serves both nonprod
 namespaces.
 
-**To add a secret**: set the value in the vault from the devbox
-(`az keyvault secret set --vault-name demi-kv-<env> --name <name> --value '<value>'`); create the
-OpenShift Secret once by hand if the namespace does not already have it
-(`oc create secret generic <name> --from-literal=<key>=placeholder`, any placeholder value — the
-first run overwrites it); then add one line per key to `mapping.json`, and merge. The staging
-workflow deploys it on push to main. The next event or the next daily run writes it.
+**To add a secret**:
+
+1. Set the value in the vault from the devbox
+   (`az keyvault secret set --vault-name demi-kv-test --name <name> --value '<value>'`).
+2. Create the OpenShift Secret once by hand if the namespace does not have it
+   (`oc create secret generic <name> --from-literal=<key>=placeholder -n <ns>`). The first run
+   overwrites the placeholder.
+3. Add the Secret name, and any workload it rolls, to the matching
+   `openshift/secret-sync/rbac-<env>.yaml`. Apply that file before the mapping merges, or the sync
+   gets 403. The apply steps are in `openshift/secret-sync/README.md`.
+4. Add one line per key to `mapping.json` and merge. The staging workflow deploys it on push to
+   main, and the next event or daily run writes it.
 
 **To force a run**: create a new version of any mapped secret, or run the timer by hand from the
 portal (`demi-secret-sync-test` → Functions → `secretSyncDaily` → Code + Test → Run). The run logs
@@ -1619,16 +1745,74 @@ Backup gate: the API refuses every lease until `backupAccountName` is set for th
 the `originals` container (`backupContainerName`, app setting `BACKUP_CONTAINER`), in Archive tier,
 with matching size and MD5. Test and prod both set it.
 
+Two API timers copy missing originals into that container:
+
+| Timer | Setting | Test and prod | Reads |
+|---|---|---|---|
+| `backupSweep` | `BACKUP_SWEEP_SCHEDULE` | `0 */5 * * * *` | rows changed in the last 2 hours |
+| `backupSweepFull` | `BACKUP_SWEEP_FULL_SCHEDULE` | `0 30 3 * * *` | every row with an `s3Key` |
+
+- The sweep reads rows with system access, which never opens sealed rows. Sealed documents are
+  not backed up by the sweep. The operator copy in `src/scripts/backup-originals.js` covers them.
+- A row is held, not copied, when its title record for its current file is `titled` or
+  `needs-review`, or when a lease or an in-flight write exists. The stored file may carry a title.
+  Held files count as `held` and are logged as an error.
+- The sweep refuses to run unless `STORAGE_BACKEND=azure`, or `STORAGE_BACKEND=minio` with an empty
+  `MINIO_KEY_PREFIX`. With `azure` it reads the documents container, `AZURE_STORAGE_CONTAINER`.
+- Each run has a time budget: 4 minutes for `backupSweep`, 25 minutes for `backupSweepFull`. Past
+  the budget a run starts no new copy. The files it did not reach count as `deferred`.
+- The bicep parameters are `backupSweepSchedule` and `backupSweepFullSchedule`. An empty
+  `backupSweepSchedule` turns both timers off and attaches no sweep identity.
+- The timers write as `eagle-backup-sweep-<env>`, attached to the API app as a second identity.
+  `BACKUP_CLIENT_ID` holds its client id and is used for blob calls only. `AZURE_CLIENT_ID` stays
+  `demi-identity-<env>`.
+- That identity holds Storage Blob Data Contributor on `originals` only, with a condition that
+  denies blob delete. `azure/modules/document-backup.bicep` creates it, so deploy that module
+  before `main.bicep` sets the schedule.
+- A refused lease with reason `no-backup` is retried after 1 hour. Other reasons wait 24 hours.
+- Alert `demi-backup-sweep-<env>` fires when a `[backup-sweep]` summary line has `failed` above 0,
+  or when no summary line arrives for 3 hours.
+
+Two more API timers keep the NRS bucket and the Azure documents container in step, copying in both
+directions:
+
+| Timer | Setting | Test and prod | Reads |
+|---|---|---|---|
+| `storeSync` | `STORE_SYNC_SCHEDULE` | `0 */5 * * * *` | keys of rows changed in the last 2 hours |
+| `storeSyncFull` | `STORE_SYNC_FULL_SCHEDULE` | `0 30 2 * * *` | every key in either store or in the sync-state container |
+
+- A timer is registered only when its setting is non-empty. Schedules run in UTC.
+- The bicep parameters are `storeSyncSchedule` and `storeSyncFullSchedule`. Both are set only where
+  `deployDocumentStorage` is true. An empty `storeSyncSchedule` turns both timers off.
+- Alert `demi-store-sync-<env>` fires when a summary line has `failed` or `conflict` above 0, or
+  when no `pass=full` summary line arrives for 26 hours. It is off until `deployStoreSyncAlert` is
+  true. Set it in an environment only after that environment logs its first full pass.
+- The job needs `AZURE_STORAGE_ACCOUNT`, `AZURE_STORAGE_CONTAINER`, `STORE_SYNC_STATE_CONTAINER` and
+  an empty `MINIO_KEY_PREFIX`, plus the `MINIO_*` settings for the NRS bucket. Without them each
+  run logs an error and does nothing.
+- The sync-state container holds one zero-byte record per key. The record, not a clock, says which
+  side changed since the last pass. A key that changed on both sides is not copied and is logged as
+  a conflict.
+- A key missing on one side is copied there. A delete follows only when a record shows the key was
+  synced before.
+- A backup key, or a key DEMI wrote, removed from Azure is deleted from NRS. A backup key removed
+  from NRS is deleted from Azure. Any other key removed from NRS stays in Azure and counts as
+  `nrsDeleted`.
+- Keys under `zips/` and `DO_NOT_DELETE_restic_backup/` are skipped.
+- Each run has a time budget: 4 minutes for `storeSync`, 25 minutes for `storeSyncFull`. The keys
+  it did not reach count as `deferred`.
+- Each run logs a `[store-sync]` summary line ending in `failed=<n>`.
+
 **To enable it in an environment**, in that environment's param file:
 
 1. Set `deployPdfTitleWorker = true`. `apiFlexSubnetId` must also be set, because the worker reads
    the API host from the Flex API module.
-2. Add `pdf-title-worker-api-key` to `optionalSecretNames`. `deploy-infra.sh` refuses to deploy
-   until the vault holds the secret, and the app is created only when the flag, the secret and
+2. Add `pdf-title-worker-api-key` to `optionalSecretNames`. `scripts/infra-preflight.sh` refuses
+   to deploy until the vault holds the secret, and the app is created only when the flag, the secret and
    `apiFlexSubnetId` are all set.
 3. Mint the key (below) and put its key id in `pdfTitleWorkerPrincipals`. Until then the API
    refuses the worker on every route.
-4. Run `scripts/deploy-infra.sh <env> --live`.
+4. Apply it through `infra.yaml` (see [Infrastructure deploy](#infrastructure-deploy)).
 5. Grant `demi-cicd-test` Website Contributor on the new app (see
    the RBAC row in the CI identity table under Deployment), so the workflow can deploy it.
 
@@ -1661,7 +1845,7 @@ another date. The secret rotator only renews the vault copy; it cannot replace t
 
 1. Mint a new key as above. `az keyvault secret set` writes a new version of the same secret.
 2. In `pdfTitleWorkerPrincipals`, list both key ids, comma-separated.
-3. Run `scripts/deploy-infra.sh <env> --live`.
+3. Apply it through `infra.yaml` (see [Infrastructure deploy](#infrastructure-deploy)).
 4. Recycle the app so it reads the new version: `az functionapp stop`, then `start`
    (`restart` does not re-read a reference).
 5. Check that the next run succeeds, then revoke the old key with
@@ -1721,7 +1905,7 @@ without revisiting that grant. A missing grant fails the first step of
 `scripts/deploy-azure.sh frontend` with a 403, before the build.
 
 1. **Give eagle-search the origin hostname.** `main.bicep` outputs `frontendStaticSiteHostName`
-   (`demiweb….z13.web.core.windows.net`) from a `--foundation` run only; an application-only run
+   (`demiweb….z13.web.core.windows.net`) from a foundation run only; an application-only run
    emits it empty. It goes into eagle-search's `demiFrontendWebHostName`
    parameter, which is what adds DEMI's route to the shared Front Door profile.
 
@@ -1833,7 +2017,7 @@ federated credential, with no client secret anywhere:
 | RBAC | Website Contributor on `demi-api-fc-test`, `demi-pdf-title-test`, `demi-secret-sync-test` and `demi-secret-rotator-test`, each granted **individually** by hand, outside bicep (`demi-pdf-title-test` exists only once `deployPdfTitleWorker` is true), plus Storage Blob Data Contributor (publish the bundle) **and** Storage Account Contributor (enable static website hosting) on the static-website account — both assigned by `static-site.bicep` from `frontendUploaderPrincipalId`. Nothing at resource-group scope. Website Contributor gives nothing at all on a storage account, and the data role alone cannot turn `$web` on |
 | Config | All four values live on the **`test` GitHub environment**, nothing at repo scope and nothing hardcoded: secrets `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`; variables `AZURE_SUBSCRIPTION_ID`, `AZURE_RESOURCE_GROUP` |
 
-For a new Function app the order is: `scripts/deploy-infra.sh <env> --live` creates it, then grant
+For a new Function app the order is: an `infra.yaml` apply creates it, then grant
 `demi-cicd-<env>` Website Contributor on it, then its staging workflow deploys it. Until both are
 done, the pdf-title and secret rotator workflows skip with a notice.
 
@@ -1902,13 +2086,9 @@ It cannot see secure parameters and it does not validate resource-provider rules
 secrets by hand before applying. The credentials that used to be round-tripped through parameters
 are vault-only now, so the template has nothing left to blank for those.
 
-It is not a loaded gun, though, and now for two independent reasons. **No dev workflow contains an
-infra job at all** — the `deploy-infra` job became a loginless `validate-infra` on 2026-08-04, and
-that in turn moved to `pr.yaml` as `validate-bicep` on 2026-08-05 when the deploy workflows were
-split. A template that will not compile is a pull-request problem; it has no bearing on whether a
-zipdeploy should run, so it no longer blocks one. And the CI identity is scoped to the Flex app
-`demi-api-fc-test` plus a data-plane role on one storage account, so it could not run an ARM
-deployment even if a job came back. Infrastructure changes go through `az` by hand meanwhile.
+Only `infra.yaml` runs ARM deployments, under its own infra identities. The app deploy identity
+`demi-cicd-<env>` is scoped to the Function apps plus a data-plane role on one storage account, so
+it cannot run one. `pr.yaml` `validate-bicep` compiles the templates on every pull request.
 
 Things that will cost you time if you rediscover them:
 
@@ -1922,8 +2102,7 @@ Things that will cost you time if you rediscover them:
   that sync runs asynchronously after the package upload succeeds.
 - **Never ship `.env`.** App settings supply every variable in Azure.
 
-More in
-[Environment Reality & Operational Gotchas](https://github.com/digitalspace/eagle-demi/wiki/Environment-Reality-and-Operational-Gotchas).
+More in `/demi/operations/known-issues/`.
 
 ### Alerts
 
@@ -1940,6 +2119,7 @@ Everything below mails one action group, `demi-alerts-<env>`, created in
 | `demi-sync-out-failed-<env>` | `AppTraces` | 2 | A sync-out message to eagle-api failed after its retries. Wherever `syncOutQueue` is set: test only |
 | `demi-track-projects-poll-<env>` | `AppTraces` | 2 | No `[track-projects-poll] mode=live` line in 20 minutes, or one with `failures=` over 0, or `run failed`. Checked every 5 minutes, wherever `syncProjectsSchedule` is set |
 | `demi-track-teams-<env>` | `AppTraces` | 2 | No `[track-teams] mode=live` line in 26 hours, or one with `failures=` over 0, or `nightly run failed`. Checked hourly, wherever `syncTeamsSchedule` is set |
+| `demi-sync-core-<env>` | `AppTraces` | 2 | No `[sync-in] source=core mode=live result=written` line in 26 hours, or a CORE line with `failures=` over 0. Checked hourly, wherever `coreSyncSchedule` is set: test only |
 | `demi-track-push-<env>` | `AppTraces` | 2 | In any 30 minutes, checked every 15: a `[demi-api] Track refused apim:` line or a `track` subscription with no registry row. Also an error-level `[track-push]` line that is not retryable, or 2 or more retryable lines for one project id. APIM 401, 429 and 504 write no app line and show only in the Track log |
 | `demi-track-drift-<env>` | `AppTraces` | 2 | The last `[track-teams] mode=live` line with `trackProjects=` over 0 shows `created=` or `updated=` over 0, or more `orphaned=` than the line before it. Checked hourly. Needs `deployTrackDriftAlert` true (default false) and `syncTeamsSchedule` set |
 | `demi-chunk-ingest-failures-<env>` | `AppTraces` | 2 | Five or more `chunk write incomplete`, `chunk ingest rejected` or `Chunk ingest failed` lines in an hour |
@@ -2100,7 +2280,7 @@ REST API, so it cannot be scripted. CodeQL above provides the same analysis engi
 
 React app under `frontend/`, built with Vite to `frontend/dist`. Every route requires a Keycloak
 session with `staff`, `sysadmin` or `demi-admin`; there is no anonymous screen. Screen list, routes
-and backend calls: [[Frontend]] on the wiki.
+and backend calls: `/demi/frontend/`.
 
 ```bash
 cd frontend
@@ -2127,5 +2307,3 @@ every API call from `parity/fixtures/`, so nothing on disk changes and no API is
 ## Related repositories
 
 - [eagle-api](https://github.com/bcgov/eagle-api) — reads read-only cached project/document entries
-- [eagle-demi wiki](https://github.com/digitalspace/eagle-demi/wiki) — architecture, measurements,
-  Azure environment, ADRs

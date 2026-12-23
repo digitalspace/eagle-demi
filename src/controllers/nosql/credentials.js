@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * Selected Credentials administration (docs/rbac-architecture.md §1), sysadmin only. No update
+ * /demi/access/access-checks-and-credentials/ "Selected Credentials". Sysadmin only. No update
  * endpoint: a changed grant is a new row, so the grant in force at any past moment stays readable.
  */
 

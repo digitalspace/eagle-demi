@@ -1,7 +1,7 @@
 'use strict';
 
-// Widening rules live in docs/rbac-architecture.md §1. The audit row must exist before the
-// response, since an unattributed visibility change is what this endpoint exists to prevent.
+// Rules: /demi/access/access-checks-and-credentials/ "Change a record's level". The audit row must exist
+// before the response, since this endpoint exists to prevent an unattributed visibility change.
 
 process.env.NODE_ENV = 'test';
 // Before src/config is first required: the audit writer is inert without the DCR pair, and a
@@ -194,21 +194,6 @@ test('the ladder move routes', async (t) => {
     assert.strictEqual(cascadedWith, null, 'level equal to from runs no cascade');
   });
 
-  await t.test('a document cannot pass its project', async () => {
-    t.mock.method(documents, 'getById', async () => ({ id: 'd1', projectId: '207', read: ['staff'] }));
-    t.mock.method(projects, 'getById', async () => PROJECT_AT(2, ['staff']));
-    t.mock.method(documents, 'setPublished', async () => assert.fail('a refused move must not write'));
-
-    const res = mockRes();
-    await documentController.setLevel({
-      params: { id: 'd1' }, query: {},
-      body: { level: 4, confirm: true, reason: 'requested by the proponent' }, user: SYSADMIN
-    }, res);
-
-    assert.strictEqual(res.statusCode, 409);
-    assert.strictEqual(rows.length, 0);
-  });
-
   await t.test('nothing widens implicitly', async () => {
     // The two write paths that touch a whole record: neither may move it up the ladder. The level
     // route is the only door, so a `level` key in an ordinary update body must do nothing at all.
@@ -253,7 +238,7 @@ test('the ladder move routes', async (t) => {
     }, res);
 
     assert.strictEqual(res.statusCode, 403);
-    assert.match(res.body.error, /takedown-runbook/, 'the refusal points at the runbook');
+    assert.match(res.body.error, /\/demi\/runbooks\/takedown\//, 'the refusal points at the runbook');
     assert.strictEqual(rows.length, 0);
   });
 

@@ -14,6 +14,7 @@ const commentPeriods = require('../../src/repositories/comment-periods');
 const syncOut = require('../../src/sync-out');
 const { levelOfRead } = require('../../src/helpers/access-sql');
 const { ctxFor } = require('../helpers/domain-ctx');
+const { storedRowIs } = require('../helpers/eagle-mirror-fixtures');
 const comment = require('../../src/domain/comments');
 const { mirrorFromEagle } = require('../../src/controllers/nosql/comment');
 const { logger } = require('../../src/utils/logger');
@@ -296,7 +297,7 @@ test('comment domain', async (t) => {
     const store = fakeStore(t, { ...STORED, sources: { eagle: { read: ['staff', 'sysadmin'] } } });
     await comment.setStatus(STAFF, COMMENT_ID, { status: 'Published' });
     const owned = { ...store.written[0], _etag: 'e2' };
-    t.mock.method(comments, 'readForWrite', async (id) => (id === COMMENT_ID ? { ...owned } : null));
+    storedRowIs(t, comments, owned);
 
     const doc = { _id: COMMENT_ID, period: PERIOD_ID, eaoStatus: 'Rejected', read: ['staff'], commentId: 7 };
     const { saved } = await mirrorFromEagle(COMMENT_ID, doc, PERIODS[PERIOD_ID]);

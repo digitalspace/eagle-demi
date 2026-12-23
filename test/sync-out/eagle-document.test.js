@@ -21,7 +21,7 @@ const documentController = require('../../src/controllers/nosql/document');
 const aiSearch = require('../../src/search/ai-search');
 const { mirrorStore } = require('../helpers/mirror-store');
 const { mockRes, STAFF, PROJECT_EAGLE_ID, storedEagleProject } = require('../helpers/eagle-mirror-fixtures');
-const { API, useEnv, wireQueue, wireEagle, keys } = require('../helpers/sync-out-eagle');
+const { API, useEnv, wireQueue, wireEagle, wireNrs, keys } = require('../helpers/sync-out-eagle');
 
 const EAGLE_ID = '5cf00c03a266b7e1877504dd';
 const ROW_ID = '7d1e2f40-0000-4000-8000-0000000000d1';
@@ -99,6 +99,9 @@ const sentRow = (published, overrides = {}) =>
 
 const SYNC_REPO = kindOf(DOCUMENT).repo;
 
+const NATIVE_KEY = 'p/abc.pdf';
+const BYTES = Buffer.from('%PDF-1.7 report bytes');
+
 /**
  * One row in Cosmos, whose replace honours IfMatch as Cosmos does: no etag, no check. `update` is the
  * engine's own etag-guarded write through the real repository.
@@ -119,22 +122,16 @@ function wireStore(t, row) {
 }
 
 const POST = 'POST /document/stored';
-/** eagle-api stores the record under the `_id` it was sent. */
-const accept = body => ({ body: { _id: body._id } });
-/** `accept`, with eagle-api's staff-only echo landing on the row in `store` before it answers. */
-const acceptEchoed = store => (body) => {
-  store.row = { ...store.row, sources: { eagle: { _id: body._id, read: STAFF_ACL } }, _etag: 'e-echo' };
-  return accept(body);
-};
+/** eagle-api stores the record staff-only under the `_id` it was sent. */
+const accept = body => ({ body: { _id: body._id, read: STAFF_ACL } });
 const message = (overrides = {}) =>
   ({ kind: DOCUMENT, consumer: 'eagle', id: ROW_ID, projectId: '1234', attempt: 1, ...overrides });
 const lastAttempt = () => syncOut.run(message({ attempt: MAX_ATTEMPTS }), { attempt: MAX_ATTEMPTS, maxAttempts: MAX_ATTEMPTS });
-const GET = `GET /document/${EAGLE_ID}?fields=isFeatured`;
 const PUT = `PUT /document/${EAGLE_ID}`;
 const PUBLISH = `PUT /document/${EAGLE_ID}/publish`;
 const UNPUBLISH = `PUT /document/${EAGLE_ID}/unpublish`;
-/** eagle-api's GET answers a list, `read` always projected. */
-const eagleCopy = read => ({ body: [{ _id: EAGLE_ID, read }] });
+/** eagle-api's PUT answers the record it saved. */
+const saved = read => ({ body: { _id: EAGLE_ID, read } });
 const logged = (level, text) => logger[level].mock.calls.filter(c => String(c.arguments[0]).includes(text));
 
 test('sync-out of documents to Eagle', async (t) => {
@@ -142,16 +139,17 @@ test('sync-out of documents to Eagle', async (t) => {
     useEnv(tt, ENV);
     eagle.clearToken();
     for (const level of ['info', 'warn', 'error']) tt.mock.method(logger, level, () => {});
+    wireNrs(tt).nrs.set(NATIVE_KEY, BYTES);
   });
 
-  await t.test('a first send PUTs the DEMI fields and publishes when Eagle\'s copy is not public', async (tt) => {
+  await t.test('a first send PUTs the DEMI fields and publishes when Eagle\'s record is not public', async (tt) => {
     const store = wireStore(tt, demiRow());
-    const calls = wireEagle(tt, { [GET]: eagleCopy(STAFF_ACL), [PUT]: {}, [PUBLISH]: {} });
+    const calls = wireEagle(tt, { [PUT]: saved(STAFF_ACL), [PUBLISH]: {} });
 
     const result = await consumer.send(store.row, { update: store.update });
 
-    assert.deepStrictEqual(keys(calls), [GET, PUT, PUBLISH]);
-    assert.deepStrictEqual(calls[1].body, {
+    assert.deepStrictEqual(keys(calls), [PUT, PUBLISH]);
+    assert.deepStrictEqual(calls[0].body, {
       displayName: 'Draft plan',
       description: 'The draft plan for comment.',
       type: '5cf00c03a266b7e18775aa01',
@@ -163,7 +161,8 @@ test('sync-out of documents to Eagle', async (t) => {
       sortOrder: 3
     }, 'no read, eaoStatus, file or extraction fields');
     assert.deepStrictEqual(result, { status: 'sent', eagleId: EAGLE_ID });
-    assert.deepStrictEqual(store.row.syncOut.eagle, { status: 'sent', published: true }, 'claim released, level kept');
+    assert.deepStrictEqual(store.row.syncOut.eagle, { status: 'sent', published: true, featured: false },
+      'claim released, state kept');
     assert.strictEqual(logged('info', `document ${ROW_ID} sent to Eagle`).length, 1);
   });
 
@@ -192,14 +191,15 @@ test('sync-out of documents to Eagle', async (t) => {
           }
         }, echo);
         echoed = rowOf();
-        return {};
-      }
+        return saved(STAFF_ACL);
+      },
+      [PUBLISH]: {}
     });
     const message = { kind: DOCUMENT, consumer: 'eagle', id: ROW_ID, projectId: '207', attempt: 1 };
 
     const result = await syncOut.run(message);
 
-    assert.deepStrictEqual(keys(calls), [PUT]);
+    assert.deepStrictEqual(keys(calls), [PUT, PUBLISH]);
     assert.strictEqual(echo.statusCode, 200, 'the echo is accepted');
     const { sources, _etag: _e, eaglePushedAt: _p, ...fields } = echoed;
     const { sources: _bs, _etag: _be, ...was } = before;
@@ -216,71 +216,83 @@ test('sync-out of documents to Eagle', async (t) => {
 
   await t.test('a document message runs through the document consumer and records the sent version', async (tt) => {
     const store = wireStore(tt, sentRow(true));
-    const calls = wireEagle(tt, { [PUT]: {} });
+    const calls = wireEagle(tt, { [PUT]: saved(PUBLIC_ACL), [PUBLISH]: {} });
 
     const result = await syncOut.run({ kind: DOCUMENT, consumer: 'eagle', id: ROW_ID, projectId: '1234', attempt: 1 });
 
-    assert.deepStrictEqual(keys(calls), [PUT], 'not the comment period consumer, which shares the name');
+    assert.deepStrictEqual(keys(calls), [PUT, PUBLISH], 'not the comment period consumer, which shares the name');
     assert.deepStrictEqual(result, { status: 'sent', eagleId: EAGLE_ID });
     assert.strictEqual(store.row.syncOut.eagle.sentVersion, 2);
   });
 
-  await t.test('a first send leaves Eagle\'s level alone when it already matches', async (tt) => {
-    const store = wireStore(tt, demiRow({ read: STAFF_ACL, isPublished: false }));
-    const calls = wireEagle(tt, { [GET]: eagleCopy(STAFF_ACL), [PUT]: {} });
-
-    await consumer.send(store.row, { update: store.update });
-
-    assert.deepStrictEqual(keys(calls), [GET, PUT], 'no unpublish, which would mark it Rejected');
-    assert.strictEqual(store.row.syncOut.eagle.published, false);
-  });
-
-  await t.test('Eagle\'s raw copy at public with DEMI at staff unpublishes without asking Eagle first', async (tt) => {
-    const store = wireStore(tt, demiRow({
+  await t.test('a staff-only row Eagle holds staff-only PUTs only, though the stored copy and the last send say public', async (tt) => {
+    const store = wireStore(tt, sentRow(true, {
       read: STAFF_ACL, isPublished: false, sources: { eagle: { _id: EAGLE_ID, read: PUBLIC_ACL } }
     }));
-    const calls = wireEagle(tt, { [PUT]: {}, [UNPUBLISH]: {} });
-
-    await consumer.send(store.row, { update: store.update });
-
-    assert.deepStrictEqual(keys(calls), [PUT, UNPUBLISH]);
-    assert.strictEqual(store.row.syncOut.eagle.published, false);
-  });
-
-  await t.test('Eagle\'s raw copy at DEMI\'s level wins over a stale stored level and PUTs only', async (tt) => {
-    const store = wireStore(tt, sentRow(true, {
-      read: STAFF_ACL, isPublished: false, sources: { eagle: { _id: EAGLE_ID, read: STAFF_ACL } }
-    }));
-    const calls = wireEagle(tt, { [PUT]: {} });
+    const calls = wireEagle(tt, { [PUT]: saved(STAFF_ACL) });
 
     await consumer.send(store.row, { update: store.update });
 
     assert.deepStrictEqual(keys(calls), [PUT], 'no unpublish, which would mark it Rejected');
+    assert.strictEqual(store.row.syncOut.eagle.published, false);
   });
 
-  await t.test('a first send to an Eagle id Eagle no longer holds fails before any PUT', async (tt) => {
+  await t.test('a taken-over row sends its own level, not its read capped under a closed project', async (tt) => {
+    const store = wireStore(tt, demiRow({ ownRead: PUBLIC_ACL, read: ['staff'], isPublished: false }));
+    const calls = wireEagle(tt, { [PUT]: saved(PUBLIC_ACL), [PUBLISH]: {} });
+
+    await consumer.send(store.row, { update: store.update });
+
+    assert.deepStrictEqual(keys(calls), [PUT, PUBLISH], 'no unpublish; publish only carries Published');
+    assert.strictEqual(store.row.syncOut.eagle.published, true);
+  });
+
+  await t.test('a PUT answered 404 ends skipped with nothing created', async (tt) => {
     const store = wireStore(tt, demiRow());
-    const calls = wireEagle(tt, { [GET]: { body: [] }, [PUT]: {} });
+    const calls = wireEagle(tt, { [PUT]: { status: 404 } });
 
-    await assert.rejects(consumer.send(store.row, { update: store.update }), /Eagle has no document/);
+    const result = await consumer.send(store.row, { update: store.update });
 
-    assert.deepStrictEqual(keys(calls), [GET]);
-    assert.strictEqual(store.row.syncOut.eagle.status, 'failed');
+    assert.deepStrictEqual(result, { status: 'skipped' });
+    assert.deepStrictEqual(keys(calls), [PUT], 'no POST, no level or feature call');
+    assert.strictEqual(store.row.syncOut.eagle.status, 'skipped');
+    assert.strictEqual(logged('warn', `Eagle has no ${EAGLE_ID}, not sent`).length, 1);
   });
 
-  await t.test('a level unchanged since the last send PUTs only, with no comment period milestone set', async (tt) => {
+  await t.test('a Rejected row is unpublished with no eaoStatus in the PUT, even when Eagle is already not public',
+    async (tt) => {
+      const store = wireStore(tt, demiRow({ read: ['staff'], isPublished: false, eaoStatus: 'Rejected' }));
+      const calls = wireEagle(tt, { [PUT]: saved(STAFF_ACL), [UNPUBLISH]: {} });
+
+      await consumer.send(store.row, { update: store.update });
+
+      assert.deepStrictEqual(keys(calls), [PUT, UNPUBLISH]);
+      assert.strictEqual(calls[0].body.eaoStatus, undefined, 'eagle-api\'s PUT would set read to staff on Rejected');
+    });
+
+  await t.test('any other eaoStatus rides in the PUT', async (tt) => {
+    const store = wireStore(tt, demiRow({ read: ['staff'], isPublished: false, eaoStatus: 'Pending' }));
+    const calls = wireEagle(tt, { [PUT]: saved(STAFF_ACL) });
+
+    await consumer.send(store.row, { update: store.update });
+
+    assert.deepStrictEqual(keys(calls), [PUT]);
+    assert.strictEqual(calls[0].body.eaoStatus, 'Pending');
+  });
+
+  await t.test('a send needs no comment period milestone', async (tt) => {
     delete process.env.EAGLE_ENGAGE_MILESTONE;
     const store = wireStore(tt, sentRow(false, { read: STAFF_ACL, isPublished: false }));
-    const calls = wireEagle(tt, { [PUT]: {} });
+    const calls = wireEagle(tt, { [PUT]: saved(STAFF_ACL) });
 
     await consumer.send(store.row, { update: store.update });
 
     assert.deepStrictEqual(keys(calls), [PUT]);
   });
 
-  await t.test('a level that moved since the last send unpublishes', async (tt) => {
-    const store = wireStore(tt, sentRow(true, { read: STAFF_ACL, isPublished: false }));
-    const calls = wireEagle(tt, { [PUT]: {}, [UNPUBLISH]: {} });
+  await t.test('a row last sent staff-only that Eagle holds public is unpublished, with no stored copy', async (tt) => {
+    const store = wireStore(tt, sentRow(false, { read: STAFF_ACL, isPublished: false }));
+    const calls = wireEagle(tt, { [PUT]: saved(PUBLIC_ACL), [UNPUBLISH]: {} });
 
     await consumer.send(store.row, { update: store.update });
 
@@ -293,7 +305,7 @@ test('sync-out of documents to Eagle', async (t) => {
       description: '', milestoneId: null, sortOrder: 0, projectPhaseId: null,
       sources: { eagle: { _id: EAGLE_ID, description: 'Old text', milestone: '5cf00c03a266b7e18775aa02', sortOrder: 0 } }
     }));
-    wireEagle(tt, { [PUT]: {} });
+    wireEagle(tt, { [PUT]: saved(PUBLIC_ACL), [PUBLISH]: {} });
 
     await consumer.send(store.row, { update: store.update });
 
@@ -305,7 +317,7 @@ test('sync-out of documents to Eagle', async (t) => {
 
   await t.test('a cleared field is not named when the row holds no Eagle raw copy', async (tt) => {
     const store = wireStore(tt, sentRow(true, { description: '' }));
-    wireEagle(tt, { [PUT]: {} });
+    wireEagle(tt, { [PUT]: saved(PUBLIC_ACL), [PUBLISH]: {} });
 
     await consumer.send(store.row, { update: store.update });
 
@@ -359,7 +371,7 @@ test('sync-out of documents to Eagle', async (t) => {
 
   await t.test('two concurrent deliveries make one PUT', async (tt) => {
     const store = wireStore(tt, sentRow(false));
-    const calls = wireEagle(tt, { [PUT]: {}, [PUBLISH]: {} });
+    const calls = wireEagle(tt, { [PUT]: saved(STAFF_ACL), [PUBLISH]: {} });
     const row = structuredClone(store.row);
 
     const results = await Promise.allSettled([
@@ -380,7 +392,7 @@ test('sync-out of documents to Eagle', async (t) => {
     const calls = wireEagle(tt, {
       [PUT]: () => {
         store.row = { ...store.row, syncOut: { eagle: { ...store.row.syncOut.eagle, ...foreign } }, _etag: 'e-foreign' };
-        return {};
+        return saved(STAFF_ACL);
       }
     });
 
@@ -438,12 +450,12 @@ test('sync-out of documents to Eagle', async (t) => {
     assert.deepStrictEqual(result, { status: 'sent', eagleId: row.eagleId });
   });
 
-  await t.test('a row with no fileExt or documentFileName POSTs its name and type from displayName and s3Key, and nothing Eagle sets itself',
+  await t.test('a row with no fileExt, documentFileName or documentSource POSTs its name and type from displayName and s3Key, and nothing Eagle sets itself',
     async (tt) => {
       useEnv(tt, NATIVE_ENV);
       const store = wireStore(tt, nativeRow());
       wireParent(tt);
-      const calls = wireEagle(tt, { [POST]: acceptEchoed(store) });
+      const calls = wireEagle(tt, { [POST]: accept });
 
       await consumer.send(store.row, { update: store.update });
 
@@ -455,55 +467,48 @@ test('sync-out of documents to Eagle', async (t) => {
         internalExt: 'pdf',
         passedAVCheck: false,
         _id: store.row.eagleId
-      }, 'no edrmsRecordNumber, mimeType, internalMime or documentSource');
+      }, 'no edrmsRecordNumber, mimeType or internalMime, and no documentSource the row lacks');
     });
+
+  await t.test('a row with a documentFileName POSTs that file name, not its displayName', async (tt) => {
+    useEnv(tt, NATIVE_ENV);
+    const store = wireStore(tt, nativeRow({ documentFileName: 'plan.pdf' }));
+    wireParent(tt);
+    const calls = wireEagle(tt, { [POST]: accept });
+
+    await consumer.send(store.row, { update: store.update });
+
+    assert.strictEqual(calls[0].body.documentFileName, 'plan.pdf');
+  });
 
   await t.test('a public create publishes once after the POST; a staff-only one does not', async (tt) => {
     useEnv(tt, NATIVE_ENV);
     wireParent(tt);
     const publicRow = wireStore(tt, nativeRow({ read: PUBLIC_ACL, isPublished: true }));
-    let calls = wireEagle(tt, { [POST]: acceptEchoed(publicRow), 'PUT *': {} });
+    let calls = wireEagle(tt, { [POST]: accept, 'PUT *': {} });
 
     await consumer.send(publicRow.row, { update: publicRow.update });
 
     assert.deepStrictEqual(keys(calls), [POST, `PUT /document/${publicRow.row.eagleId}/publish`]);
 
     const staffRow = wireStore(tt, nativeRow());
-    calls = wireEagle(tt, { [POST]: acceptEchoed(staffRow) });
+    calls = wireEagle(tt, { [POST]: accept });
     await consumer.send(staffRow.row, { update: staffRow.update });
     assert.deepStrictEqual(keys(calls), [POST]);
   });
 
-  await t.test('a POST answered 409 PUTs the same id, asks Eagle its level when no echo shows it, and ends sent',
-    async (tt) => {
-      useEnv(tt, NATIVE_ENV);
-      const store = wireStore(tt, nativeRow());
-      wireParent(tt);
-      const calls = wireEagle(tt, {
-        [POST]: { status: 409, body: { message: 'exists' } }, 'PUT *': {}, 'GET *': eagleCopy(STAFF_ACL)
-      });
-
-      const result = await consumer.send(store.row, { update: store.update });
-
-      const id = store.row.eagleId;
-      assert.deepStrictEqual(keys(calls), [POST, `PUT /document/${id}`, `GET /document/${id}?fields=isFeatured`], 'no unpublish');
-      assert.strictEqual(store.row.syncOut.eagle.status, 'sent');
-      assert.deepStrictEqual(result, { status: 'sent', eagleId: id });
-    });
-
-  await t.test('a 409 whose record Eagle cannot show fails the send and publishes nothing', async (tt) => {
+  await t.test('a POST answered 409 PUTs the same id and ends sent, with no level call when the PUT shows the level', async (tt) => {
     useEnv(tt, NATIVE_ENV);
-    const store = wireStore(tt, nativeRow({ read: PUBLIC_ACL, isPublished: true }));
+    const store = wireStore(tt, nativeRow());
     wireParent(tt);
-    const calls = wireEagle(tt, {
-      [POST]: { status: 409, body: {} }, 'PUT *': {}, 'GET *': { status: 404, body: { message: 'not found' } }
-    });
+    const calls = wireEagle(tt, { [POST]: { status: 409, body: { message: 'exists' } }, 'PUT *': saved(STAFF_ACL) });
 
-    await assert.rejects(consumer.send(store.row, { update: store.update }), /HTTP 404/);
+    const result = await consumer.send(store.row, { update: store.update });
 
     const id = store.row.eagleId;
-    assert.deepStrictEqual(keys(calls), [POST, `PUT /document/${id}`, `GET /document/${id}?fields=isFeatured`], 'no publish');
-    assert.strictEqual(store.row.syncOut.eagle.status, 'failed');
+    assert.deepStrictEqual(keys(calls), [POST, `PUT /document/${id}`]);
+    assert.strictEqual(store.row.syncOut.eagle.status, 'sent');
+    assert.deepStrictEqual(result, { status: 'sent', eagleId: id });
   });
 
   await t.test('an echo that makes a second row under the Eagle id is logged for a hand merge', async (tt) => {
@@ -517,8 +522,7 @@ test('sync-out of documents to Eagle', async (t) => {
       [POST]: async (body) => {
         await cosmos.create('documents', { id: body._id, projectId: '207', sourceSystem: 'eagle', read: STAFF_ACL });
         return accept(body);
-      },
-      'GET *': eagleCopy(STAFF_ACL)
+      }
     });
 
     await syncOut.run(message({ projectId: '207' }));
@@ -535,11 +539,11 @@ test('sync-out of documents to Eagle', async (t) => {
     const minted = eagle.mintEagleId();
     const store = wireStore(tt, nativeRow({
       eagleId: minted,
-      sources: { eagle: { _id: minted, read: PUBLIC_ACL } },
+      sources: { eagle: { _id: minted, read: STAFF_ACL } },
       syncOut: { eagle: { mintedId: minted, status: 'failed' } }
     }));
     wireParent(tt);
-    const calls = wireEagle(tt, { [POST]: { status: 409, body: {} }, 'PUT *': {} });
+    const calls = wireEagle(tt, { [POST]: { status: 409, body: {} }, 'PUT *': saved(PUBLIC_ACL) });
 
     await consumer.send(store.row, { update: store.update });
 
@@ -553,7 +557,7 @@ test('sync-out of documents to Eagle', async (t) => {
     const store = wireStore(tt, nativeRow({
       eagleId: minted, syncOut: { eagle: { mintedId: minted, status: 'sent', sentVersion: 0, published: false } }
     }));
-    const calls = wireEagle(tt, { 'PUT *': {} });
+    const calls = wireEagle(tt, { 'PUT *': saved(STAFF_ACL) });
 
     await consumer.send(store.row, { update: store.update });
 
@@ -602,12 +606,88 @@ test('sync-out of documents to Eagle', async (t) => {
     for (const sendRecord of [{ status: 'sent', sentVersion: 1 }, { status: 'failed', sentVersion: 0 }]) {
       const store = wireStore(tt, nativeRow());
       wireParent(tt, mintedParent(sendRecord));
-      const calls = wireEagle(tt, { [POST]: acceptEchoed(store) });
+      const calls = wireEagle(tt, { [POST]: accept });
 
       await consumer.send(store.row, { update: store.update });
 
       assert.deepStrictEqual(keys(calls), [POST], JSON.stringify(sendRecord));
     }
+  });
+
+  await t.test('a create whose key only Azure holds copies it to NRS before the POST', async (tt) => {
+    useEnv(tt, NATIVE_ENV);
+    const w = wireNrs(tt);
+    w.docs.put(NATIVE_KEY, BYTES);
+    const store = wireStore(tt, nativeRow());
+    wireParent(tt);
+    let inNrs = null;
+    const calls = wireEagle(tt, {
+      [POST]: (body) => {
+        inNrs = w.nrs.objects.get(NATIVE_KEY)?.body;
+        return accept(body);
+      }
+    });
+
+    await consumer.send(store.row, { update: store.update });
+
+    assert.deepStrictEqual(keys(calls), [POST]);
+    assert.deepStrictEqual(inNrs, BYTES, 'NRS held the bytes when eagle-api checked');
+  });
+
+  await t.test('a create whose copy to NRS fails throws for a retry and POSTs nothing', async (tt) => {
+    useEnv(tt, NATIVE_ENV);
+    const w = wireNrs(tt);
+    w.docs.put(NATIVE_KEY, BYTES);
+    w.nrs.putObjectStream = async () => { throw new Error('NRS refused the write'); };
+    const store = wireStore(tt, nativeRow());
+    wireParent(tt);
+    const calls = wireEagle(tt, {});
+
+    await assert.rejects(consumer.send(store.row, { update: store.update }), /NRS refused the write/);
+
+    assert.deepStrictEqual(calls, []);
+    assert.strictEqual(store.writes, 0, 'no claim or id written');
+  });
+
+  await t.test('a create whose key neither store holds throws and POSTs nothing', async (tt) => {
+    useEnv(tt, NATIVE_ENV);
+    wireNrs(tt);
+    const store = wireStore(tt, nativeRow());
+    wireParent(tt);
+    const calls = wireEagle(tt, {});
+
+    await assert.rejects(consumer.send(store.row, { update: store.update }), /p\/abc\.pdf not in NRS: sync ended none/);
+
+    assert.deepStrictEqual(calls, []);
+  });
+
+  await t.test('a create whose key is missing from NRS with the store sync unset names the key and copies nothing', async (tt) => {
+    useEnv(tt, NATIVE_ENV);
+    const w = wireNrs(tt, { configured: false });
+    w.docs.put(NATIVE_KEY, BYTES);
+    const store = wireStore(tt, nativeRow());
+    wireParent(tt);
+    const calls = wireEagle(tt, {});
+
+    await assert.rejects(consumer.send(store.row, { update: store.update }), /p\/abc\.pdf not in NRS: sync ended unconfigured/);
+
+    assert.deepStrictEqual(calls, []);
+    assert.deepStrictEqual(w.nrs.writes, []);
+  });
+
+  await t.test('a create whose key NRS already holds POSTs with no copy', async (tt) => {
+    useEnv(tt, NATIVE_ENV);
+    const w = wireNrs(tt);
+    w.nrs.set(NATIVE_KEY, BYTES);
+    w.docs.put(NATIVE_KEY, Buffer.from('%PDF-1.7 newer Azure bytes'));
+    const store = wireStore(tt, nativeRow());
+    wireParent(tt);
+    const calls = wireEagle(tt, { [POST]: accept });
+
+    await consumer.send(store.row, { update: store.update });
+
+    assert.deepStrictEqual(keys(calls), [POST]);
+    assert.deepStrictEqual(w.nrs.writes, [], 'nothing written to NRS');
   });
 
   await t.test('a row with no s3Key, or no type in fileExt or s3Key, POSTs nothing and ends failed', async (tt) => {
@@ -634,7 +714,7 @@ test('sync-out of documents to Eagle', async (t) => {
       eagleId: minted, syncOut: { eagle: { mintedId: minted, status: 'creating', claim: 'dead', claimedAt: lapsed } }
     }));
     wireParent(tt);
-    const calls = wireEagle(tt, { [POST]: acceptEchoed(store) });
+    const calls = wireEagle(tt, { [POST]: accept });
 
     await consumer.send(store.row, { update: store.update });
 
@@ -648,7 +728,7 @@ test('sync-out of documents to Eagle', async (t) => {
     useEnv(tt, NATIVE_ENV);
     const store = wireStore(tt, nativeRow());
     wireParent(tt);
-    const calls = wireEagle(tt, { [POST]: acceptEchoed(store) });
+    const calls = wireEagle(tt, { [POST]: accept });
     const row = structuredClone(store.row);
 
     const results = await Promise.allSettled([

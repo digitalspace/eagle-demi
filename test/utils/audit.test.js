@@ -173,17 +173,25 @@ test('audit writer', async (t) => {
     // A Keycloak service account carries a `sub` too, so checking `sub` first would record a
     // shared client secret as a person. Track and ENGAGE-style callers use this path.
     sent = [];
-    audit.auditEvent({ headers: {}, socket: {}, user: { sub: 'kc-sa-9', preferred_username: 'service-account-track-sync', realm_access: { roles: ['staff'] } } },
+    audit.auditEvent({ headers: {}, socket: {}, user: { sub: 'kc-sa-9', preferred_username: 'service-account-track-sync', azp: 'track-sync', client_id: 'track-sync', realm_access: { roles: ['staff'] } } },
       { action: 'project.update', targetId: 'p3' });
     await audit.flush();
     assert.strictEqual(sent[0].rows[0].ActorType, 'service', 'a service account is not a person');
 
-    // ...and the same via the clientId claim, for tokens without the username mapper.
+    // ...and the same via the older clientId claim, for tokens without the username mapper.
     sent = [];
     audit.auditEvent({ headers: {}, socket: {}, user: { sub: 'kc-sa-10', clientId: 'engage-api', realm_access: { roles: ['staff'] } } },
       { action: 'project.update', targetId: 'p4' });
     await audit.flush();
     assert.strictEqual(sent[0].rows[0].ActorType, 'service');
+
+    // A person can pick their own username; one shaped like a service account is still a person.
+    sent = [];
+    audit.auditEvent({ headers: {}, socket: {}, user: { sub: 'kc-human-2', preferred_username: 'service-account-track-sync', azp: 'eagle-admin-console', realm_access: { roles: ['staff'] } } },
+      { action: 'project.update', targetId: 'p6' });
+    await audit.flush();
+    assert.strictEqual(sent[0].rows[0].ActorType, 'user');
+    assert.strictEqual(sent[0].rows[0].ActorId, 'kc-human-2');
 
     // A real person named 'internal-service' keeps their identity rather than being laundered
     // into the shared-credential bucket.
@@ -232,6 +240,29 @@ test('audit writer', async (t) => {
     // What must survive: the audit record itself, or the fallback is pointless.
     assert.ok(dropped.includes('document.delete'), 'the audit action is still recoverable');
     assert.ok(dropped.includes('kc-sub-1'), 'the actor is still recoverable');
+  });
+
+  await t.test('a dropped centre access row logs its ids and username but no names or emails', async () => {
+    const logged = [];
+    t.mock.method(logger, 'error', (message) => { logged.push(message); });
+    audit._setTransport(async () => { throw new Error('503 upstream'); });
+
+    audit.auditEvent(fakeReq(), {
+      action: 'centre.access-request.reject',
+      targetType: 'accessRequest',
+      targetId: 'pending:epic_track:b1',
+      detail: {
+        actorName: 'Pat Lee', actorEmail: 'pat.lee@example.test',
+        targetName: 'Sam Staff', targetEmail: 'staff@example.test',
+        userId: 'b1', username: 'b1guid@idir'
+      }
+    });
+    await audit.flush();
+
+    const line = logged.find(m => m.includes('[Audit] dropped'));
+    const [row] = JSON.parse(line.slice(line.indexOf(':: ') + 3));
+    assert.deepStrictEqual(row.Detail, { userId: 'b1', username: 'b1guid@idir' });
+    assert.deepStrictEqual([row.ActorId, row.TargetId], ['kc-sub-1', 'pending:epic_track:b1']);
   });
 
   await t.test('a failing transport loses the rows to the error log, never to the caller', async () => {

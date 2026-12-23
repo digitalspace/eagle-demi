@@ -17,6 +17,7 @@ module.exports = {
   projectPhaseId: { defaultVis: 4, maxVis: 4 },
   documentAuthorTypeId: { defaultVis: 4, maxVis: 4 },
   datePosted: { defaultVis: 4, maxVis: 4 },
+  createdAt: { defaultVis: 4, maxVis: 4 },
   sortOrder: { defaultVis: 4, maxVis: 4 },
   milestone: { defaultVis: 4, maxVis: 4 },
   projectPhase: { defaultVis: 4, maxVis: 4 },

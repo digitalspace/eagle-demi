@@ -34,6 +34,8 @@ function storedContainers(t, rowsByContainer, { whole = [] } = {}) {
     if (!Object.hasOwn(stored, container)) throw new Error(`stored-containers: unexpected container ${container}`);
     const rows = stored[container];
     if (/^SELECT VALUE COUNT\(1\) /.test(spec.query)) return { items: [rows.length] };
+    const distinct = /^SELECT DISTINCT VALUE c\.(\w+) /.exec(spec.query);
+    if (distinct) return { items: [...new Set(rows.map(row => row[distinct[1]]))] };
     const asStored = whole.includes(container) || container === 'credentials';
     return { items: asStored ? structuredClone(rows) : projected(rows, spec, 'stored-containers') };
   };

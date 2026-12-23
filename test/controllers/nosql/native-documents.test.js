@@ -194,6 +194,14 @@ test('native documents list', async (t) => {
     assert.strictEqual(searches[0].orderby, 'sortOrder desc, datePosted desc, displayNameSort asc, id');
   });
 
+  await t.test('sort=datePosted and sort=-datePosted break same-day ties by upload time in the same direction', async (t) => {
+    const { searches } = fakeStores(t);
+    assert.strictEqual((await list('project=207&sort=-datePosted')).status, 200);
+    assert.strictEqual((await list('project=207&sort=datePosted')).status, 200);
+    assert.deepStrictEqual(searches.map(s => s.orderby),
+      ['datePosted desc, createdAt desc, id', 'datePosted asc, createdAt asc, id']);
+  });
+
   for (const [key, column] of [['type', 'type'], ['milestone', 'milestone'], ['projectPhase', 'projectPhase'],
     ['documentAuthorType', 'documentAuthorType'], ['isPublished', 'isPublished'], ['legislation', 'legislation'],
     ['isFeatured', 'isFeatured'], ['documentAuthor', 'documentAuthorSort']]) {

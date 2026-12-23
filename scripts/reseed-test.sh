@@ -40,7 +40,8 @@ A passing dry run counts for 24 hours. seed and public-reads refuse --live when 
 steps are appended to approvals.log in the local run dir.
 
 A7: this tool reads Track test through the API only. For the 2026-08-31 snapshot or prod
-Track, use https://github.com/digitalspace/eagle-demi/wiki/Runbook-Test-Reseed-Manual-Commands
+Track, use the docs site page /demi/runbooks/test-reseed/, section "Seed by hand for another
+Track source".
 
 Options:
   --run ID            run id; default: the run preflight last created
@@ -64,7 +65,7 @@ STATE_ROOT="${RESEED_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/demi-reseed}"
 VM_ROOT="${RESEED_VM_ROOT:-/home/demi/reseed}"
 PAUSE="${RESEED_PAUSE:-120}"
 KEEP_IDS_FILE="${SCRIPT_DIR}/reseed-keep-ids.txt"
-MANUAL_PAGE='https://github.com/digitalspace/eagle-demi/wiki/Runbook-Test-Reseed-Manual-Commands'
+MANUAL_PAGE='docs site page /demi/runbooks/test-reseed/, section "Seed by hand for another Track source"'
 VM='demi-devbox-test'
 DEFAULT_CHECKOUT='/opt/eagle-demi'
 # devbox_ready gives up after 1200 s and a second run-command gets 409, so a longer hold would
@@ -345,7 +346,15 @@ PUBLIC_READS_GATE='
   | "FAIL stage unfinished: \(.) (it threw before reporting counts)"),
   ($sum.unfinished // [] | .[] | . as $s | select(($sum.stages // {}) | has($s))
   | select(($sum.stages[$s].errors // 0) == 0 and ($sum.stages[$s].dropped // 0) == 0)
+  | select(($sum.stages[$s].prune // {}) | .refused == null and (.held // [] | length) == 0
+    and (.failed // [] | length) == 0)
   | "FAIL stage \(.) unfinished, reason unknown"),
+  ($sum.stages.lists.prune // null | select(. != null) |
+    (select(.refused != null) | "FAIL lists prune refused: \(.refused)"),
+    (select((.failed // []) | length > 0) | "FAIL lists prune could not remove \(.failed | join(", "))"),
+    (select((.held // []) | length > 0) | [.held[].id] | join(", ")
+      | if $sum.live == true then "FAIL lists prune held \(.) (other data still names them)"
+        else "NOTE lists prune would hold \(.) (other data still names them)" end)),
   ($sum.stages // {} | to_entries[] | select((.value.errors // 0) == 0 and (.value.dropped // 0) > 0)
   | if $sum.live == true
     then "FAIL \(.key) dropped=\(.value.dropped) in --live (rows whose parent is missing from DEMI)"

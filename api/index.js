@@ -23,8 +23,8 @@ app.setup({ enableHttpStream: true });
 // Exported for the timer and trigger test suites; the host is the only other caller.
 module.exports = {
   reconcileEagle, reconcileEngage, syncTrackTeams, syncTrackProjects, syncNrpti, bulkDownloadWorker,
-  cleanupBulkDownloads, restampChunksWorker, searchDefinitionsWorker, syncOutWorker,
-  announceUpdates, edgeBan, intakeScanSweep
+  cleanupBulkDownloads, restampChunksWorker, searchDefinitionsWorker, syncOutWorker, centreSslRun,
+  announceUpdates, edgeBan, intakeScanSweep, backupSweep, backupSweepFull, storeSync, storeSyncFull
 };
 
 // A recycle loses the audit buffer (its flush timer is unref()'d); appTerminate, graceful only,
@@ -167,6 +167,42 @@ if (require('../src/config').intake.storageAccount) {
   });
 }
 
+if (process.env.BACKUP_SWEEP_SCHEDULE) {
+  app.timer('backupSweep', {
+    schedule: '%BACKUP_SWEEP_SCHEDULE%',
+    runOnStartup: false,
+    handler: backupSweep
+  });
+}
+
+if (process.env.BACKUP_SWEEP_FULL_SCHEDULE) {
+  app.timer('backupSweepFull', {
+    schedule: '%BACKUP_SWEEP_FULL_SCHEDULE%',
+    runOnStartup: false,
+    handler: backupSweepFull
+  });
+}
+
+if (process.env.STORE_SYNC_SCHEDULE) {
+  app.timer('storeSync', {
+    schedule: '%STORE_SYNC_SCHEDULE%',
+    runOnStartup: false,
+    handler: storeSync
+  });
+}
+
+if (process.env.STORE_SYNC_FULL_SCHEDULE) {
+  app.timer('storeSyncFull', {
+    schedule: '%STORE_SYNC_FULL_SCHEDULE%',
+    runOnStartup: false,
+    handler: storeSyncFull
+  });
+}
+
+if (require('../src/centre/settings').centre.sslCheckSchedule) {
+  app.timer('centreSslRun', { schedule: '%CENTRE_SSL_CHECK_SCHEDULE%', runOnStartup: false, handler: centreSslRun });
+}
+
 // Read from host.json, which the queue extension obeys; a copy here would drift.
 const MAX_DEQUEUE_COUNT = require('../host.json').extensions.queues.maxDequeueCount;
 
@@ -217,6 +253,38 @@ async function intakeScanSweep() {
   }
 }
 
+// Swallows the failure as reconcileEagle does: the next tick is the retry, and the alert reads the log.
+async function backupSweep() {
+  await runJobPass('backup-sweep', { full: false });
+}
+
+async function backupSweepFull() {
+  await runJobPass('backup-sweep', { full: true });
+}
+
+// An unset STORE_SYNC_STATE_CONTAINER throws in the job, so it is logged here, not thrown.
+async function storeSync() {
+  await runJobPass('store-sync', { full: false });
+}
+
+async function storeSyncFull() {
+  await runJobPass('store-sync', { full: true });
+}
+
+async function centreSslRun() {
+  await runJobPass('centre-ssl-run', {});
+}
+
+/** `job` names the module under src/jobs and the log tag. */
+async function runJobPass(job, opts) {
+  const { logger } = require('../src/utils/logger');
+  try {
+    await require(`../src/jobs/${job}`).run(opts);
+  } catch (err) {
+    logger.error(`[${job}] run failed`, { error: err.message, stack: err.stack });
+  }
+}
+
 // Swallows the failure for the reason the reconcile does: the next run is the retry.
 async function cleanupBulkDownloads() {
   const { logger } = require('../src/utils/logger');
@@ -227,7 +295,6 @@ async function cleanupBulkDownloads() {
   }
 }
 
-// Swallows the failure for the reason the reconcile does: the next tick is the retry.
 async function announceUpdates() {
   const { logger } = require('../src/utils/logger');
   try {

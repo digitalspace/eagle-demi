@@ -19,6 +19,8 @@ const configController = require('../../src/controllers/config');
 const documentController = require('../../src/controllers/nosql/document');
 const intakeController = require('../../src/controllers/native/intake');
 const links = require('../../src/repositories/links');
+const apiKeys = require('../../src/repositories/api-keys');
+const { generateKey } = require('../../src/helpers/api-key');
 const healthController = require('../../src/controllers/health');
 const searchSchemaController = require('../../src/controllers/search-schema');
 const config = require('../../src/config');
@@ -469,6 +471,19 @@ test('edge gate', async (t) => {
       assert.strictEqual((await call('/api/documents', { headers })).status, 403, `documents, key '${key}'`);
     }
     assert.strictEqual(reached, 0);
+  });
+
+  await t.test('enforce answers a key registry outage with a retryable 503, not a bad-key 403', async (t) => {
+    t.mock.method(apiKeys, 'getById', async () => { throw Object.assign(new Error('busy'), { code: 429 }); });
+    const error = t.mock.method(logger, 'error', () => {});
+    const { plaintext } = generateKey(config.environmentName);
+
+    const res = await call('/api/config', { headers: { ...GATEWAY, 'x-api-key': plaintext } });
+
+    assert.strictEqual(res.status, 503);
+    assert.match(JSON.parse(res.body).error, /Retry/);
+    const line = error.mock.calls.map(c => c.arguments[1]).find(meta => meta && meta.evt === 'request');
+    assert.strictEqual(line.edgeGate, 'key-lookup-failed');
   });
 
   await t.test('log serves a bogus key and writes one bad-key line', async (t) => {

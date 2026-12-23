@@ -27,6 +27,10 @@ const buffers = new Map([
   [EVENTS_STREAM, []]
 ]);
 
+// Every line meaning rows were lost starts with this, and audit-logs.bicep alerts on it, so a new
+// loss path inherits the alert; test/utils/audit-dropped-token.test.js pins the two together.
+const DROPPED = '[Audit] dropped';
+
 let flushTimer = null;
 const warnedStreams = new Set();
 
@@ -75,12 +79,13 @@ function actorFor(req) {
   // A registry key: its own principal, with its own roles, expiry and revocation.
   if (user.keyId) return { id: user.keyId, name, type: 'api-key' };
 
-  // Keycloak service account (client_credentials). It also carries `sub`, so it is checked
-  // before the person branch, or a shared client secret would be filed as a person.
-  if (user.clientId || name.startsWith('service-account-')) {
+  // Keycloak service account (client_credentials): checked before the person branch, as it carries `sub`.
+  // Keyed on the client id claim Keycloak writes only for that grant, never the user-settable username.
+  const clientId = user.clientId || user.client_id;
+  if (clientId) {
     return {
-      id: user.sub || user.clientId || name,
-      name: name || `service-account-${user.clientId}`,
+      id: user.sub || clientId,
+      name: name || `service-account-${clientId}`,
       type: 'service'
     };
   }
@@ -114,7 +119,7 @@ function enqueue(stream, row) {
   if (!enabled(stream)) {
     if (!warnedStreams.has(stream)) {
       warnedStreams.add(stream);
-      logger.warn(`[Audit] no data collection rule configured for ${stream}; those rows are being discarded.`);
+      logger.warn(`${DROPPED}: no data collection rule configured for ${stream}; every row for it is discarded.`);
     }
     return;
   }
@@ -125,13 +130,13 @@ function enqueue(stream, row) {
   // batches() stringifies outside sendWithRetry's try, so flush() can reject; left unhandled,
   // that rejection would end the process.
   if (buffer.length >= config.auditMaxBatch) {
-    flush().catch((err) => logger.error(`[Audit] flush failed: ${err.message}`));
+    flush().catch((err) => logger.error(`${DROPPED}: flush failed: ${err.message}`));
     return;
   }
 
   if (!flushTimer) {
     flushTimer = setTimeout(() => {
-      flush().catch((err) => logger.error(`[Audit] flush failed: ${err.message}`));
+      flush().catch((err) => logger.error(`${DROPPED}: flush failed: ${err.message}`));
     }, config.auditFlushMs);
     // Do not hold the process open for a pending audit flush. A shutdown path that wants the
     // buffer drained calls flush() itself.
@@ -178,7 +183,7 @@ function auditEvent(req, event) {
     Detail: event.detail || {}
   });
   } catch (err) {
-    logger.error(`[Audit] could not record ${event && event.action}: ${err.message}`);
+    logger.error(`${DROPPED}: could not record ${event && event.action}: ${err.message}`);
   }
 }
 
@@ -223,7 +228,7 @@ function analyticsEvent(req, event) {
     Detail: event.detail || {}
   });
   } catch (err) {
-    logger.error(`[Audit] could not record ${event && event.eventName}: ${err.message}`);
+    logger.error(`${DROPPED}: could not record ${event && event.eventName}: ${err.message}`);
   }
 }
 
@@ -251,14 +256,17 @@ function batches(rows, maxCount, maxBytes) {
   return out;
 }
 
+// People's names and emails a centre access row carries; the ids beside them stay to trace a lost row.
+const LOG_HIDDEN_DETAIL = new Set(['actorName', 'actorEmail', 'targetName', 'targetEmail']);
+
 /**
  * What a dropped row may say in the app log, the one path around the DCR masking transform.
- * Audit rows keep all but SourceIp; analytics rows keep only their shape.
+ * Audit rows keep all but SourceIp and the names and emails in Detail; analytics rows keep only their shape.
  */
 function redactForLog(stream, row) {
   if (stream === AUDIT_STREAM) {
-    const { SourceIp: _dropped, ...rest } = row;
-    return rest;
+    const { SourceIp: _dropped, Detail, ...rest } = row;
+    return { ...rest, Detail: Object.fromEntries(Object.entries(Detail).filter(([key]) => !LOG_HIDDEN_DETAIL.has(key))) };
   }
   return {
     TimeGenerated: row.TimeGenerated,
@@ -329,7 +337,7 @@ async function sendWithRetry(stream, batch) {
         // Last resort before the rows are lost. demi-logs-<env> has a wider read grant and no
         // masking, so rows are redacted first (see redactForLog).
         logger.error(
-          `[Audit] dropped ${batch.length} row(s) for ${stream} after 3 attempts: ${err.message} :: ` +
+          `${DROPPED} ${batch.length} row(s) for ${stream} after 3 attempts: ${err.message} :: ` +
           JSON.stringify(batch.map((row) => redactForLog(stream, row)))
         );
         return;
@@ -346,6 +354,7 @@ module.exports = {
   AUDIT_STREAM,
   EVENTS_STREAM,
   SOURCE_APP,
+  DROPPED,
   // Test seams only.
   _setTransport: (send, token) => { sendBatch = send; getToken = token || (async () => 'test-token'); },
   _resetTransport: () => { sendBatch = postToIngestionApi; getToken = fetchIngestionToken; },

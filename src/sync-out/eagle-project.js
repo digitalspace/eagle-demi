@@ -10,7 +10,7 @@ const {
 } = require('../merge/project');
 const { logger } = require('../utils/logger');
 const {
-  requireSettings, putRecord, claimHeld, createMinted, refuseStray, setPublished, syncLevel, isPublic
+  requireSettings, putRecord, claimHeld, createMinted, refuseStray, syncLevel, isPublic
 } = require('./eagle');
 const { organizationEagleId } = require('./eagle-organization');
 
@@ -85,7 +85,7 @@ async function bodyFor(row, logFields) {
   return body;
 }
 
-/** PUT the row's fields; false when Eagle has no project under the id. */
+/** PUT the row's fields: the saved project, false when Eagle has none under the id. */
 const put = async (s, eagleId, body, logFields) => putRecord(s, pathOf(eagleId), body, logFields);
 
 const owned = row => (isNativeProject(row) || takenOver(row)) && row.isDeleted !== true;
@@ -112,8 +112,10 @@ async function send(row, { update }) {
   const body = await bodyFor(row, logFields);
   if (takenOver(row)) logger.info('[sync-out eagle] sending DEMI-owned Eagle project', logFields);
 
-  if (row.eagleId && await put(s, String(row.eagleId), body, logFields)) {
-    await syncLevel(s, pathOf(row.eagleId), row, logFields);
+  const toRowLevel = (eagleId, fields, saved) => syncLevel(s, pathOf(eagleId), saved, isPublic(row.read), fields);
+  const updated = row.eagleId && await put(s, String(row.eagleId), body, logFields);
+  if (updated) {
+    await toRowLevel(row.eagleId, logFields, updated);
     return { status: 'sent', eagleId: String(row.eagleId) };
   }
   // Skipped, not held: Eagle made this id, so a retry can never create it and would loop.
@@ -135,8 +137,8 @@ async function send(row, { update }) {
     mirrorRowId: eagleOnlyProjectId,
     unknownId: () => ({ line: 'Eagle stored the project under an unknown id; find it by name', fields: { name: body.name } }),
     twinOf: async (eagleId) => Boolean(await projects.readForWrite(eagleOnlyProjectId(eagleId))),
-    // eagle-api's POST stores every new project staff-only, and its echo narrows the DEMI row to match.
-    ...(isPublic(row.read) ? { afterCreate: (eagleId, fields) => setPublished(s, pathOf(eagleId), true, fields) } : {})
+    // A new project is staff-only, but after a 409 it holds whatever level an earlier attempt left.
+    afterCreate: toRowLevel
   });
 }
 

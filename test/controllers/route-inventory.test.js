@@ -15,6 +15,8 @@ process.env.NODE_ENV = 'test';
 // Before src/config is first required: loading the handlers loads the audit writer.
 process.env.AUDIT_DCR_ENDPOINT = 'https://dcr-test.canadacentral-1.ingest.monitor.azure.com';
 process.env.AUDIT_DCR_IMMUTABLE_ID = 'dcr-testimmutableid';
+// The centre routes are mounted only with the flag on; off, their audit actions go unchecked.
+process.env.DEMI_CENTRE_ENABLED = 'true';
 
 const test = require('node:test');
 const assert = require('node:assert');

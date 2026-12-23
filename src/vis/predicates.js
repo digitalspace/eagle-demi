@@ -2,7 +2,7 @@
 
 /**
  * Catalog `when` predicates, taking `(record)` only. A true predicate WIDENS its field to `maxVis`
- * and never narrows one, and a dial beats it (docs/rbac-architecture.md §2 item 7).
+ * and never narrows one, and a dial beats it (/demi/access/attribute-level-access/ "Catalog").
  */
 module.exports = {
   cacPublished: (record) => record.projectCACPublished === true,

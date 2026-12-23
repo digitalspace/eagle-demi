@@ -3,13 +3,12 @@
   "version": "1.0.0",
   "packageManager": "yarn@4.12.0",
   "description": "DEMI central repository and extraction worker API",
-  "main": "api/index.js",
+  "main": "api/*.js",
   "scripts": {
     "start": "func start",
     "db:seed-nosql": "NODE_PATH=node_modules node -r dotenv/config src/scripts/seed-nosql.js",
     "db:seed-public-reads": "NODE_PATH=node_modules node -r dotenv/config src/scripts/seed-public-reads.js",
     "db:seed-public-config": "NODE_PATH=node_modules node -r dotenv/config src/scripts/seed-public-config.js",
-    "db:copy-blobs": "NODE_PATH=node_modules node -r dotenv/config src/scripts/copy-blobs-to-azure.js",
     "db:purge-extraction": "NODE_PATH=node_modules node -r dotenv/config src/scripts/purge-extraction.js",
     "db:purge-index-only-chunks": "NODE_PATH=node_modules node -r dotenv/config src/scripts/purge-index-only-chunks.js",
     "db:backfill-eac-number": "NODE_PATH=node_modules node -r dotenv/config src/scripts/backfill-eac-number.js",
@@ -35,13 +34,14 @@
     "node": ">=24.15.0 <25.0.0"
   },
   "dependencies": {
-    "@azure/cosmos": "^4.10.2",
+    "@azure/cosmos": "^4.10.4",
     "@azure/functions": "^4.17.1",
     "@azure/identity": "^4.14.1",
     "@azure/monitor-opentelemetry": "^1.21.0",
     "@azure/storage-blob": "^12.34.0",
     "@azure/storage-queue": "^12.32.0",
     "dotenv": "^18.0.9",
+    "flatgeobuf": "^4.7.0",
     "jsonwebtoken": "^9.0.2",
     "jwks-rsa": "^4.1.0",
     "minio": "^8.0.7",
@@ -50,8 +50,8 @@
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
-    "eslint": "^10.15.0",
+    "eslint": "^10.17.0",
     "exceljs": "4.4.0",
-    "globals": "^17.14.0"
+    "globals": "^17.15.0"
   }
 }

@@ -9,7 +9,7 @@ Checks that every function an app setting turns on is registered on
 demi-api-fc-<env>. Read only: it lists setting NAMES (never values) and the
 registered functions, and changes nothing.
 
-api/index.js registers these functions only when their setting is not empty, and
+The files in api/ register these functions only when their setting is not empty, and
 the host reads that at startup. A setting added by an infra deploy shows up
 only after the next API code deploy, so this check names the re-run to do.
 
@@ -33,7 +33,7 @@ if ! demi_azure_env "$ENVIRONMENT"; then
 fi
 APP="demi-api-fc-${ENVIRONMENT}"
 
-# Setting=function, one row per guarded registration in api/index.js.
+# Setting=function, one row per guarded registration in api/*.js.
 # test/scripts/check-api-functions.test.js compares this table with the code.
 GUARDED=(
   RECONCILE_SCHEDULE=reconcileEagle
@@ -41,6 +41,7 @@ GUARDED=(
   SYNC_TEAMS_SCHEDULE=syncTrackTeams
   SYNC_PROJECTS_SCHEDULE=syncTrackProjects
   NRPTI_SYNC_SCHEDULE=syncNrpti
+  CORE_SYNC_SCHEDULE=syncCore
   BULK_DOWNLOADS_QUEUE=bulkDownloadWorker
   CHUNK_RESTAMP_QUEUE=restampChunksWorker
   SEARCH_DEFINITIONS_QUEUE=searchDefinitionsWorker
@@ -49,6 +50,14 @@ GUARDED=(
   ANNOUNCE_UPDATES_SCHEDULE=announceUpdates
   EDGE_BAN_MODE=edgeBan
   INTAKE_STORAGE_ACCOUNT=intakeScanSweep
+  BACKUP_SWEEP_SCHEDULE=backupSweep
+  BACKUP_SWEEP_FULL_SCHEDULE=backupSweepFull
+  STORE_SYNC_SCHEDULE=storeSync
+  STORE_SYNC_FULL_SCHEDULE=storeSyncFull
+  CENTRE_SSL_CHECK_SCHEDULE=centreSslRun
+  MAP_SETTLE_SCHEDULE=mapSettle
+  MAP_COMMIT_QUEUE=mapCommitWorker
+  MAP_IMPORT_DONE_QUEUE=mapImportDone
 )
 
 # The settings change restarts the host; wait until it serves again before reading what it registered.
@@ -85,7 +94,7 @@ case "$ENVIRONMENT" in
     ;;
   prod)
     echo "Re-run the API code deploy: workflow azure-deploy-prod.yaml with version set to the live tag." >&2
-    echo "That is a prod deploy and needs the usual release approval (wiki Release-Process)." >&2
+    echo "That is a prod deploy and needs the usual release approval (docs site page /demi/operations/release-process/)." >&2
     ;;
 esac
 echo "If the live code is older than the function, a re-run cannot add it: deploy a newer tag." >&2

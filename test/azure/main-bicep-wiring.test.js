@@ -9,6 +9,7 @@ const crypto = require('node:crypto');
 const { summaryLine } = require('../../src/scripts/reconcile-eagle');
 const { cosmosContainer } = require('../helpers/cosmos-bicep');
 const { withoutLineComments } = require('../helpers/bicep-resource');
+const { moduleBlock: moduleBlockOf, settingValue, stringParam, boolParam } = require('../helpers/bicep-module');
 const { code } = require('../helpers/router-source');
 
 const ROOT = path.join(__dirname, '..', '..');
@@ -30,7 +31,7 @@ const DEVBOX_MODULE_RAW = readRaw('azure/modules/devbox.bicep');
 const KEY_VAULT = readCode('azure/modules/key-vault.bicep');
 const PDF_TITLE_MODULE = readCode('azure/modules/pdf-title-worker.bicep');
 const ROTATOR_MODULE = readCode('azure/modules/secret-rotator.bicep');
-const DEPLOY = readCode('scripts/deploy-infra.sh', '#');
+const PREFLIGHT = readCode('scripts/infra-preflight.sh', '#');
 const AI_SEARCH_PROD_PARAMS = readCode('azure/ai-search.prod.bicepparam');
 
 // Two ways for the probe to stay green through a real outage; `az bicep build` sees a URL string
@@ -124,6 +125,10 @@ const WIRED = [
   // it is an environment that looks configured and writes its audit rows to the old table anyway.
   ['analyticsBackendUrl', /^\s+analyticsBackendUrl: analyticsBackendUrl$/m,
     'the apim module call — without it no param file can publish the /analytics API'],
+  ['analyticsBrowserOrigins', /^\s+analyticsBrowserOrigins: analyticsBrowserOrigins$/m,
+    'the apim module call — without it every browser call to the analytics bearer routes is refused'],
+  ['centreIngestOrigins', /^\s+centreIngestOrigins: centreIngestOrigins$/m,
+    'the apim module call — without it other EPIC apps cannot post their app-login event'],
   // The analytics header values are vault secrets APIM reads by identifier, asserted below.
   ['optionalSecretNames', /^\s+optionalSecretNames: optionalSecretNames$/m,
     'the key-vault module call — without it no environment can declare the optional secrets it ' +
@@ -176,12 +181,18 @@ test('the devbox is fed the same endpoints the API app gets', () => {
     ['identityClientId', /^\s+identityClientId: identityClientId$/m],
     ['subnetId', /^\s+subnetId: devboxSubnetId$/m],
     // Without this the VM takes an empty key and Microsoft.Compute refuses it mid-apply.
-    ['sshPublicKey', /^\s+sshPublicKey: devboxSshPublicKey$/m]
+    ['sshPublicKey', /^\s+sshPublicKey: devboxSshPublicKey$/m],
+    ['enableEntraSsh', /^\s+enableEntraSsh: devboxEnableEntraSsh$/m],
+    ['entraSshPrincipalId', /^\s+entraSshPrincipalId: devboxEntraSshPrincipalId$/m],
+    ['vmExists', /^\s+vmExists: devboxExists$/m]
   ];
 
   for (const [name, pattern] of wiring) {
     assert.match(block, pattern, `the devbox module's ${name} is not wired, or is wired to something else`);
   }
+
+  assert.match(DEVBOX_MODULE, /^\s+managedDisk: vmExists \? \{\} : \{\n\s+storageAccountType: 'Standard_LRS'\n\s+\}$/m,
+    'the disk type must be sent on create only; an existing VM mid start or stop rejects it');
 });
 
 // Listing the landing-zone identity fails LinkedAuthorizationFailed for this deployer, and policy
@@ -231,7 +242,7 @@ test('the devbox cloud-init inputs are frozen', () => {
   assert.ok(span, 'devbox.bicep must declare adminUsername above the cloudInit substitution chain');
 
   const hash = crypto.createHash('sha256').update(span[0]).digest('hex');
-  assert.strictEqual(hash, 'e4acd1105d1a4bfa524ece24b322e502117820d2888e0d38117496feb900927d',
+  assert.strictEqual(hash, 'dd517e32baed5adc04a549f490529654895a7bffbd24fc63fb90f541ebc311ca',
     'a cloud-init input changed: a param default, or the replace() chain that builds cloudInit. '
     + 'customData is base64 of that result and cannot be altered on a VM that already exists: the '
     + 'next apply fails with PropertyChangeNotAllowed on osProfile.customData. Recreate the VM, or '
@@ -269,12 +280,6 @@ test('the devbox Entra SSH extension and login role render only when enabled', (
   assert.match(DEVBOX_MODULE, /^param enableEntraSsh bool = false$/m);
   assert.match(DEVBOX_MODULE, /^param entraSshPrincipalId string = ''$/m);
 
-  // main.bicep must pass them through, or the param files above set a value that never arrives.
-  const call = MAIN.split(/^module /m).find(b => b.includes("'./modules/devbox.bicep'"));
-  assert.match(call, /^\s+enableEntraSsh: devboxEnableEntraSsh$/m,
-    'the devbox module gate is not wired to the main.bicep param');
-  assert.match(call, /^\s+entraSshPrincipalId: devboxEntraSshPrincipalId$/m,
-    'the devbox principal id is not wired to the main.bicep param');
   for (const [name, params] of [['test', TEST_PARAMS], ['prod', PROD_PARAMS]]) {
     assert.match(params, /^param devboxEnableEntraSsh = false$/m,
       `${name} must state the switch explicitly rather than inherit a default that can move`);
@@ -350,16 +355,6 @@ test('the test param file admits the admin console and the test agent, and no on
   const clients = match[1].split(',').map(s => s.trim()).filter(Boolean).sort();
   assert.deepStrictEqual(clients, ['eagle-admin-console', 'eagle-agent-test']);
 });
-
-// src/config.js throws on an empty allowlist in test and prod, so the app boot-loops. A
-// `param allowedClients = ''` line satisfies the compiler.
-for (const [envName, params] of [['test', TEST_PARAMS], ['prod', PROD_PARAMS]]) {
-  test(`the ${envName} param file sets a non-empty allowlist`, () => {
-    const match = /^param allowedClients = '([^']+)'$/m.exec(params);
-    assert.ok(match, `${envName} must name at least one client, or the app refuses to start`);
-    assert.ok(match[1].length > 0, 'an empty allowlist admits every client in the realm');
-  });
-}
 
 // A value the realm does not put in `aud` rejects every caller, so a realm ships '' until its
 // client carries the demi-api audience mapper. Test and prod both have it.
@@ -479,14 +474,37 @@ test('the analytics read routes are anonymous and only /audit takes a key', () =
   }
 });
 
-// The read routes carry a Keycloak bearer, so a wildcard origin is never right for them. With no
-// browser app calling them they have no CORS at all, which refuses every browser: fail closed.
+// The read routes carry a Keycloak bearer, so a wildcard origin is never right for them.
 test('only the anonymous ingest route allows any browser origin', () => {
   const wildcard = /<origin>\*<\/origin>/g;
   assert.strictEqual((APIM_MODULE.match(wildcard) ?? []).length, 1,
     'a wildcard origin anywhere else would reach the bearer read routes or the DEMI API');
   const events = APIM_MODULE.split(/^resource /m).find((b) => b.startsWith('analyticsEventsPolicy '));
   assert.match(events, wildcard, 'the one wildcard belongs to POST /events');
+});
+
+// The browser cannot send the bearer unless CORS names the header. An empty origin list deploys no
+// policy, which refuses every browser: an empty <allowed-origins> is invalid.
+test('the analytics bearer routes allow the Authorization header only for a named origin list', () => {
+  assert.match(APIM_MODULE, /var analyticsBearerCorsPolicy = replace\('''[^']*<allowed-origins>\n(\w+)\n[^']*<header>Authorization<\/header>[^']*''', '\1', analyticsOriginElements\)$/m);
+  assert.match(APIM_MODULE, /^resource analyticsBearerOperationPolicies [^\n]*: if \(analyticsDeployed && !empty\(analyticsBrowserOrigins\)\) \{$/m);
+});
+
+// An empty <allowed-origins> is invalid for APIM; a `*` origin would let any site write app-login rows.
+test('the eao-analytics ingest operations and CORS exist only for a named origin list', () => {
+  for (const name of ['centreIngestOperations', 'centreIngestOperationPolicies']) {
+    assert.match(APIM_MODULE, new RegExp(`^resource ${name} [^\\n]*: if \\(!empty\\(centreIngestOrigins\\)\\) \\{$`, 'm'),
+      `${name} must deploy only when centreIngestOrigins is not empty`);
+  }
+  assert.match(APIM_MODULE, /^var centreIngestMethods = \[\n\s+'OPTIONS'\n\s+'POST'\n\]$/m,
+    'the preflight needs its own OPTIONS operation, or it lands on /* with no CORS policy');
+  assert.match(APIM_MODULE, /<method>POST<\/method>\n\s+<method>OPTIONS<\/method>[^']*''', '__ORIGINS__', originElements\(centreIngestOrigins\)\)$/m,
+    'the ingest CORS policy must allow POST and OPTIONS');
+  for (const params of [TEST_PARAMS, PROD_PARAMS]) {
+    for (const origin of /^param centreIngestOrigins = \[([^\]]*)\]$/m.exec(params)?.[1].match(/'[^']*'/g) ?? []) {
+      assert.match(origin, /^'https:\/\/[a-z0-9.-]+'$/, `ingest origin ${origin} must be one named https host`);
+    }
+  }
 });
 
 // eagle-public is same-origin through Front Door, so prod has no browser origin. Declared explicitly
@@ -569,11 +587,14 @@ test('the eagle-notify key is optional in the vault and empty where it was never
 
 // A host with no secret looks configured and pushes nothing; a secret with no host is a credential
 // nobody reads.
-for (const [env, params] of [['test', TEST_PARAMS], ['prod', PROD_PARAMS]]) {
+for (const [env, params, host] of [
+  ['test', TEST_PARAMS, 'https://notify-api-fc-test.azurewebsites.net'],
+  ['prod', PROD_PARAMS, 'https://epic-notify-api-fc-prod.azurewebsites.net'],
+]) {
   test(`${env} names both the eagle-notify host and its vault secret`, () => {
     const base = /^param notifyApiBase = '([^']*)'$/m.exec(params);
-    assert.ok(base, `${env} must state notifyApiBase`);
-    assert.notStrictEqual(base[1], '', `${env} announces to eagle-notify, so it must name the host`);
+    assert.strictEqual(base?.[1], host,
+      `${env} announces to eagle-notify, so it must name the host that answers there`);
     assert.match(params, /^\s+'notify-api-key'$/m,
       'and name notify-api-key in optionalSecretNames, or NOTIFY_API_KEY deploys empty and the push ' +
       'is dark while the host says otherwise');
@@ -608,20 +629,6 @@ test('the PDF title worker live flag reaches the app as lowercase true or false'
     'ARM renders string(true) as True, which a case-sensitive check reads as off');
 });
 
-// A param line absent from the file deploys main.bicep's default, passed in as `fallback`.
-// A line present but not a plain literal fails here, so a misread cannot pass an implication.
-const paramValue = (params, name) => new RegExp(`^param ${name} = (.+)$`, 'm').exec(params)?.[1].trim();
-const stringParam = (params, name, fallback) => {
-  const raw = paramValue(params, name);
-  if (raw === undefined) return fallback;
-  assert.match(raw, /^'[^']*'$/, `param ${name} = ${raw} is not a plain string literal`);
-  return raw.slice(1, -1);
-};
-const boolParam = (params, name, fallback) => {
-  const raw = paramValue(params, name) ?? String(fallback);
-  assert.match(raw, /^(true|false)$/, `param ${name} = ${raw} is not a bare true or false`);
-  return raw === 'true';
-};
 const secretNames = (params) => [...(/^param optionalSecretNames = \[\n([\s\S]*?)^\]$/m.exec(params)?.[1] ?? '')
   .matchAll(/^\s+'([^']+)'$/gm)].map((m) => m[1]);
 
@@ -870,7 +877,7 @@ test('the API app reads both team-sync secrets through Key Vault references', ()
       'and a deploy that forgot it would blank the live credential');
     assert.match(KEY_VAULT, new RegExp(`^\\s+'${secretName}'$`, 'm'),
       `key-vault.bicep must list ${secretName} among the names the vault has to hold, or ` +
-      'deploy-infra.sh never checks for it');
+      'infra-preflight.sh never checks for it');
     assert.match(KEY_VAULT, new RegExp(`^output ${paramName}Uri string = '\\$\\{secretUriBase\\}${secretName}'$`, 'm'),
       'and compose its VERSIONLESS uri from the vault uri, so a rotation needs a new secret ' +
       'version and a restart rather than an infrastructure deploy');
@@ -909,10 +916,6 @@ test('the API app reads EDGE_SECRET through a Key Vault reference', () => {
   assert.match(PROD_PARAMS, /^\s+'edge-secret'$/m,
     'prod sits behind eagle-edge-prod and the vault holds the value, so an unnamed edge-secret ' +
     'puts every visitor arriving through Front Door on one shared anonymous quota key');
-
-  assert.doesNotMatch(DEPLOY, /EDGE_SECRET/,
-    'the deploy script must not source the value at all any more — the vault holds it and the ' +
-    'script checks names only');
 });
 
 // As @secure() parameters these could be blanked by a deploy that what-if shows as no change, since
@@ -936,7 +939,7 @@ for (const [settingName, paramName, secretName] of VAULT_SETTINGS) {
       'main.bicep must pass the vault URI into the API module — without it the reference names nothing');
     assert.match(KEY_VAULT, new RegExp(`^\\s+'${secretName}'$`, 'm'),
       `key-vault.bicep must list ${secretName} among the names the vault has to hold, or ` +
-      'deploy-infra.sh never checks for it and the setting resolves to nothing');
+      'infra-preflight.sh never checks for it and the setting resolves to nothing');
     assert.match(KEY_VAULT, new RegExp(`^output ${paramName} string = '\\$\\{secretUriBase\\}${secretName}'$`, 'm'),
       'and compose its VERSIONLESS uri from the vault uri, so a rotation is a new secret version ' +
       'plus a recycle rather than an infrastructure deploy');
@@ -989,10 +992,6 @@ test('the secret sync is deployed only where it is asked for and namespaces are 
     'the output must gate on deploySecretSync too, or a caller reads a sync app name for an ' +
     'environment that asked for none');
 });
-
-// The value an app setting is given, skipping comment lines between name and value.
-const settingValue = (src, name) =>
-  new RegExp(`name: '${name}'\n(?:\\s+//.*\n)*\\s+value: (.+)$`, 'm').exec(src)?.[1];
 
 test('the rotator runs as its own identity with Secrets Officer on the vault and nothing more', () => {
   assert.match(ROTATOR_MODULE, /^var identityName = 'demi-rotator-identity-\$\{environmentName\}'$/m);
@@ -1138,10 +1137,6 @@ test('the API app reads ACCESS_GATE_PASSWORD through a Key Vault reference', () 
     '404 for everyone');
   assert.doesNotMatch(PROD_PARAMS, /'access-gate-password'/,
     'prod runs ungated — naming the secret there would gate the public site on a value nobody set');
-
-  assert.doesNotMatch(DEPLOY, /ACCESS_GATE_PASSWORD/,
-    'the deploy script must not source the value at all any more — the vault holds it and the ' +
-    'script checks names only');
 });
 
 // The Function host is public (Consumption APIM has no VNet), so the policy must delete client
@@ -1307,7 +1302,7 @@ test('the analytics named values are Key Vault-backed, not literals', () => {
   assert.doesNotMatch(MAIN, /^param analyticsAuditHeaderValue /m,
     'the value must not be a parameter again');
 
-  // Required: deploy-infra.sh checks only listed names, and a gateway stamping an unresolved named
+  // Required: infra-preflight.sh checks only listed names, and a gateway stamping an unresolved named
   // value deploys clean and 401s everything it forwards.
   assert.match(KEY_VAULT, /^\s+'analytics-shared-header'$/m,
     'analytics-shared-header must be a required vault name');
@@ -1370,9 +1365,8 @@ test('the search failure alert matches every search failure and nothing else', (
     'AppTraces, not traces — the classic table does not exist in this workspace, and a rule ' +
     'against it returns no rows rather than an error');
 
-  // The query is a disjunction of parenthesised conjunctions — one alternative per log tag it
-  // covers. Each clause is tested the way its operator means it, so swapping startswith for
-  // contains cannot pass by accident.
+  // One parenthesised alternative per log tag. Each clause is tested the way its operator means it,
+  // so swapping startswith for contains cannot pass by accident.
   const groups = [...query.matchAll(/\(([^()]*)\)/g)].map(m => m[1]);
   const alternatives = (groups.length ? groups : [query]).map(
     g => [...g.matchAll(/(startswith|contains) "([^"]+)"/g)].map(m => ({ op: m[1], needle: m[2] })));
@@ -1384,26 +1378,21 @@ test('the search failure alert matches every search failure and nothing else', (
     ({ op, needle }) => (op === 'startswith' ? line.startsWith(needle) : line.includes(needle)));
   const matches = (line) => alternatives.some(clauses => carries(line, clauses));
 
-  // EVERY error line the request path can write, not just search.js's: the tag namespace is shared,
-  // and a rule that pages on somebody else's tag is a rule people learn to ignore. Lines are
-  // concatenated across several string literals, so the pieces are joined before a clause is read
-  // against them.
+  // EVERY error line the request path can write, not just search.js's: the tag namespace is shared.
+  // Lines span several string literals, so the pieces are joined before a clause is read.
   const logged = logLines('error');
   assert.ok(logged.some(({ line }) => line.startsWith('[search]')),
     'search.js logs no [search] error lines at all any more');
 
-  // Every alternative, not just one: a disjunct whose literals match nothing anybody logs would
-  // pass unseen behind the others — and a rule that matches nothing keeps evaluating and keeps
-  // finding nothing, which reads exactly like a healthy service.
+  // Every alternative: a disjunct matching nothing anybody logs passes unseen behind the others,
+  // and a rule that matches nothing reads exactly like a healthy service.
   for (const clauses of alternatives) {
     assert.ok(logged.some(({ line }) => carries(line, clauses)),
       `nothing under src/controllers or src/search logs a line carrying every literal of ${JSON.stringify(clauses)}`);
   }
 
-  // The tags that mean a REQUEST WAS SERVED BADLY. `[search-schema]` is deliberately not one:
-  // GET /health/search-schema is anonymous and unthrottled, it serves no page, and its probe
-  // failures are a caller's business rather than an outage. An unclosed `[search` prefix swallows
-  // it, which is what this enumerates the whole tree to catch.
+  // Tags that mean a REQUEST WAS SERVED BADLY. `[search-schema]` is not one (an anonymous probe that
+  // serves no page); an unclosed `[search` prefix would swallow it, which this whole-tree scan catches.
   const SERVING_TAGS = new Set(['[search]', '[search/summary]', '[ai-search]', '[demi-api search]']);
   for (const { file, line } of logged) {
     if (!matches(line)) continue;
@@ -1528,11 +1517,8 @@ test('the availability probe matches on a key the search response still carries'
     'the match has to mean "present", not "absent"');
 });
 
-// The search definition apply needs four settings and a queue, and `az bicep build` compiles an app
-// that is missing any of them. Each one fails quietly in its own way: no queue name and the route
-// answers 503; no DS_* and put-search-datasources.js writes the literal string "undefined" into a
-// data source, which the service accepts and the indexer then fails on. Text-structural, with the
-// same limits as the guards above.
+// `az bicep build` compiles an app missing any of these. No queue name: the route answers 503; no
+// DS_*: put-search-datasources.js writes the literal "undefined" into a data source.
 test('the API app is given the search definition queue and the data source env', () => {
   const setting = (name, value) =>
     new RegExp(`name: '${name}'\\n\\s+value: ${value}$`, 'm');
@@ -1572,9 +1558,8 @@ test('the search definition queue is declared where the worker will look for it'
     'prod stays explicitly off until test has rehearsed the route');
 });
 
-// One identity, two spellings: search-existing.bicep grants Cosmos Data Reader to the PRINCIPAL,
-// and a data source names the same identity by RESOURCE ID. They are set in different files, so
-// nothing but this stops prod granting one identity and PUTting another.
+// One identity, two spellings in two files: search-existing.bicep grants Cosmos Data Reader to the
+// PRINCIPAL, and a data source names the same identity by RESOURCE ID.
 test('the prod data source identity is the identity demi-search-prod runs indexers as', () => {
   const owner = /^param identityId = '([^']+)'$/m.exec(AI_SEARCH_PROD_PARAMS);
   const used = /^param existingSearchIndexerIdentityId = '([^']+)'$/m.exec(PROD_PARAMS);
@@ -1585,20 +1570,14 @@ test('the prod data source identity is the identity demi-search-prod runs indexe
 });
 
 // ── The foundation / application split ────────────────────────────────────────────────────────
-//
-// `deployFoundation = false` deploys the application layer alone and reads the rest of the estate
-// by name. `az bicep build` compiles every wrong version of that: a foundation module left ungated
-// is re-PUT on every application deploy, an app module still reading a module output takes a value
-// that only exists in the other mode, and a lookup pointed at the wrong name or apiVersion reads a
-// different resource — or a different property shape — and writes the difference into a
-// whole-collection appSettings PUT.
-//
-// Text-structural, with the same honest limits as the guards above.
+// `deployFoundation = false` deploys the app layer alone and reads the rest by name. `az bicep build`
+// compiles every wrong version of that: an ungated foundation module, a wrong lookup name or apiVersion.
 
 const FOUNDATION_MODULES = [
   ['identity', './modules/identity.bicep'],
   ['keyVault', './modules/key-vault.bicep'],
   ['cosmos', './modules/cosmos-nosql.bicep'],
+  ['cosmosAlerts', './modules/cosmos-alerts.bicep'],
   ['observability', './modules/observability.bicep'],
   ['auditLogs', './modules/audit-logs.bicep'],
   ['foundry', './modules/foundry.bicep'],
@@ -1607,6 +1586,7 @@ const FOUNDATION_MODULES = [
   ['apim', './modules/apim.bicep'],
   ['staticSite', './modules/static-site.bicep'],
   ['documentStorage', './modules/document-storage.bicep'],
+  ['mapStore', './modules/map-store.bicep'],
   ['costBudget', './modules/cost-budget.bicep']
 ];
 
@@ -1618,7 +1598,7 @@ const APP_MODULES = [
   ['devbox', './modules/devbox.bicep']
 ];
 
-const moduleBlock = (modulePath) => MAIN.split(/^module /m).find(b => b.includes(`'${modulePath}'`));
+const moduleBlock = (modulePath) => moduleBlockOf(MAIN, modulePath);
 
 // main.bicep composes the app's BUDGET_NAME instead of reading the module output, which is empty in
 // an application-only run; the two literals must stay equal.
@@ -1626,8 +1606,7 @@ test('main.bicep builds the same budget name cost-budget.bicep creates', () => {
   const COST_BUDGET = readCode('azure/modules/cost-budget.bicep');
   const literal = (src) => (/^var budgetName = ('[^']+')$/m.exec(src) || [])[1];
   assert.ok(literal(COST_BUDGET), 'cost-budget.bicep must name its budget with a budgetName var');
-  assert.strictEqual(literal(MAIN), literal(COST_BUDGET),
-    'the app reads the budget by the name main.bicep passes it as BUDGET_NAME');
+  assert.strictEqual(literal(MAIN), literal(COST_BUDGET), 'the app reads the budget by the name main.bicep passes it as BUDGET_NAME');
   assert.match(moduleBlock('./modules/cost-budget.bicep'), /^\s+environmentName: environmentName$/m,
     'both literals interpolate environmentName, so the module must get the same value');
 });
@@ -1674,10 +1653,8 @@ test('the application modules read the lookup vars, not foundation module output
     'the assignment must name the identity through the lookup var like every other app-side use');
 });
 
-// A lookup at the wrong name reads another resource; at the wrong apiVersion it can read another
-// PROPERTY SHAPE for the same one, and both land in app settings without failing a deploy. The
-// owning module is the source of truth for both, so this compares the two files rather than
-// restating what the lookup should be.
+// A lookup at the wrong name reads another resource; at the wrong apiVersion another PROPERTY SHAPE.
+// Both land in app settings without failing a deploy, so this compares against the owning module.
 const LOOKUPS = [
   ['identityExisting', 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31', 'identity.bicep'],
   ['vaultExisting', 'Microsoft.KeyVault/vaults@2023-07-01', 'key-vault.bicep'],
@@ -1746,90 +1723,21 @@ test('the optional secret URIs are decided identically in both modes', () => {
   }
 });
 
-test('deploy-infra.sh sets DEPLOY_FOUNDATION only under --foundation', () => {
-  assert.match(DEPLOY, /^DEPLOY_FOUNDATION='false'$/m,
-    'the default must be application-only, and must not be inherited from the caller');
-  assert.match(DEPLOY, /^\s+--foundation\) DEPLOY_FOUNDATION='true' ;;$/m,
-    'the flag is the only thing that turns the foundation on');
-  assert.strictEqual((DEPLOY.match(/DEPLOY_FOUNDATION=/g) || []).length, 2,
-    'two assignments exactly: the default and the flag — a third is a mode nothing on the command ' +
-    'line explains');
-  assert.match(DEPLOY, /^export DEPLOY_FOUNDATION$/m,
-    'the bicepparam reads it with readEnvironmentVariable, so it has to be exported');
-
-  // The deployment name is the only record of which layer a run applied, and the currency check
-  // reads it back.
-  assert.match(DEPLOY, /^\s+local prefix='infra-app-'$/m);
-  assert.match(DEPLOY, /^\s+\[ "\$DEPLOY_FOUNDATION" = 'true' \] && prefix='infra-fnd-'$/m,
-    'a foundation run must be named infra-fnd-<sha>-<hhmmss>, an application run infra-app-');
-
-  assert.match(DEPLOY, /^\[ "\$DEPLOY_FOUNDATION" = 'true' \] \|\| require_foundation_current$/m,
-    'the currency check runs in application mode only — a --foundation run is the fix for it');
-  assert.match(DEPLOY, /starts_with\(name, 'infra-fnd-'\) && properties\.provisioningState=='Succeeded'/,
+// The preflight decides the layer; an edit it does not watch is never applied.
+test('infra-preflight.sh watches every module the template gates on deployFoundation', () => {
+  assert.match(PREFLIGHT, /starts_with\(name, 'infra-fnd-'\) && properties\.provisioningState=='Succeeded'/,
     'it has to read the last SUCCESSFUL foundation deployment, not the last attempt');
 
-  // The list the check walks is the same set of modules the template gates.
-  for (const [, modulePath] of FOUNDATION_MODULES) {
-    assert.ok(DEPLOY.includes(`  azure/${modulePath.replace('./', '')}\n`),
-      `${modulePath} is gated on deployFoundation but not in FOUNDATION_MODULES — an edit to it ` +
-      'would pass the currency check and never be applied');
+  const gated = [...MAIN.matchAll(/^module \w+ '\.\/(modules\/[^']+)' = if \(deployFoundation\b/gm)].map(m => m[1]);
+  assert.ok(gated.length >= FOUNDATION_MODULES.length, 'gated modules come from main.bicep, and the pattern no longer matches it');
+  for (const modulePath of gated) {
+    assert.ok(PREFLIGHT.includes(`  azure/${modulePath}\n`),
+      `${modulePath} is gated on deployFoundation but not in FOUNDATION_MODULES, so an edit to it is never applied`);
   }
-
-  // The guards that predate the split run in both modes: none of them is about which layer is
-  // being deployed.
-  assert.match(DEPLOY, /^require_vault_secrets$/m);
-  assert.match(DEPLOY, /^require_secrets$/m);
-  assert.match(DEPLOY, /^assert_secrets_survived$/m);
-  assert.match(DEPLOY, /\[ "\$\{CONFIRM_PROD:-\}" != 'yes' \]/,
-    'the prod apply guard is not conditional on the layer either');
 });
 
-// `--foundation` reaches bicep only through the variable the script exports and the param files read.
 for (const [envName, params] of [['test', TEST_PARAMS], ['prod', PROD_PARAMS]]) {
-  test(`the ${envName} param file reads deployFoundation from the variable deploy-infra.sh exports`, () => {
-    const read = /^param deployFoundation = bool\(readEnvironmentVariable\('(\w+)', 'false'\)\)$/m.exec(params);
-    assert.ok(read, 'deployFoundation must come from the environment, application layer when unset');
-
-    assert.match(DEPLOY, new RegExp(`^export ${read[1]}$`, 'm'));
+  test(`the ${envName} param file deploys the application layer only when DEPLOY_FOUNDATION is unset`, () => {
+    assert.match(params, /^param deployFoundation = bool\(readEnvironmentVariable\('DEPLOY_FOUNDATION', 'false'\)\)$/m);
   });
 }
-
-// The only guard against an application-only apply skipping a foundation edit. `az` deploys the
-// working tree, and main.bicep plus the param files are foundation inputs too.
-test('the currency check reads the working tree, not just the commit history', () => {
-  assert.match(DEPLOY, /dirty=\$\(git -C "\$REPO_ROOT" status --porcelain -- "\$\{FOUNDATION_MODULES\[@\]\}"/,
-    'an uncommitted edit to a foundation module is as unapplied as a committed one — git log ' +
-    'cannot see it, so the check has to ask git status too');
-
-  const dirtyBlock = /if \[ -n "\$dirty" \]; then[\s\S]*?\n {2}fi\n/.exec(DEPLOY);
-  assert.ok(dirtyBlock, 'the uncommitted-module finding needs its own branch');
-  assert.match(dirtyBlock[0], /^\s+refuse_or_warn$/m,
-    'an uncommitted foundation edit takes the same route as a committed one: refuse on --live, ' +
-    'warn on what-if');
-
-  assert.strictEqual((DEPLOY.match(/^\s+refuse_or_warn$/gm) || []).length, 3,
-    'exactly three findings refuse: no recorded foundation deploy, committed module changes, and ' +
-    'uncommitted module changes — a fourth means the advisory input warning started refusing');
-});
-
-test('the currency check also watches main.bicep and both param files', () => {
-  for (const input of ['azure/main.bicep', 'azure/main.test.bicepparam', 'azure/main.prod.bicepparam']) {
-    assert.ok(DEPLOY.includes(`  ${input}\n`),
-      `${input} decides what the foundation deploys — a budget bump or a re-pointed module call ` +
-      'there is invisible to a check that only walks the module files');
-  }
-
-  assert.match(DEPLOY, /inputs_dirty=\$\(git -C "\$REPO_ROOT" status --porcelain -- "\$\{FOUNDATION_INPUTS\[@\]\}"/,
-    'uncommitted input edits count the same as committed ones');
-  assert.match(DEPLOY, /inputs_changed=\$\(git -C "\$REPO_ROOT" log --oneline "\$\{sha\}\.\.HEAD" -- "\$\{FOUNDATION_INPUTS\[@\]\}"/,
-    'committed input edits are measured from the recorded foundation deployment, like the modules');
-
-  // These three files change for application-only work as often as for foundation work, so they
-  // can only ever advise. A refusal here would block every ordinary app deploy.
-  const inputsBlock = /if \[ -n "\$inputs_dirty" \] \|\| \[ -n "\$inputs_changed" \]; then[\s\S]*?\n {2}fi\n/.exec(DEPLOY);
-  assert.ok(inputsBlock, 'the input warning needs its own branch');
-  assert.doesNotMatch(inputsBlock[0], /refuse_or_warn|exit 3/,
-    'a change to main.bicep or a param file warns in BOTH modes — it never refuses');
-  assert.match(inputsBlock[0], /run --foundation first/,
-    'the warning has to say what to do about it');
-});

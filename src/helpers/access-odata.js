@@ -31,6 +31,28 @@ function inClause(expression, values) {
 }
 
 /**
+ * Credential arm, one OData term per grant, ORed by the caller. `not read/any(...)` holds `levels`
+ * to the row's own level, since tokens nest upward; see `levelTokens`.
+ * @returns {string[]}
+ */
+function credentialGrants(access, partitionField = 'projectId', documentField = null) {
+  const grants = [];
+  for (const cred of access.credentials || []) {
+    const field = credentialField(cred, partitionField, documentField);
+    const ids = (cred.scope && cred.scope.ids) || [];
+    const { granted, wider } = levelTokens(cred.levels);
+    if (!field || ids.length === 0 || granted.length === 0) continue;
+
+    grants.push(
+      `(${inClause(field, ids)} and read/any(r: ${inClause('r', granted)})` +
+      (wider.length ? ` and not read/any(r: ${inClause('r', wider)})` : '') +
+      ')'
+    );
+  }
+  return grants;
+}
+
+/**
  * `empty` is the fail-closed path: OData has no `false` literal and a null or empty filter is
  * unrestricted, so "matches nothing" means the caller returns [] and sends no request.
  * @param {object} access from resolveAccess()
@@ -59,20 +81,7 @@ function filterFor(access, partitionField = 'projectId', documentField = null) {
         ` and ${inClause(partitionField, teams)})`);
     }
 
-    // Credential arm, ORed. `not read/any(...)` holds `levels` to the row's own level, since tokens
-    // nest upward; see `levelTokens`.
-    for (const cred of access.credentials || []) {
-      const field = credentialField(cred, partitionField, documentField);
-      const ids = (cred.scope && cred.scope.ids) || [];
-      const { granted, wider } = levelTokens(cred.levels);
-      if (!field || ids.length === 0 || granted.length === 0) continue;
-
-      grants.push(
-        `(${inClause(field, ids)} and read/any(r: ${inClause('r', granted)})` +
-        (wider.length ? ` and not read/any(r: ${inClause('r', wider)})` : '') +
-        ')'
-      );
-    }
+    grants.push(...credentialGrants(access, partitionField, documentField));
 
     clauses.push(grants.length > 1 ? `(${grants.join(' or ')})` : grants[0]);
   }
@@ -101,6 +110,7 @@ function filterFor(access, partitionField = 'projectId', documentField = null) {
 
 module.exports = {
   filterFor,
+  credentialGrants,
   // The `search.in` builder, shared with `documentIdScope` (controllers/search/index-filters.js) so a
   // caller-named id list is escaped by the same code as the ACL's.
   inClause,

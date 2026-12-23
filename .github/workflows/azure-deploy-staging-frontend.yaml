@@ -1,5 +1,5 @@
 # Publish the DEMI React bundle to the `$web` container of the staging static-website storage
-# account, which is the Front Door origin. Application only. Details: wiki CI-Workflows.
+# account, which is the Front Door origin: /demi/operations/ci-deploy-workflows/ "Deploy DEMI Frontend to Azure staging".
 
 name: Deploy DEMI Frontend to Azure staging
 

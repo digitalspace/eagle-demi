@@ -44,6 +44,10 @@ const REPEATED_REJECTED = 'chunk ingest rejected: repeated failures';
 const INDEX_DELETE_INCOMPLETE = 'chunk ingest incomplete: search index delete failed, retry';
 // Fixed text: the stored error is served back, and the bad line is host content.
 const STREAM_REFUSED_AFTER_WRITE = 'chunk ingest incomplete: stream refused after a batch was written';
+// purge-extraction matches these prefixes to requeue the row without deleting the chunks it kept.
+const EMPTY_RESULT_REFUSED = 'chunk ingest refused: extraction produced no chunks';
+// The extraction job posts this as its `error`; a test reads it out of extraction-host/job.py.
+const OVER_TIME_BUDGET = 'extraction stopped: over the time budget';
 
 // A successful ingest also clears a failed purge's stamp: the chunks it described were replaced.
 const INGEST_FAILURES_CLEARED = { chunkIngestFailures: 0, chunkIngestFailedAt: null, chunkPurgeFailedAt: null };
@@ -151,6 +155,53 @@ function recordIndexDeleteIncomplete(req, document, detail) {
   return message;
 }
 
+/** Chunks the row still holds, as its last good ingest counted them. */
+function storedChunkCount(document) {
+  return Number(document.contentPageCount) || 0;
+}
+
+/**
+ * Marks the row extracted with an error and writes no chunk. Not counted by the guard. The page
+ * fields stay when the row still has chunks, because they describe those chunks.
+ */
+async function recordNoChunks(ingest, document, message, provenance, keptChunks) {
+  await documents.patchExtraction(document.id, document.projectId, {
+    contentExtracted: true,
+    contentExtractedAt: new Date().toISOString(),
+    contentExtractionError: message.slice(0, 500),
+    extractionMethod: 'docling',
+    ...(keptChunks > 0 ? {} : { contentPageCount: 0, ...(provenance ? { extraction: provenance } : {}) })
+  });
+  ingest.recorded = true;
+}
+
+/**
+ * A host-reported `error`. On a row with no chunks its provenance is recorded too, so --retry-failed
+ * can see which path failed.
+ */
+async function recordReportedError(req, ingest, document, error, provenance) {
+  await recordNoChunks(ingest, document, String(error), provenance, storedChunkCount(document));
+  // Audited: it answers 200 and marks the document extracted with no new text. `outcome` is the
+  // reported extraction's, not the request's.
+  auditEvent(req, {
+    action: 'document.ingest',
+    outcome: 'failure',
+    targetType: 'document',
+    targetId: document.id,
+    projectId: document.projectId,
+    detail: { chunks: 0, recordedError: true, streamed: false }
+  });
+}
+
+/** A markdown post that chunked to nothing, without `?force=true`: no chunk is written or deleted. */
+async function recordEmptyResult(req, ingest, document, provenance) {
+  const keptChunks = storedChunkCount(document);
+  const engine = (provenance && provenance.engine) || 'unknown';
+  await recordNoChunks(ingest, document, `${EMPTY_RESULT_REFUSED} (engine ${engine})`, provenance, keptChunks);
+  logger.warn('[chunk-ingest] empty result refused', { documentId: document.id, keptChunks });
+  auditIngestFailure(req, document, 'empty-result-refused', 200);
+}
+
 /**
  * The success patch as two, since Cosmos caps a patch at ten operations. The done half goes last, so
  * a failed second patch leaves the document on the work list.
@@ -215,6 +266,8 @@ module.exports = {
   CAP_REJECTED,
   REPEATED_REJECTED,
   STREAM_REFUSED_AFTER_WRITE,
+  EMPTY_RESULT_REFUSED,
+  OVER_TIME_BUDGET,
   capExceededMessage,
   recentIngestFailures,
   tryRecordIngestFailure,
@@ -225,6 +278,8 @@ module.exports = {
   recordBadRequest,
   recordIndexDeleteIncomplete,
   recordIngested,
+  recordReportedError,
+  recordEmptyResult,
   removeOverCapChunks,
   parentStampedAt
 };

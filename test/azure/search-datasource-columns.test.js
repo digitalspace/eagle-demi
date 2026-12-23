@@ -446,6 +446,8 @@ test('documentIndexRow copies every plain column the SELECT names, and builds ev
 
   assert.deepStrictEqual(PLAIN.map(name => built[name]), PLAIN.map(name => `${name}-value`));
   assert.deepStrictEqual(Object.keys(built).sort(), [...SELECTED.keys()].sort());
+  // The datePosted sort breaks ties on it, so a pushed upload must carry it.
+  assert.strictEqual(documentIndexRow({ createdAt: '2026-12-02T18:04:05.123Z' }).createdAt, '2026-12-02T18:04:05.123Z');
 });
 
 // Any change to one of these expressions must be mirrored in documentIndexRow before this passes.

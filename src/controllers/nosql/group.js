@@ -9,7 +9,7 @@ const groups = require('../../repositories/groups');
 const { eagleReadUnder, refId } = require('../../seed/transform');
 const { admitParent, refusalCode } = require('../../helpers/parent-admit');
 const { pushHandler } = require('./eagle-mirror');
-const { upsertKeepingDemiRows, underDeleteCeiling } = require('../../domain/eagle-push');
+const { upsertKeepingDemiRows, underDeleteCeiling, readSettled, finishWrite } = require('../../domain/eagle-push');
 const { listHandler, getHandler } = require('./mirror-reads');
 const { projectParentJoin } = require('../../helpers/native-query');
 
@@ -42,17 +42,10 @@ async function mirrorFromEagle(eagleId, doc, { pushedAt = null } = {}) {
   const written = await upsertKeepingDemiRows(
     groups, eagleId, doc,
     (current) => mirrorItem(eagleId, doc, parent.id, read, current),
-    () => groups.readForWrite(eagleId, parent.id),
+    () => readSettled(groups, eagleId, parent.id),
     { pushedAt, label: LABEL }
   );
-  if (written.status === 'conflict' || written.ignored) return written;
-  const { saved, existing } = written;
-
-  // Moved project: the old partition still holds a listable copy.
-  if (existing && String(existing.projectId) !== saved.projectId) {
-    await groups.deleteById(existing.id, existing.projectId);
-  }
-  return { saved, existing };
+  return finishWrite(groups, written, (saved) => ({ saved, existing: written.existing }));
 }
 
 exports.mirrorFromEagle = mirrorFromEagle;

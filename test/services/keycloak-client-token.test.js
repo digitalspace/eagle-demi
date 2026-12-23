@@ -6,6 +6,7 @@ process.env.NODE_ENV = 'test';
 
 const test = require('node:test');
 const assert = require('node:assert');
+const { inspect } = require('node:util');
 
 const { clientCredentialsToken } = require('../../src/services/keycloak-client-token');
 const { clientToken } = require('../../src/seed/sources');
@@ -29,10 +30,30 @@ test('clientCredentialsToken', async (t) => {
     }]);
   });
 
+  await t.test('never follows a redirect with the secret in the body', async () => {
+    let init;
+    const fetch = async (_url, i) => {
+      init = i;
+      return Response.json({ access_token: 'tok' });
+    };
+    await clientCredentialsToken({ issuer: ISSUER, clientId: 'c', clientSecret: 's', fetch });
+    assert.strictEqual(init.redirect, 'error');
+  });
+
   await t.test('a 2xx without access_token throws', async () => {
     const fetch = async () => Response.json({ expires_in: 300 });
     await assert.rejects(clientCredentialsToken({ issuer: ISSUER, clientId: 'c', clientSecret: 's', fetch }),
       /token for c: the response carries no access_token/);
+  });
+
+  await t.test('a 200 that is not JSON fails without quoting the answer, which may hold a token', async () => {
+    const fetch = async () => new Response('access_token=leaked');
+    await assert.rejects(clientCredentialsToken({ issuer: ISSUER, clientId: 'c', clientSecret: 's', fetch }), (err) => {
+      assert.strictEqual(err.message,
+        `token for c from ${ISSUER}/protocol/openid-connect/token: HTTP 200, the answer was not valid JSON`);
+      assert.doesNotMatch(inspect(err), /leaked|access_tok/);
+      return true;
+    });
   });
 });
 

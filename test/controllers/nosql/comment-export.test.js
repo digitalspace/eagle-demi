@@ -57,6 +57,8 @@ function fakeCosmos(t, commentRows) {
       const ids = paramValues(spec, '@did');
       return { items: DOCUMENTS.filter(d => ids.includes(d.id)).filter(readable) };
     }
+    // The notification gate's parent-row read finds no notification, so it hides nothing.
+    if (container === 'notifications' || container === 'projects') return { items: [] };
     throw new Error(`unexpected container ${container}`);
   });
   t.mock.method(commentPeriods, 'getById', async () => structuredClone(PERIOD));

@@ -2,7 +2,7 @@
 
 /**
  * Eagle -> Track spelling of a project type. DEMI stores both, so a filter on either matches both.
- * See wiki Search-Index-Reference#project-type-spellings.
+ * See /demi/search/indexes/ "Project type spellings".
  */
 const PROJECT_TYPE_SPELLINGS = Object.freeze({
   'Energy-Electricity': 'Energy - Electricity',

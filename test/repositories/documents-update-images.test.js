@@ -20,11 +20,14 @@ const PUBLIC = { tier: 'public', roles: ['public'] };
 const ADMIN_USER = { realm_access: { roles: ['sysadmin'] } };
 const UPDATE_IMAGE = { id: 'd1', projectId: '207', read: ['public'], documentSource: 'UPDATE' };
 
-/** Every Cosmos query this test makes, with the one parameter that names the excluded source. */
+/**
+ * Every documents query this test makes, with the one parameter that names the excluded source. The
+ * notification gate's parent-row read finds no notification, so it adds no clause.
+ */
 function captureQueries(t) {
   const specs = [];
-  t.mock.method(cosmos, 'query', async (_container, spec) => {
-    specs.push(spec);
+  t.mock.method(cosmos, 'query', async (container, spec) => {
+    if (container === documentsRepo.CONTAINER) specs.push(spec);
     return { items: [] };
   });
   return specs;

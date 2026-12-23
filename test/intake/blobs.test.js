@@ -9,22 +9,13 @@ process.env.NODE_ENV = 'test';
 
 const test = require('node:test');
 const assert = require('node:assert');
-const { BlobServiceClient, BlockBlobClient } = require('@azure/storage-blob');
+const { BlockBlobClient } = require('@azure/storage-blob');
 
 const { createBlobClientFor } = require('../../src/storage/azureBlob');
 const { moveToQuarantine } = require('../../src/intake/blobs');
 const { ACCOUNT, setIntakeEnv } = require('./fakes');
+const { stubDelegationKeys } = require('../helpers/delegation-key');
 
-// Shape and Date fields as test/storage/storage.test.js explains; the SAS is a real HMAC over `value`.
-const FAKE_KEY = {
-  signedObjectId: '00000000-0000-0000-0000-000000000001',
-  signedTenantId: '00000000-0000-0000-0000-000000000002',
-  signedStartsOn: new Date('2026-10-14T00:00:00Z'),
-  signedExpiresOn: new Date('2026-10-14T01:00:00Z'),
-  signedService: 'b',
-  signedVersion: '2024-11-04',
-  value: Buffer.from('not-a-real-key').toString('base64')
-};
 const NO_TOKEN = { getToken: async () => { throw new Error('no network in tests'); } };
 
 function intakeClient() {
@@ -33,7 +24,7 @@ function intakeClient() {
 
 function recordBlobCalls(t, { exists = true } = {}) {
   const calls = { copies: [], deletes: [] };
-  t.mock.method(BlobServiceClient.prototype, 'getUserDelegationKey', async () => FAKE_KEY);
+  stubDelegationKeys(t);
   t.mock.method(BlockBlobClient.prototype, 'getProperties', async function () {
     if (!exists) throw Object.assign(new Error('not found'), { details: { errorCode: 'BlobNotFound' } });
     return { contentLength: 42, etag: '"0x8DCB01"' };

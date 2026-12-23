@@ -64,8 +64,8 @@ test('CHUNK_SELECT is a subset of maxVis 4 chunk fields', () => {
   assert.deepStrictEqual(offPolicy, [], 'each selected chunk field reaches the mapper at every level');
 });
 
-// Chunk text is held back twice, by the catalog and by every select: semantic ranking keeps
-// `content` retrievable in the index (docs/rbac-architecture.md §2 item 9). Inline selects count.
+// Semantic ranking keeps `content` retrievable, so every select, inline ones too, must leave it out
+// (/demi/search/indexes/ "Similarity, analyzers and semantic configuration").
 test('content is maxVis 0 and absent from every select', () => {
   assert.strictEqual(catalogFor('chunks').content.maxVis, 0,
     'a chunk field above maxVis 0 would be shippable; chunk text is never a response field');

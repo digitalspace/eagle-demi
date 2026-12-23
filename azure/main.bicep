@@ -1,9 +1,12 @@
-// Root template for one DEMI environment. Never deployed by CI. The VNet belongs to the landing
-// zone in another resource group, so no VNet is declared here and subnet ids are parameters.
+// Root template for one DEMI environment, deployed by .github/workflows/infra.yaml. The VNet
+// belongs to the landing zone in another resource group, so subnet ids are parameters.
 
 targetScope = 'resourceGroup'
 
 import { intakeContainers } from './modules/document-intake.bicep'
+import { documentStorageNames } from './modules/document-storage.bicep'
+import { mapContainers } from './modules/map-store.bicep'
+import { mapQueues } from './modules/api-function-flex.bicep'
 
 @description('Target Azure region')
 param location string = 'canadacentral'
@@ -92,6 +95,44 @@ param eagleMirrorPrincipals string = 'apim:eagle-api'
 @description('Comma-separated registry row ids permitted on the PDF title worker routes.')
 param pdfTitleWorkerPrincipals string = ''
 
+@description('Centre switch; sets DEMI_CENTRE_ENABLED to true, or empty when off.')
+param centreEnabled bool = false
+
+@description('Comma-separated Keycloak client ids (token azp) for centre ingest; sets DEMI_CENTRE_CLIENTS.')
+param centreClients string = ''
+
+@description('Comma-separated extra token audiences for centre ingest; sets DEMI_CENTRE_AUDIENCES.')
+param centreAudiences string = ''
+
+@description('Comma-separated Keycloak user ids (token sub) of realm-local test users for the centre; sets DEMI_CENTRE_LOCAL_USERS.')
+param centreLocalUsers string = ''
+
+// Set only once the client exists and Key Vault holds `centre-kc-read-secret`: the id turns the reference on.
+@description('Keycloak client id the centre reads groups and users with. Empty is off.')
+param centreKcReadClientId string = ''
+
+// Set only once the client exists and Key Vault holds `centre-kc-manage-secret`.
+@description('Keycloak client id the centre changes group membership and users with. Empty is off.')
+param centreKcManageClientId string = ''
+
+@description('Centre mail switch; sets DEMI_CENTRE_MAIL.')
+param centreMail bool = false
+
+@description('Address of the team that gets every centre access request. Empty skips that mail.')
+param centreDstEmail string = ''
+
+@description('Base URL of the eagle-centre site, linked from centre mail.')
+param centreWebUrl string = ''
+
+@description('Base URL of the Submit API the centre updates on grant and revoke. Empty skips those calls.')
+param centreSubmitApiUrl string = ''
+
+@description('NCRONTAB schedule for the centre TLS check. Empty registers no timer.')
+param centreSslCheckSchedule string = ''
+
+@description('Comma-separated addresses for certificate notices. Empty sends none.')
+param centreSslRecipients string = ''
+
 // Empty keeps the API's backup gate closed, so every PDF title lease is refused. Set it only where
 // the document-backup account exists and holds the originals in Archive tier.
 @description('Backup storage account the PDF title writes are checked against. Empty keeps the gate closed.')
@@ -99,6 +140,14 @@ param backupAccountName string = ''
 
 @description('Container in backupAccountName holding the backed-up originals.')
 param backupContainerName string = 'originals'
+
+// Set means `eagle-backup-sweep-<env>` must already exist: document-backup.bicep is deployed by hand
+// and creates it, and the lookup below fails the whole deploy without it.
+@description('NCRONTAB schedule of the backup sweep timer that copies missing originals into the backup account, e.g. `0 */5 * * * *`. Empty runs it never and attaches no sweep identity.')
+param backupSweepSchedule string = ''
+
+@description('NCRONTAB schedule of the daily full backup sweep, e.g. `0 30 3 * * *`. Empty runs it never. Read only when backupSweepSchedule is set.')
+param backupSweepFullSchedule string = ''
 
 // Empty, not 'account': the audience Keycloak actually mints is unmeasured, and a wrong value
 // rejects every token. Empty means the check is not enforced.
@@ -189,20 +238,46 @@ param apiFlexSubnetId string = ''
 @description('Deploy the Phase 3b document storage account. Off: dev still reads MinIO.')
 param deployDocumentStorage bool = false
 
-@description('Deploy the document intake staging account, the only account Defender for Storage scans.')
+@description('Defender malware scanning cap on the documents account, GB per month')
+@minValue(1)
+param documentCapGBPerMonth int = 10000
+
+@description('Object storage the API reads documents from: minio is the NRS object store, azure the documents account.')
+@allowed([ 'minio', 'azure' ])
+param storageBackend string = 'minio'
+
+@description('NCRONTAB schedule of the store sync between NRS and the documents account, e.g. `0 */5 * * * *`. Empty runs it never. Read only when deployDocumentStorage is true.')
+param storeSyncSchedule string = ''
+
+@description('NCRONTAB schedule of the daily full store sync, e.g. `0 30 2 * * *`. Empty runs it never. Read only when storeSyncSchedule is set.')
+param storeSyncFullSchedule string = ''
+
+@description('Deploy the document intake staging account, where uploads wait for a Defender for Storage scan.')
 param deployDocumentIntake bool = false
 
 @description('Defender malware scanning cap on the intake account, GB per month')
 @minValue(1)
 param intakeCapGBPerMonth int = 5
 
-// Its own param because five other modules put their endpoints on privateEndpointSubnetId, and
-// changing that would move them all.
+// Intake, documents and map have their own params because four other modules put their endpoints
+// on privateEndpointSubnetId, and changing that would move them all.
 @description('Subnet for the intake account private endpoint. Empty uses privateEndpointSubnetId.')
 param intakePrivateEndpointSubnetId string = ''
 
+@description('Subnet for the documents account private endpoint. Empty uses privateEndpointSubnetId.')
+param documentPrivateEndpointSubnetId string = ''
+
+@description('Subnet for the map account private endpoint. Empty uses privateEndpointSubnetId.')
+param mapPrivateEndpointSubnetId string = ''
+
 @description('Hostnames (no scheme), besides frontendHostNames, whose browsers PUT uploads straight to the intake account, e.g. the eagle-admin host.')
 param intakeUploadOrigins array = []
+
+@description('Full origins with scheme, e.g. http://localhost:4200, that may also PUT to the intake account. Ignored on prod.')
+param intakeDevOrigins array = []
+
+@description('Id of the custom role eagle-demi-intake-tag-read-<env>, a fresh GUID per environment. scripts/bootstrap-infra.sh creates the role under this id; rerun it after a change. Required when deployDocumentIntake is true.')
+param intakeTagReaderRoleId string = ''
 
 // ── Extraction job ──
 @description('Storage queue on the API host account the extraction messages go to, e.g. `extract`. Empty sends none and deploys no job.')
@@ -214,7 +289,7 @@ param extractSubnetId string = ''
 @description('Extraction job image pinned by digest (ghcr.io/...@sha256:...). Empty deploys no job.')
 param extractionJobImage string = ''
 
-@description('False skips the extraction job and its budget. deploy-infra.sh sets it false when the vault lacks extraction-job-api-key.')
+@description('False skips the extraction job and its budget. scripts/infra-preflight.sh sets it false when the vault lacks extraction-job-api-key.')
 param deployExtractionJob bool = true
 
 @description('Monthly budget in CAD on the extraction job resources alone.')
@@ -223,6 +298,20 @@ param extractionBudgetAmount int = 35
 @description('Pinned first day of the extraction budget period; same rule as budgetStartDate.')
 param extractionBudgetStartDate string = ''
 
+// ── Map ──
+@description('Deploy the map: blob account, Cosmos containers, queues, build job and every MAP_* app setting.')
+param deployMap bool = false
+
+@description('Defender malware scanning cap on the map account, GB per month. Only `incoming` counts.')
+@minValue(1)
+param mapScanCapGBPerMonth int = 5
+
+@description('Full origins with scheme of the map front end (the eagle-centre host), allowed to range-read tiles and PUT uploads.')
+param mapFrontendOrigins array = []
+
+@description('Image of the map build and import jobs, pinned by digest (ghcr.io/...@sha256:...). Empty deploys neither job.')
+param mapBuildJobImage string = ''
+
 @description('Comma-separated `sources` keys a project may publish over HTTP. Empty publishes none.')
 param enrichmentSources string = ''
 
@@ -230,6 +319,9 @@ param enrichmentSources string = ''
 // reference data, declared everywhere; see cosmos-nosql.bicep.
 @description('Declare the Cosmos enrichment containers: wildfires, mines, regulatoryRecords.')
 param deployEnrichment bool = true
+
+@description('Declare the Cosmos centre containers `appLogins`, `accessRequests` and `serviceInventory`.')
+param deployCentreData bool = false
 
 // Prod's search service is deployed from azure/ai-search.prod.bicepparam, not here; a re-PUT from
 // here would overwrite its `semanticSearch` and identity list.
@@ -315,6 +407,9 @@ param syncProjectsSchedule string = ''
 @description('NCRONTAB schedule for the NRPTI sync timer, e.g. `0 30 10 * * *`. Empty runs it never. Test only.')
 param nrptiSyncSchedule string = ''
 
+@description('NCRONTAB schedule for the CORE mines sync timer, e.g. `0 45 10 * * *`. Empty runs it never. Test only.')
+param coreSyncSchedule string = ''
+
 // Bulk download. The switches default off, so an environment gets the queue and container without
 // the feature running. A .bicepparam sets a cap only to override it.
 @description('Storage queue the bulk-download worker triggers on, e.g. `bulk-downloads`. Empty runs no worker.')
@@ -328,7 +423,7 @@ param bulkCleanupSchedule string = ''
 @description('Storage queue the chunk parent-field re-stamp worker triggers on, e.g. `chunk-restamp`. Empty skips the re-stamp and flags the document `parentFieldsPending` — it does NOT patch inline; repair with backfill-chunk-parent-fields.js --pending.')
 param chunkRestampQueue string = ''
 
-@description('Storage queue the search definition apply worker triggers on, e.g. `search-definitions`. Empty answers POST /admin/search-definitions/apply with 503, and the devbox recipe in docs/runbook-search-outage.md is the way through.')
+@description('Storage queue the search definition apply worker triggers on, e.g. `search-definitions`. Empty answers POST /admin/search-definitions/apply with 503, and the devbox recipe on docs site page /demi/runbooks/search-outage/, "4. Fix it", is the way through.')
 param searchDefinitionsQueue string = ''
 
 // Sync-out: DEMI-owned comment periods sent on to eagle-api. The client secret is the vault's
@@ -382,6 +477,9 @@ param trackPrincipals string = 'apim:track'
 
 @description('Deploy the log alert that fires when the nightly Track teams sync still finds project drift. Off until Track pushes its writes, because until then the nightly is the only writer and fires every night.')
 param deployTrackDriftAlert bool = false
+
+@description('Deploy the store sync alert. Turn it on in an environment only after that environment has logged its first `[store-sync] pass=full` summary line, because the absence half fires whenever none was logged in its window.')
+param deployStoreSyncAlert bool = false
 
 @description('Deploy the log alert that fires when a bulk job fails.')
 param deployBulkDownloadPoisonAlert bool = false
@@ -456,6 +554,12 @@ param analyticsDcrImmutableId string = ''
 @description('Workspace GUID of analytics-logs-<env>, from the eagle-analytics `analyticsWorkspaceCustomerId` output. Empty keeps GET /admin/audit reading DemiAudit_CL alone.')
 param analyticsWorkspaceCustomerId string = ''
 
+@description('Browser origins, scheme included, allowed on the analytics bearer routes (query, dashboards). Never localhost in prod. Empty deploys no CORS policy on those routes, so every browser is refused.')
+param analyticsBrowserOrigins array = []
+
+@description('Browser origins, scheme included, of the other EPIC apps that POST their app-login event to /api/eao-analytics. Named, never `*`, and not added to frontendHostNames. Empty deploys no ingest operation or CORS policy.')
+param centreIngestOrigins array = []
+
 // The dev-access VM. Off by default: it is a per-environment opt-in, and an environment without the
 // subnet gets nothing rather than a half-built one.
 @description('Deploy the dev-access VM that replaces the App Service SSH tunnel.')
@@ -476,8 +580,12 @@ param devboxEnableEntraSsh bool = false
 @description('Object id of the Entra user or group that gets Virtual Machine User Login on the devbox.')
 param devboxEntraSshPrincipalId string = ''
 
+// infra.yaml sets DEVBOX_EXISTS from the preflight's VM lookup.
+@description('The devbox VM already exists, so the deploy leaves its OS disk type alone.')
+param devboxExists bool = false
+
 // Re-PUTting the unchanging foundation is about 293 s of a 317 s deploy. False reads it by name;
-// foundation edits need `scripts/deploy-infra.sh --foundation`, which sets DEPLOY_FOUNDATION.
+// infra.yaml sets DEPLOY_FOUNDATION when its `foundation` input is on or a foundation file changed.
 @description('Deploy the foundation layer: identity, vault, Cosmos, observability, audit logs, Foundry, search, APIM, static site, document storage, document intake, budget.')
 param deployFoundation bool = false
 
@@ -535,6 +643,10 @@ resource intakeIdentityExisting 'Microsoft.ManagedIdentity/userAssignedIdentitie
   name: 'demi-intake-${environmentName}'
 }
 
+resource backupSweepIdentityExisting 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' existing = if (!empty(backupSweepSchedule)) {
+  name: 'eagle-backup-sweep-${environmentName}'
+}
+
 // One var per borrowed value. Everything below the foundation modules reads these and never a
 // module output, so the value an application-only run writes is the value a full run writes.
 var identityId = deployFoundation ? identity!.outputs.identityId : identityExisting.id
@@ -572,9 +684,20 @@ var accessGateSecretUri = deployFoundation
 var syncOutEagleClientSecretUri = contains(optionalSecretNames, 'eagle-sync-out-client-secret')
   ? '${secretUriBase}eagle-sync-out-client-secret'
   : ''
+var coreClientSecretUri = contains(optionalSecretNames, 'core-client-secret')
+  ? '${secretUriBase}core-client-secret'
+  : ''
 var edgeBanPolicySecretUri = contains(optionalSecretNames, 'edge-ban-policy')
   ? '${secretUriBase}edge-ban-policy'
   : ''
+// The client id is still the switch - empty id, empty URI, empty app setting - and the name has to be
+// in optionalSecretNames as well, so preflight has checked the secret exists before a deploy wires it.
+var centreKcReadSecretUri = empty(centreKcReadClientId)
+  ? ''
+  : (deployFoundation ? keyVault!.outputs.centreKcReadSecretUri : (contains(optionalSecretNames, 'centre-kc-read-secret') ? '${secretUriBase}centre-kc-read-secret' : ''))
+var centreKcManageSecretUri = empty(centreKcManageClientId)
+  ? ''
+  : (deployFoundation ? keyVault!.outputs.centreKcManageSecretUri : (contains(optionalSecretNames, 'centre-kc-manage-secret') ? '${secretUriBase}centre-kc-manage-secret' : ''))
 // Plain URI, not a reference: the checker reads it and its -standby twin from the vault itself.
 var apimGatewaySecretUri = deployApim ? '${secretUriBase}${apimGatewaySecretName}' : ''
 
@@ -602,8 +725,14 @@ var foundryDeployment = deployFoundry ? foundryModelName : ''
 var searchEndpoint = deploySearch ? 'https://demi-search-${environmentName}.search.windows.net' : existingSearchEndpoint
 var budgetName = 'demi-budget-${environmentName}'
 var intakeStorageAccountName = take('demiin${environmentName}${uniqueString(resourceGroup().id)}', 24)
+var mapStorageAccountName = take('eaglemap${environmentName}${uniqueString(resourceGroup().id)}', 24)
 var intakeIdentityId = !deployDocumentIntake ? '' : (deployFoundation ? documentIntake!.outputs.intakeIdentityId : intakeIdentityExisting!.id)
 var intakeIdentityClientId = !deployDocumentIntake ? '' : (deployFoundation ? documentIntake!.outputs.intakeIdentityClientId : intakeIdentityExisting!.properties.clientId)
+var backupSweepIdentityId = empty(backupSweepSchedule) ? '' : backupSweepIdentityExisting!.id
+var backupSweepIdentityClientId = empty(backupSweepSchedule) ? '' : backupSweepIdentityExisting!.properties.clientId
+var documentNames = documentStorageNames(environmentName, resourceGroup().id)
+// The sync needs the documents account, so a schedule without it runs nothing.
+var effectiveStoreSyncSchedule = deployDocumentStorage ? storeSyncSchedule : ''
 
 // 1. User-assigned identity, the principal for every data plane. It outlives the app, so a redeploy
 // keeps its role assignments, and the app names it with AZURE_CLIENT_ID.
@@ -643,6 +772,8 @@ module cosmos './modules/cosmos-nosql.bicep' = if (deployFoundation) {
     apiPrincipalId: identityPrincipalId
     readerPrincipalId: readerPrincipalId
     deployEnrichment: deployEnrichment
+    deployCentreData: deployCentreData
+    deployMap: deployMap
     // Bicep orders on output references, not declaration, and auditLogs depends only on identity
     // and observability, so there is no cycle.
     auditWorkspaceId: auditWorkspaceId
@@ -687,9 +818,10 @@ module documentStorage './modules/document-storage.bicep' = if (deployFoundation
     location: location
     environmentName: environmentName
     tags: defaultTags
-    peSubnetId: privateEndpointSubnetId
+    peSubnetId: empty(documentPrivateEndpointSubnetId) ? privateEndpointSubnetId : documentPrivateEndpointSubnetId
     apiPrincipalId: identityPrincipalId
     readerPrincipalId: readerPrincipalId
+    capGBPerMonth: documentCapGBPerMonth
   }
 }
 
@@ -704,10 +836,34 @@ module documentIntake './modules/document-intake.bicep' = if (deployFoundation &
     apiPrincipalId: identityPrincipalId
     capGBPerMonth: intakeCapGBPerMonth
     allowedOrigins: union(frontendHostNames, intakeUploadOrigins)
+    extraOrigins: environmentName == 'prod' ? [] : intakeDevOrigins
     peSubnetId: empty(intakePrivateEndpointSubnetId) ? privateEndpointSubnetId : intakePrivateEndpointSubnetId
+    tagReaderRoleId: intakeTagReaderRoleId
     logsWorkspaceId: observability!.outputs.workspaceId
     actionGroupId: actionGroupId
   }
+}
+
+// 4c. Map blob account, scanned by Defender on upload into `incoming`. The demi-intake identity
+// document intake creates moves unclean files here too.
+module mapStore './modules/map-store.bicep' = if (deployFoundation && deployMap) {
+  name: 'deploy-map-store'
+  params: {
+    location: location
+    environmentName: environmentName
+    tags: defaultTags
+    storageAccountName: mapStorageAccountName
+    apiPrincipalId: identityPrincipalId
+    capGBPerMonth: mapScanCapGBPerMonth
+    allowedOrigins: mapFrontendOrigins
+    peSubnetId: empty(mapPrivateEndpointSubnetId) ? privateEndpointSubnetId : mapPrivateEndpointSubnetId
+    tagReaderRoleId: intakeTagReaderRoleId
+    logsWorkspaceId: appLogsWorkspaceId
+    actionGroupId: actionGroupId
+  }
+  dependsOn: [
+    documentIntake
+  ]
 }
 
 // 5. Azure Monitor — Log Analytics workspace plus workspace-based Application Insights. Deployed
@@ -729,6 +885,10 @@ module observability './modules/observability.bicep' = if (deployFoundation) {
     // Same values the API timers get, so a timer that never runs has no alert expecting it.
     syncProjectsSchedule: syncProjectsSchedule
     syncTeamsSchedule: syncTeamsSchedule
+    coreSyncSchedule: coreSyncSchedule
+    backupSweepSchedule: backupSweepSchedule
+    storeSyncSchedule: effectiveStoreSyncSchedule
+    deployStoreSyncAlert: deployStoreSyncAlert
   }
 }
 
@@ -813,6 +973,8 @@ module apiFunctionFlex './modules/api-function-flex.bicep' = if (!empty(apiFlexS
     syncTeamsSchedule: syncTeamsSchedule
     syncProjectsSchedule: syncProjectsSchedule
     nrptiSyncSchedule: nrptiSyncSchedule
+    coreSyncSchedule: coreSyncSchedule
+    coreClientSecretUri: coreClientSecretUri
     bulkDownloadsQueue: bulkDownloadsQueue
     bulkCleanupSchedule: bulkCleanupSchedule
     chunkRestampQueue: chunkRestampQueue
@@ -853,8 +1015,32 @@ module apiFunctionFlex './modules/api-function-flex.bicep' = if (!empty(apiFlexS
     allowedClients: allowedClients
     eagleMirrorPrincipals: eagleMirrorPrincipals
     pdfTitleWorkerPrincipals: pdfTitleWorkerPrincipals
+    centreEnabled: centreEnabled
+    centreClients: centreClients
+    centreAudiences: centreAudiences
+    centreLocalUsers: centreLocalUsers
+    centreKcReadClientId: centreKcReadClientId
+    centreKcReadSecretUri: centreKcReadSecretUri
+    centreKcManageClientId: centreKcManageClientId
+    centreKcManageSecretUri: centreKcManageSecretUri
+    centreMail: centreMail
+    centreDstEmail: centreDstEmail
+    centreWebUrl: centreWebUrl
+    centreSubmitApiUrl: centreSubmitApiUrl
+    centreSslCheckSchedule: centreSslCheckSchedule
+    centreSslRecipients: centreSslRecipients
     backupAccountName: backupAccountName
     backupContainerName: backupContainerName
+    backupSweepIdentityId: backupSweepIdentityId
+    backupSweepIdentityClientId: backupSweepIdentityClientId
+    backupSweepSchedule: backupSweepSchedule
+    backupSweepFullSchedule: empty(backupSweepSchedule) ? '' : backupSweepFullSchedule
+    storageBackend: storageBackend
+    documentStorageAccount: deployDocumentStorage ? documentNames.account : ''
+    documentStorageContainer: deployDocumentStorage ? documentNames.documents : ''
+    storeSyncStateContainer: deployDocumentStorage ? documentNames.syncState : ''
+    storeSyncSchedule: effectiveStoreSyncSchedule
+    storeSyncFullSchedule: empty(effectiveStoreSyncSchedule) ? '' : storeSyncFullSchedule
     ssoAudience: ssoAudience
     trustedProxyIps: trustedProxyIps
     edgeSecretUri: edgeSecretUri
@@ -895,6 +1081,7 @@ module apiFunctionFlex './modules/api-function-flex.bicep' = if (!empty(apiFlexS
     intakeIdentityId: intakeIdentityId
     intakeIdentityClientId: intakeIdentityClientId
     intakeCapGBPerMonth: intakeCapGBPerMonth
+    mapStorageAccount: deployMap ? mapStorageAccountName : ''
     // VaultName/SecretName: the secret is created out of band, so no module outputs its URI. Empty
     // until APIM is deployed, which turns off the app's gateway trust branch.
     apimGatewaySecretRef: deployApim ? '@Microsoft.KeyVault(VaultName=${vaultName};SecretName=${apimGatewaySecretName})' : ''
@@ -969,6 +1156,59 @@ module extractionJob './modules/extraction-job.bicep' = if (deployExtractionJobA
   }
 }
 
+// 7h. The map build and import jobs, one image in two modes. Their queues come from the API module
+// above; their containers from mapStore, which a foundation run deploys first.
+var deployMapBuildJob = deployMap && !empty(apiFlexSubnetId) && !empty(mapBuildJobImage)
+
+module mapBuildJob './modules/map-build-job.bicep' = if (deployMapBuildJob) {
+  name: 'deploy-map-build-job'
+  params: {
+    location: location
+    environmentName: environmentName
+    tags: defaultTags
+    name: 'eagle-map-build-${environmentName}'
+    jobMode: 'build'
+    image: mapBuildJobImage
+    queueAccountName: apiFunctionFlex!.outputs.storageAccountName
+    queueName: mapQueues.build
+    poisonQueueName: '${mapQueues.build}-poison'
+    sendQueueName: mapQueues.commit
+    storageAccountName: mapStorageAccountName
+    readContainers: [mapContainers.sources]
+    writeContainers: [mapContainers.builds, mapContainers.tiles]
+    logsWorkspaceId: appLogsWorkspaceId
+    actionGroupId: actionGroupId
+    appInsightsConnectionString: appInsightsConnectionString
+  }
+  dependsOn: [
+    mapStore
+  ]
+}
+
+// Runs in the build job's environment. Its identity reaches only `imports` on the map account.
+module mapImportJob './modules/map-build-job.bicep' = if (deployMapBuildJob) {
+  name: 'deploy-map-import-job'
+  params: {
+    location: location
+    environmentName: environmentName
+    tags: defaultTags
+    name: 'eagle-map-import-${environmentName}'
+    jobMode: 'import'
+    image: mapBuildJobImage
+    environmentId: mapBuildJob!.outputs.environmentId
+    queueAccountName: apiFunctionFlex!.outputs.storageAccountName
+    queueName: mapQueues.import
+    poisonQueueName: '${mapQueues.import}-poison'
+    sendQueueName: mapQueues.importDone
+    storageAccountName: mapStorageAccountName
+    readContainers: []
+    writeContainers: [mapContainers.imports]
+    logsWorkspaceId: appLogsWorkspaceId
+    actionGroupId: actionGroupId
+    appInsightsConnectionString: appInsightsConnectionString
+  }
+}
+
 // 7f. The Key Vault secret rotator. Its own Flex app and identity on the API's subnet, so it reaches
 // the vault through the private endpoint; the only app with write on the vault.
 module secretRotator './modules/secret-rotator.bicep' = if (!empty(apiFlexSubnetId)) {
@@ -1011,6 +1251,8 @@ module apim './modules/apim.bicep' = if (deployFoundation && deployApim && !empt
     // through a lookup var — there is no run that deploys one without the other.
     analyticsSharedHeaderSecretUri: keyVault!.outputs.analyticsSharedHeaderSecretUri
     analyticsAuditHeaderSecretUri: keyVault!.outputs.analyticsAuditHeaderSecretUri
+    analyticsBrowserOrigins: analyticsBrowserOrigins
+    centreIngestOrigins: centreIngestOrigins
   }
 }
 
@@ -1040,6 +1282,7 @@ module devbox './modules/devbox.bicep' = if (deployDevbox && !empty(devboxSubnet
     sshPublicKey: devboxSshPublicKey
     enableEntraSsh: devboxEnableEntraSsh
     entraSshPrincipalId: devboxEntraSshPrincipalId
+    vmExists: devboxExists
     identityId: identityId
     identityClientId: identityClientId
     // The same expressions the API app gets, so demi-run cannot drift from the running app.
@@ -1121,6 +1364,8 @@ output secretSyncAppName string = (deploySecretSync && !empty(syncNamespaces) &&
 output pdfTitleWorkerAppName string = deployPdfTitleWorkerApp ? pdfTitleWorker!.outputs.pdfTitleWorkerAppName : ''
 // The host eagle-edge lists in the eagle-admin CSP connect-src for the browser upload PUT.
 output intakeBlobHost string = deployDocumentIntake ? '${intakeStorageAccountName}.blob.${environment().suffixes.storage}' : ''
+// The host eagle-edge adds to the eagle-centre CSP for tile reads and upload PUTs.
+output mapBlobHost string = deployMap ? '${mapStorageAccountName}.blob.${environment().suffixes.storage}' : ''
 // eagle-edge grants this principal write on its stampedgesecret rule sets.
 output secretRotatorPrincipalId string = !empty(apiFlexSubnetId) ? secretRotator!.outputs.principalId : ''
 // The VM every `az vm run-command invoke` addresses. Empty when the devbox is not deployed.

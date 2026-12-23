@@ -7,11 +7,12 @@ const config = require('../config');
 /** Fixed text so one KQL `has` filter finds every line; the variable parts go in path and reason. */
 const EDGE_GATE_MESSAGE = '[demi-api] edge gate: request did not come through Front Door';
 
-// A bulk-download job id is a bearer capability and a suggest query a per-keystroke prefix, so this
-// request line omits both; the Functions host's own request telemetry is not covered here.
+/**
+ * The part of a URL that may be logged: the path, with a bulk-download job id masked out. Never the
+ * query, which is caller-typed text about people; demi-logs-<env> has a wide read grant and no masking.
+ */
 function maskIds(url) {
-  const masked = String(url).replace(/\/bulk-downloads\/[^/?]+/, '/bulk-downloads/<id>');
-  return /^(?:\/api)?\/suggest[/]*(\?|$)/.test(masked) ? masked.split('?')[0] : masked;
+  return String(url).split('?')[0].replace(/\/bulk-downloads\/[^/]+/, '/bulk-downloads/<id>');
 }
 
 // Called by the dispatcher once the response is complete;
@@ -41,7 +42,7 @@ function logRequest(req, res, durationMs) {
   const meta = {
     evt: 'request',
     method,
-    path: String(originalUrl).split('?')[0],
+    path: originalUrl,
     status: statusCode,
     durationMs: Number(timeMs),
     bytes: Number(contentLength),
@@ -51,7 +52,8 @@ function logRequest(req, res, durationMs) {
   if (req.user && req.user.keyId) meta.keyId = req.user.keyId;
   if (req.user && req.user.azp) meta.client = req.user.azp;
   if (req.edgeGate) meta.edgeGate = req.edgeGate;
-  // A caller the guards verified is already named here; enforce mode answered 403 and needs no warn.
+  // A caller the guards verified is already named here; enforce mode already refused (403, or 503 when
+  // the key registry was down) and needs no warn.
   if (req.edgeGate && config.edgeGate === 'log' && !req.user) {
     logger.warn(EDGE_GATE_MESSAGE, { evt: 'edge-gate', path: meta.path, reason: req.edgeGate });
   }

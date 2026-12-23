@@ -306,4 +306,4 @@ async function run(message, { attempt: dequeueCount = 1, maxAttempts = 1 } = {})
   }
 }
 
-module.exports = { enqueue, enqueueQuietly, consumers, consumersOf, run, updateRow, RETRY_VISIBILITY_SECONDS };
+module.exports = { enqueue, enqueueQuietly, consumers, consumersOf, run, updateRow, RELEASED_BY, RETRY_VISIBILITY_SECONDS };

@@ -27,6 +27,12 @@ param auditWorkspaceId string = ''
 @description('Declare the enrichment containers: wildfires, mines, regulatoryRecords. False leaves the environment without them.')
 param deployEnrichment bool = true
 
+@description('Declare the centre containers `appLogins`, `accessRequests` and `serviceInventory`. False leaves the environment without them.')
+param deployCentreData bool = false
+
+@description('Declare the map containers `mapLayers` and `mapFeatures`. False leaves the environment without them.')
+param deployMap bool = false
+
 var accountName = 'demi-cosmos-${environmentName}'
 var databaseName = 'demi'
 var privateEndpointName = 'pe-cosmos-nosql-${environmentName}'
@@ -46,6 +52,26 @@ var noIndex = [
     path: '/_etag/?'
   }
 ]
+
+// Service defaults, stated so what-if shows no difference.
+var lastWriterWins = {
+  mode: 'LastWriterWins'
+  conflictResolutionPath: '/_ts'
+}
+var defaultIndexing = {
+  indexingMode: 'consistent'
+  automatic: true
+  includedPaths: [
+    {
+      path: '/*'
+    }
+  ]
+  excludedPaths: [
+    {
+      path: '/"_etag"/?'
+    }
+  ]
+}
 
 resource cosmosAccount 'Microsoft.DocumentDB/databaseAccounts@2024-11-15' = {
   name: accountName
@@ -113,6 +139,7 @@ resource projectsContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/c
   properties: {
     resource: {
       id: 'projects'
+      conflictResolutionPolicy: lastWriterWins
       partitionKey: {
         paths: [
           '/id'
@@ -212,6 +239,7 @@ resource documentsContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/
   properties: {
     resource: {
       id: 'documents'
+      conflictResolutionPolicy: lastWriterWins
       partitionKey: {
         paths: [
           '/projectId'
@@ -287,6 +315,7 @@ resource updatesContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/co
   properties: {
     resource: {
       id: 'updates'
+      conflictResolutionPolicy: lastWriterWins
       partitionKey: {
         paths: [
           '/id'
@@ -379,6 +408,7 @@ resource commentPeriodsContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatab
   properties: {
     resource: {
       id: 'commentPeriods'
+      conflictResolutionPolicy: lastWriterWins
       partitionKey: {
         paths: [
           '/projectId'
@@ -421,6 +451,7 @@ resource commentsContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/c
   properties: {
     resource: {
       id: 'comments'
+      conflictResolutionPolicy: lastWriterWins
       partitionKey: {
         paths: [
           '/periodId'
@@ -463,6 +494,7 @@ resource notificationsContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDataba
   properties: {
     resource: {
       id: 'notifications'
+      conflictResolutionPolicy: lastWriterWins
       partitionKey: {
         paths: [
           '/id'
@@ -527,6 +559,7 @@ resource listsContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/cont
   properties: {
     resource: {
       id: 'lists'
+      conflictResolutionPolicy: lastWriterWins
       partitionKey: {
         paths: [
           '/kind'
@@ -583,6 +616,7 @@ resource usersContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/cont
   properties: {
     resource: {
       id: 'users'
+      conflictResolutionPolicy: lastWriterWins
       partitionKey: {
         paths: [
           '/id'
@@ -623,6 +657,7 @@ resource groupsContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/con
   properties: {
     resource: {
       id: 'groups'
+      conflictResolutionPolicy: lastWriterWins
       partitionKey: {
         paths: [
           '/projectId'
@@ -657,6 +692,7 @@ resource worksContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/cont
   properties: {
     resource: {
       id: 'works'
+      conflictResolutionPolicy: lastWriterWins
       partitionKey: {
         paths: [
           '/projectId'
@@ -721,6 +757,7 @@ resource inspectionsContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatabase
   properties: {
     resource: {
       id: 'inspections'
+      conflictResolutionPolicy: lastWriterWins
       partitionKey: {
         paths: [
           '/inspection'
@@ -761,6 +798,7 @@ resource chunksContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/con
   properties: {
     resource: {
       id: 'chunks'
+      conflictResolutionPolicy: lastWriterWins
       partitionKey: {
         paths: [
           '/documentId'
@@ -800,6 +838,7 @@ resource boundariesContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases
   properties: {
     resource: {
       id: 'boundaries'
+      conflictResolutionPolicy: lastWriterWins
       partitionKey: {
         paths: [
           '/type'
@@ -843,6 +882,78 @@ resource boundariesContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases
   }
 }
 
+// Layer descriptors and load records, a few rows per layer. No TTL: load records are kept with their
+// deliveries.
+resource mapLayersContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers@2024-11-15' = if (deployMap) {
+  parent: database
+  name: 'mapLayers'
+  properties: {
+    resource: {
+      id: 'mapLayers'
+      conflictResolutionPolicy: lastWriterWins
+      partitionKey: {
+        paths: [
+          '/id'
+        ]
+        kind: 'Hash'
+      }
+      indexingPolicy: defaultIndexing
+    }
+  }
+}
+
+// One row per feature per load. Index paths are fixed at create (a later change is billed in RU);
+// Cosmos takes no MultiPoint or MultiLineString spatial type, so those rows are not indexed.
+resource mapFeaturesContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers@2024-11-15' = if (deployMap) {
+  parent: database
+  name: 'mapFeatures'
+  properties: {
+    resource: {
+      id: 'mapFeatures'
+      conflictResolutionPolicy: lastWriterWins
+      partitionKey: {
+        paths: [
+          '/layer'
+        ]
+        kind: 'Hash'
+      }
+      indexingPolicy: {
+        indexingMode: 'consistent'
+        automatic: true
+        includedPaths: [
+          {
+            path: '/layer/?'
+          }
+          {
+            path: '/projectId/?'
+          }
+          {
+            path: '/kind/?'
+          }
+          {
+            path: '/loadId/?'
+          }
+          {
+            path: '/read/[]/?'
+          }
+        ]
+        excludedPaths: noIndex
+        spatialIndexes: [
+          {
+            path: '/geometry/*'
+            types: [
+              'Point'
+              'LineString'
+              'Polygon'
+              'MultiPolygon'
+            ]
+          }
+        ]
+      }
+    }
+  }
+}
+
 // Each sync re-upserts fires still in the DataBC feed, so dropped fires expire by TTL. No spatial
 // index: nothing reads this container, the fire layer reads DataBC WFS.
 resource wildfiresContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers@2024-11-15' = if (deployEnrichment) {
@@ -851,6 +962,7 @@ resource wildfiresContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/
   properties: {
     resource: {
       id: 'wildfires'
+      conflictResolutionPolicy: lastWriterWins
       partitionKey: {
         paths: [
           '/id'
@@ -896,6 +1008,7 @@ resource minesContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/cont
   properties: {
     resource: {
       id: 'mines'
+      conflictResolutionPolicy: lastWriterWins
       partitionKey: {
         paths: [
           '/projectId'
@@ -928,6 +1041,7 @@ resource regulatoryRecordsContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDa
   properties: {
     resource: {
       id: 'regulatoryRecords'
+      conflictResolutionPolicy: lastWriterWins
       partitionKey: {
         paths: [
           '/projectId'
@@ -966,6 +1080,7 @@ resource apiKeysContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/co
   properties: {
     resource: {
       id: 'apikeys'
+      conflictResolutionPolicy: lastWriterWins
       partitionKey: {
         paths: [
           '/id'
@@ -1005,6 +1120,7 @@ resource credentialsContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatabase
   properties: {
     resource: {
       id: 'credentials'
+      conflictResolutionPolicy: lastWriterWins
       partitionKey: {
         paths: [
           '/party/id'
@@ -1045,12 +1161,14 @@ resource configContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/con
   properties: {
     resource: {
       id: 'config'
+      conflictResolutionPolicy: lastWriterWins
       partitionKey: {
         paths: [
           '/id'
         ]
         kind: 'Hash'
       }
+      indexingPolicy: defaultIndexing
     }
   }
 }
@@ -1063,6 +1181,7 @@ resource linksContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/cont
   properties: {
     resource: {
       id: 'links'
+      conflictResolutionPolicy: lastWriterWins
       partitionKey: {
         paths: [
           '/id'
@@ -1097,6 +1216,7 @@ resource projectSummariesContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDat
   properties: {
     resource: {
       id: 'projectSummaries'
+      conflictResolutionPolicy: lastWriterWins
       partitionKey: {
         paths: [
           '/id'
@@ -1124,13 +1244,15 @@ resource projectSummariesContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDat
   }
 }
 
-// Partitioned on the owner's IDIR username; the id carries the type (`lasso:<slug>`).
+// Partitioned on the owner's token `sub`, or `key:<name>` for a registry key; the id carries the
+// type (`lasso:<slug>`).
 resource userDataContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers@2024-11-15' = {
   parent: database
   name: 'userdata'
   properties: {
     resource: {
       id: 'userdata'
+      conflictResolutionPolicy: lastWriterWins
       partitionKey: {
         paths: [
           '/userId'
@@ -1164,6 +1286,113 @@ resource userDataContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/c
   }
 }
 
+resource appLoginsContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers@2024-11-15' = if (deployCentreData) {
+  parent: database
+  name: 'appLogins'
+  properties: {
+    resource: {
+      id: 'appLogins'
+      conflictResolutionPolicy: lastWriterWins
+      partitionKey: {
+        paths: [
+          '/userId'
+        ]
+        kind: 'Hash'
+      }
+      indexingPolicy: {
+        indexingMode: 'consistent'
+        automatic: true
+        includedPaths: [
+          {
+            path: '/appName/?'
+          }
+          {
+            path: '/lastLoginTime/?'
+          }
+        ]
+        excludedPaths: noIndex
+      }
+    }
+  }
+}
+
+// A pending row's id is `pending:<app>:<sub>`, so the partition holds at most one per user and app.
+resource accessRequestsContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers@2024-11-15' = if (deployCentreData) {
+  parent: database
+  name: 'accessRequests'
+  properties: {
+    resource: {
+      id: 'accessRequests'
+      conflictResolutionPolicy: lastWriterWins
+      partitionKey: {
+        paths: [
+          '/appName'
+        ]
+        kind: 'Hash'
+      }
+      indexingPolicy: {
+        indexingMode: 'consistent'
+        automatic: true
+        includedPaths: [
+          {
+            path: '/status/?'
+          }
+          {
+            path: '/userId/?'
+          }
+          {
+            path: '/username/?'
+          }
+          {
+            path: '/createdAt/?'
+          }
+          {
+            path: '/decidedAt/?'
+          }
+          {
+            path: '/decidedBy/?'
+          }
+        ]
+        excludedPaths: noIndex
+      }
+    }
+  }
+}
+
+// Kinds `url`, `cert`, `slot`, `notice` and `lease`. A notice id is deterministic, so a 409 on create means already sent.
+resource serviceInventoryContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers@2024-11-15' = if (deployCentreData) {
+  parent: database
+  name: 'serviceInventory'
+  properties: {
+    resource: {
+      id: 'serviceInventory'
+      conflictResolutionPolicy: lastWriterWins
+      partitionKey: {
+        paths: [
+          '/kind'
+        ]
+        kind: 'Hash'
+      }
+      indexingPolicy: {
+        indexingMode: 'consistent'
+        automatic: true
+        includedPaths: [
+          {
+            path: '/holder/?'
+          }
+          {
+            path: '/expiresAt/?'
+          }
+          {
+            path: '/isActive/?'
+          }
+        ]
+        excludedPaths: noIndex
+      }
+    }
+  }
+}
+
 // The job id is the requester's capability token. Per-item ttl outlives the zip, so the sweep still
 // sees the owner. Also holds `quota:<requester>` counter rows.
 resource bulkDownloadsContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers@2024-11-15' = {
@@ -1172,6 +1401,7 @@ resource bulkDownloadsContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDataba
   properties: {
     resource: {
       id: 'bulkDownloads'
+      conflictResolutionPolicy: lastWriterWins
       partitionKey: {
         paths: [
           '/id'
@@ -1205,6 +1435,7 @@ resource edgeBansContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/c
   properties: {
     resource: {
       id: 'edgeBans'
+      conflictResolutionPolicy: lastWriterWins
       partitionKey: {
         paths: [
           '/id'
@@ -1212,6 +1443,7 @@ resource edgeBansContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/c
         kind: 'Hash'
       }
       defaultTtl: -1
+      indexingPolicy: defaultIndexing
     }
   }
 }

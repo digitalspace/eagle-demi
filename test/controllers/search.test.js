@@ -466,7 +466,7 @@ test('Search Controller Tests', async (t) => {
     assert.strictEqual(body[0].searchResults[0].trackProjectId, '207');
   });
 
-  // The hit is redacted before the mapper runs (docs/rbac-architecture.md §2 item 9); an
+  // Redacted before the mapper runs (/demi/access/attribute-level-access/ "Registered entities"); an
   // unpublished row proves `isPublished` is derived from read[], not defaulted.
   await t.test('anonymous Project hit carries no read[]', async () => {
     t.mock.method(aiSearch, 'searchProjects', async () => ({
@@ -1200,7 +1200,7 @@ test('Search Controller Tests', async (t) => {
     for (const pageNum of ['0', '1', '2']) {
       const req = {
         query: { dataset: 'DocumentChunk', keywords: 'river', pageSize: '10', pageNum },
-        header: () => null
+        header: () => null, user: { realm_access: { roles: ['sysadmin'] } }
       };
       await searchController.search(req, { json: () => ({}), status: () => ({ json: () => ({}) }) });
     }
@@ -1218,7 +1218,7 @@ test('Search Controller Tests', async (t) => {
 
     const req = {
       query: { dataset: 'DocumentChunk', keywords: 'river', pageSize: '100', pageNum: '1' },
-      header: () => null
+      header: () => null, user: { realm_access: { roles: ['sysadmin'] } }
     };
     await searchController.search(req, { json: () => ({}), status: () => ({ json: () => ({}) }) });
 

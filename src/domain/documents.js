@@ -3,6 +3,7 @@
 const documents = require('../repositories/documents');
 const chunks = require('../repositories/chunks');
 const restampChunks = require('../jobs/restamp-chunks');
+const { settleChunks } = require('../jobs/settle-chunks');
 const { systemAccess } = require('../helpers/access-sql');
 const { writeGuarded } = require('../helpers/etag-write');
 const { isStalePush, stampPush } = require('./eagle-push');
@@ -109,8 +110,8 @@ async function patchParentFieldsInline(saved) {
       });
       return;
     }
-    // Landed, so clear it here for the same reason the handler does.
-    await restampChunks.clearPending(saved);
+    // As the queue handler does. A mark it raises again stays up: there is no queue to retry on.
+    await settleChunks({ documents, chunks }, systemAccess(), saved);
   } catch (err) {
     logger.error('[Document Controller] chunk parent-field patch failed', {
       documentId: saved.id, error: err.message, stack: err.stack
@@ -119,13 +120,48 @@ async function patchParentFieldsInline(saved) {
 }
 
 /**
- * After an ingest, raise the pending flag and re-stamp when the parent fields moved mid-ingest: a
- * re-stamp that ran halfway reached only the chunks written so far, then cleared its flag.
- *
- * @param {object} snapshot the document row the ingest stamped its FIRST batch from
- * @param {{moved?: boolean}} [opts] the stream's latch: a value moved mid-ingest, even if it moved back
+ * After a staff write copied `saved.read` onto the chunks: a project cascade and its re-stamp may have
+ * finished in between, and that copy then undid them. Never throws, so the staff answer stands.
  */
-async function reStampParentFieldDrift(snapshot, { moved = false } = {}) {
+async function settleAclWrite(saved) {
+  try {
+    const settled = await settleChunks({ documents, chunks }, systemAccess(), saved);
+    if (settled.reraised) await propagateParentFields(settled.row);
+  } catch (err) {
+    logger.error(`[Document Controller] chunks of ${saved.id} not checked after their ACL write: ${err.message}`, {
+      documentId: saved.id, projectId: saved.projectId, error: err.message, stack: err.stack
+    });
+    // The re-stamp reads the row again and checks the chunks itself.
+    await propagateParentFields(saved);
+  }
+}
+
+/**
+ * Queue one message for every document a project cascade flagged. Best-effort: the marks went in with
+ * the cascade's own patches, so the reconcile and `--pending` see them whatever happens here.
+ */
+async function propagateProjectRead(projectId) {
+  if (!restampChunks.enabled()) {
+    logger.warn(`[Project Controller] no CHUNK_RESTAMP_QUEUE, flagged documents of project ${projectId} wait for ` +
+      'scripts/backfill-chunk-parent-fields.js --pending', { projectId });
+    return;
+  }
+  try {
+    await restampChunks.enqueueProject({ projectId });
+    logger.info(`[Project Controller] chunk re-stamp queued for project ${projectId}`, { projectId });
+  } catch (err) {
+    logger.error(`[Project Controller] chunk re-stamp for project ${projectId} could not be queued: ${err.message}`, {
+      projectId, error: err.message, stack: err.stack
+    });
+  }
+}
+
+/**
+ * A re-stamp that ran halfway through an ingest reached only the chunks written so far, then cleared
+ * its flag. A failed ingest needs this too: some of its chunks may have landed.
+ */
+async function reStampParentFieldDrift(snapshot, { written, moved }) {
+  if (!written) return null;
   try {
     const current = await documents.getById(systemAccess(), snapshot.id, snapshot.projectId);
     if (!current || (!moved && !chunks.parentFieldsChanged(snapshot, current))) return null;
@@ -167,6 +203,8 @@ module.exports = {
   upsertGuarded,
   propagateParentFields,
   patchParentFieldsInline,
+  settleAclWrite,
+  propagateProjectRead,
   reStampParentFieldDrift,
   badParentFieldTypes
 };

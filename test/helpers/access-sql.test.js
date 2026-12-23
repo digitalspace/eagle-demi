@@ -31,7 +31,7 @@ const { authenticate } = require('../../src/helpers/auth');
 test('readClause — role ACL predicate', async (t) => {
   await t.test('privileged roles lift the role predicate, all but the sealed exclusion', () => {
     // Not a bare `true` any more: that short-circuit was what handed a privileged caller a level-0
-    // row (docs/rbac-architecture.md §1, "Level 0").
+    // row (/demi/access/attribute-level-access/ "Level 0: sealed compartment").
     for (const role of ['sysadmin', 'demi-admin', 'demi-service-read']) {
       const { clause, params } = readClause(['public', role]);
       assert.strictEqual(clause, "NOT ARRAY_CONTAINS(c.read, 'compliance')",
@@ -561,7 +561,8 @@ test('level 0 — the sealed compartment', async (t) => {
   });
 
   await t.test('break-glass key has no compliance role', () => {
-    // One shared secret must not open the compartment (doc §1, condition 1).
+    // One shared secret must not open the compartment
+    // (/demi/access/attribute-level-access/ "Level 0: sealed compartment").
     process.env.ADMIN_API_KEY = 'break-glass-for-this-test';
     t.after(() => { delete process.env.ADMIN_API_KEY; });
 

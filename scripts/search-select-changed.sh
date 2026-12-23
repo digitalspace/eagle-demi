@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Does this branch ask search for a different set of fields than its base does?
-# Details: docs/ci-search-guards.md.
+# Details: docs site /demi/operations/ci-workflows/.
 
 usage() {
   cat <<'EOF'

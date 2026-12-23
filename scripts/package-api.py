@@ -5,7 +5,7 @@ import zipfile
 
 def walk(top, blocked=()):
     """`os.walk` that follows a symlinked directory, never a symlink reached THROUGH one.
-    One link deep keeps content and entry count bounded: wiki CI-Workflows."""
+    One link deep keeps content and entry count bounded: /demi/operations/ci-workflows/ "Guards"."""
     max_links = 1
     spent = {top: 0}
     blocked = tuple(blocked)
@@ -49,9 +49,9 @@ def excluded_file(file, exclude_extensions):
 def package_api(repo_root, zip_path):
     # Pruned at the REPO ROOT ONLY: "dist" at every depth also strips node_modules/**/dist, and
     # `scripts` here is deploy tooling while `src/scripts` IS runtime — the `rel_root` guard below.
-    root_exclude_dirs = {".git", ".claude", ".yarn", "frontend", "extraction-host", "pdf-title",
+    root_exclude_dirs = {".git", ".claude", ".yarn", "frontend", "extraction-host", "map-build", "pdf-title",
                          "dist", "coverage", ".deploy_archives", "tmp", "__pycache__",
-                         "test", "azure", ".github", ".vscode", "scripts", "public"}
+                         "test", "azure", ".github", ".vscode", "scripts", "public", "openshift"}
 
     # Root-level files with no runtime role. Root-scoped for the same reason as the dirs: a nested
     # Dockerfile inside node_modules is not our business.

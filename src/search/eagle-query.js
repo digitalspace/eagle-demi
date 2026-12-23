@@ -2,7 +2,7 @@
 
 /**
  * eagle-public's query string (eagle-api's contract, api.ts:160-206) as an Azure AI Search request.
- * A key the committed index JSON cannot express is dropped, never sent: OData 400s on it (wiki Search-Index-Reference).
+ * A key the committed index JSON cannot express is dropped, never sent: OData 400s on it (/demi/search/indexes/).
  */
 
 const fs = require('fs');
@@ -161,7 +161,7 @@ const DEFAULT_ORDER = {
  */
 const BARE_FILTER_KEYS = ['top', 'docIds', 'period', 'companyType', '_id'];
 
-/** Every other query parameter is a 400, never a silent no-op (wiki Search-Query-Construction). */
+/** Every other query parameter is a 400, never a silent no-op (/demi/search/query-construction/ "Parameters and paging"). */
 const KNOWN_PARAMS = new Set([
   // this API's own
   'dataset', 'keywords', 'q', 'fuzzy', 'prefix', 'pageSize',
@@ -208,8 +208,8 @@ function fieldsFor(dataset) {
 }
 
 /**
- * Dataset -> the catalog for its INDEX field names (docs/rbac-architecture.md 2.9). No DocumentChunk:
- * its catalog classifies the stored chunk, so chunk query keys stay ungated.
+ * Catalogs keyed on INDEX field names (/demi/access/attribute-level-access/ "Registered entities"). No
+ * DocumentChunk: its catalog classifies the stored chunk, so chunk query keys stay ungated.
  */
 const DATASET_CATALOG = {
   Project: 'index-projects',
@@ -233,7 +233,7 @@ function fieldVisible(dataset, field, access) {
 
 /**
  * Yield `[key, value]` for every `and[...]` parameter, whichever shape the query parser produced.
- * BOTH SHAPES, on purpose — see wiki Search-Query-Construction#query-parser-shapes.
+ * `querystring.parse` gives a flat `and[key]`, a nesting parser gives `and: { key }` (/demi/search/query-construction/).
  */
 function* andParams(query) {
   for (const [rawKey, rawValue] of Object.entries(query)) {
@@ -252,8 +252,8 @@ function quote(value) {
 }
 
 /**
- * The Edm types `term()` handles: THE filter-key gate, not `filterable` (wiki Search-Index-Reference
- * #type-gates-not-filterable-and-sortable-flags). Collections: String only, as that branch quotes.
+ * THE filter-key gate, not `filterable`: /demi/search/indexes/ "Type gates, not filterable and
+ * sortable flags". Collections: String only, as that branch quotes.
  */
 const TERM_TYPES = new Set([
   'Edm.String', 'Edm.Int32', 'Edm.Int64', 'Edm.Double', 'Edm.Boolean'
@@ -551,7 +551,7 @@ function hasCriteria(query) {
 
 /**
  * `$orderby` from any `sortBy` shape (repeated, comma-joined, `+`/`-`); relevance is explicit so `$skip` paging
- * holds (wiki Search-Query-Construction). Returns `{orderby, dropped, fields}`; `fields` omits the id tiebreak.
+ * holds (/demi/search/query-construction/ "Parameters and paging"). Returns `{orderby, dropped, fields}`; `fields` omits the id tiebreak.
  */
 function buildOrderBy(sortBy, dataset, hasKeywords = false, access) {
   const fields = fieldsFor(dataset);

@@ -131,10 +131,10 @@ function takeoverBase(row) {
  * orgName off the public organization drops public even when `isPublished` is omitted.
  * @param {{access: object, req: object}} ctx
  * @param {string} id
- * @param {object} changes the request body; `read` is ignored
+ * @param {object} changes the request body; `read` and the derived `readLevel` are ignored
  */
 async function update(ctx, id, changes) {
-  const checked = check(BODY_SCHEMA, without(changes, ['read']));
+  const checked = check(BODY_SCHEMA, without(changes, ['read', 'readLevel']));
   if (checked.status !== 'ok') return checked;
   const { isPublished, ...fields } = checked.value;
   const given = Object.keys(fields);

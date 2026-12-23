@@ -184,6 +184,11 @@ async function upsert(item, existing) {
   return upsertItem(CONTAINER, PARTITION_FIELD, item, existing);
 }
 
+/** Removes one row under the revision it was read at (`etag`); false when it was already gone. */
+async function deleteById(id, kind, etag) {
+  return cosmos.remove(CONTAINER, String(id), String(kind), { etag });
+}
+
 module.exports = {
   CONTAINER,
   PARTITION_FIELD,
@@ -205,5 +210,6 @@ module.exports = {
   countByKind,
   nativeKind,
   listSyncPending,
-  upsert
+  upsert,
+  deleteById
 };

@@ -1,9 +1,10 @@
 import { startTransition, useCallback, useId, useLayoutEffect, useMemo, useOptimistic, useRef, useState } from 'react';
-import { AssignedFields, type People } from './AssignedFields';
+import { AssignedFields, SheetNote, type People } from './AssignedFields';
 import { peopleOf } from './assigned';
 import { useLocation } from 'react-router';
 import type { WorkplanRow } from '../api/sheet-works';
 import type { ActYear, WorkKind } from './chart-facts';
+import type { MarkStyle } from './chart-types';
 import { count } from './format';
 import { useMarkTip, type MarkTipControl } from './MarkTip';
 import { rowId } from './overview-chips';
@@ -88,10 +89,13 @@ function SearchBand({ text, sort, change }: { text: string; sort: SortKey; chang
   );
 }
 
-function FilterBand({ params, counts, change, people }: { params: OverviewParams; counts: FilterCounts; change: Change; people: People }) {
+function FilterBand({ params, counts, change, people, total }: { params: OverviewParams; counts: FilterCounts; change: Change; people: People; total: number }) {
   const kindId = useId();
   const phaseId = useId();
   const onlyId = useId();
+  const noteId = useId();
+  // Counts are rows, each with at least one work: the work total, which no filter changes, sizes every count so nothing shifts.
+  const reserve: MarkStyle = { '--wp-qn-w': `${count(total).length}ch` };
   // The URL change runs in a transition; without this the box shows unchecked until it lands.
   const [over, setOver] = useOptimistic(params.over);
   const setOverNow = (on: boolean) =>
@@ -116,52 +120,55 @@ function FilterBand({ params, counts, change, people }: { params: OverviewParams
   }));
   const said = ROW_STATES.map(([value, label]) => `${label} ${count(counts.states[value])}`).join(', ');
   return (
-    <div className="wp-ov-band wp-ov-band--filt" role="group" aria-label="Filter">
-      <div className="wp-ov-fld">
-        <span className="wp-ov-tlab" id={kindId}>
-          Work type
-        </span>
-        <div className="wp-tgroup" role="group" aria-labelledby={kindId}>
-          {WORK_KINDS.map(([kind, label]) => (
-            <button key={kind} type="button" className="wp-tbtn" aria-pressed={!params.off.has(kind)} onClick={() => toggleKind(kind)}>
-              {label}
-            </button>
-          ))}
+    <>
+      <div className="wp-ov-band wp-ov-band--filt" role="group" aria-label="Filter" style={reserve}>
+        <div className="wp-ov-fld">
+          <span className="wp-ov-tlab" id={kindId}>
+            Work type
+          </span>
+          <div className="wp-tgroup" role="group" aria-labelledby={kindId}>
+            {WORK_KINDS.map(([kind, label]) => (
+              <button key={kind} type="button" className="wp-tbtn" aria-pressed={!params.off.has(kind)} onClick={() => toggleKind(kind)}>
+                {label}
+              </button>
+            ))}
+          </div>
         </div>
-      </div>
-      <div className="wp-ov-fld">
-        <Segmented label="State" radio options={states} value={params.state} onChange={(state) => change({ state })} />
-      </div>
-      <div className="wp-ov-fld wp-ov-fld--pick">
-        <label className="wp-ov-tlab" htmlFor={phaseId}>
-          Phase
-        </label>
-        <select id={phaseId} className="wp-dsel" value={params.phase} title={`Phase: ${phaseLabel}`} onChange={(event) => change({ phase: event.target.value })}>
-          <option value="">Any</option>
-          {/* A phase picked from the URL stays offered even when no row has it. */}
-          {[...new Set([...counts.phases, ...(params.phase ? [params.phase] : [])])].sort().map((phase) => (
-            <option key={phase} value={phase}>
-              {phase}
-            </option>
-          ))}
-        </select>
-      </div>
-      <AssignedFields who={params.who} team={params.team} people={people} change={change} />
-      <div className="wp-ov-fld">
-        <span className="wp-ov-tlab" id={onlyId}>
-          Show only
-        </span>
-        <div className="wp-ov-fgrp" role="group" aria-labelledby={onlyId}>
-          <label className="wp-ov-check">
-            <input type="checkbox" checked={over} onChange={(event) => setOverNow(event.target.checked)} />
-            Over a time limit <span className="wp-qn">{count(counts.over)}</span>
+        <div className="wp-ov-fld">
+          <Segmented label="State" radio options={states} value={params.state} onChange={(state) => change({ state })} />
+        </div>
+        <div className="wp-ov-fld wp-ov-fld--pick">
+          <label className="wp-ov-tlab" htmlFor={phaseId}>
+            Phase
           </label>
+          <select id={phaseId} className="wp-dsel" value={params.phase} title={`Phase: ${phaseLabel}`} onChange={(event) => change({ phase: event.target.value })}>
+            <option value="">Any</option>
+            {/* A phase picked from the URL stays offered even when no row has it. */}
+            {[...new Set([...counts.phases, ...(params.phase ? [params.phase] : [])])].sort().map((phase) => (
+              <option key={phase} value={phase}>
+                {phase}
+              </option>
+            ))}
+          </select>
         </div>
+        <AssignedFields who={params.who} team={params.team} people={people} noteId={noteId} change={change} />
+        <div className="wp-ov-fld">
+          <span className="wp-ov-tlab" id={onlyId}>
+            Show only
+          </span>
+          <div className="wp-ov-fgrp" role="group" aria-labelledby={onlyId}>
+            <label className="wp-ov-check">
+              <input type="checkbox" checked={over} onChange={(event) => setOverNow(event.target.checked)} />
+              Over a time limit <span className="wp-qn">{count(counts.over)}</span>
+            </label>
+          </div>
+        </div>
+        <p className="visually-hidden" aria-live="polite">
+          {`State: ${said}. Over a time limit ${count(counts.over)}.`}
+        </p>
       </div>
-      <p className="visually-hidden" aria-live="polite">
-        {`State: ${said}. Over a time limit ${count(counts.over)}.`}
-      </p>
-    </div>
+      <SheetNote id={noteId} who={params.who} team={params.team} people={people} />
+    </>
   );
 }
 
@@ -352,7 +359,7 @@ export function Overview({ works, today }: { works: readonly WorkplanRow[]; toda
       <p className="wp-ov-lead">All works by Act. Select a project to open its record.</p>
       <section className="wp-ov-tools" aria-label="Search and filter">
         <SearchBand text={text} sort={params.sort} change={change} />
-        <FilterBand params={params} counts={counts} change={change} people={people} />
+        <FilterBand params={params} counts={counts} change={change} people={people} total={works.length} />
       </section>
       <OverviewNav
         acts={acts}

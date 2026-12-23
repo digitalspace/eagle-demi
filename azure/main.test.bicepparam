@@ -1,37 +1,57 @@
 using './main.bicep'
 
 // Test-subscription (staging) environment: c4b0a8-test-rg in c4b0a8-test
-// (7897ceb1-9a86-4639-87d7-7f9ff67142b3). Deploy by hand:
-//   ./scripts/deploy-infra.sh test --what-if
+// (7897ceb1-9a86-4639-87d7-7f9ff67142b3). Deployed by .github/workflows/infra.yaml: what-if on a
+// PR, apply on a push to main once the test-infra variable INFRA_APPLY is true.
 // No credential is exported first: every one of them lives in `demi-kv-test` and the app resolves
 // it by reference — never committed; this repo is public.
 
 param environmentName = 'test'
 param location = 'canadacentral'
 
-// False deploys the application layer only and reads the foundation by name; a foundation edit
-// needs `./scripts/deploy-infra.sh test --foundation`, which is what sets DEPLOY_FOUNDATION.
+// False deploys the application layer only and reads the foundation by name. infra.yaml sets it
+// true for its `foundation` input, or when a foundation file changed since the last foundation run.
 param deployFoundation = bool(readEnvironmentVariable('DEPLOY_FOUNDATION', 'false'))
+param devboxExists = bool(readEnvironmentVariable('DEVBOX_EXISTS', 'false'))
 
 // ── Document intake ───────────────────────────────────────────────────────────────────────────
 // The shared private endpoint subnet is full, so the intake endpoint goes on `privateEndpoint`
-// (10.46.52.144/28). Created by `scripts/deploy-infra.sh test --foundation --live`.
+// (10.46.52.144/28). Created by a foundation run.
 param deployDocumentIntake = true
 param intakeCapGBPerMonth = 5
+param intakeTagReaderRoleId = 'bbcaaf8d-e6fc-4b02-8498-16eacd032918'
 param intakePrivateEndpointSubnetId = '/subscriptions/7897ceb1-9a86-4639-87d7-7f9ff67142b3/resourceGroups/c4b0a8-test-networking/providers/Microsoft.Network/virtualNetworks/c4b0a8-test-vwan-spoke/subnets/privateEndpoint'
+// The documents endpoint has its own subnet too, `snet-demi-pe-test` (10.46.52.0/28), made by hand
+// because the shared one is full.
+param documentPrivateEndpointSubnetId = '/subscriptions/7897ceb1-9a86-4639-87d7-7f9ff67142b3/resourceGroups/c4b0a8-test-networking/providers/Microsoft.Network/virtualNetworks/c4b0a8-test-vwan-spoke/subnets/snet-demi-pe-test'
 // eagle-admin uploads from this host PUT straight to the intake account. frontendHostNames joins it.
 param intakeUploadOrigins = [
   'test.projects.eao.gov.bc.ca'
 ]
+// Local eagle-admin development (`ng serve`) uploads from here.
+param intakeDevOrigins = [
+  'http://localhost:4200'
+]
+
+// ── Document storage ──────────────────────────────────────────────────────────────────────────
+// The documents account has taken over from the NRS object store. The store sync keeps NRS a full
+// copy of it.
+param deployDocumentStorage = true
+param documentCapGBPerMonth = 10000
+param storageBackend = 'azure'
+param storeSyncSchedule = '0 */5 * * * *'
+param storeSyncFullSchedule = '0 30 2 * * *'
+param deployStoreSyncAlert = true
 
 // ── Extraction job ────────────────────────────────────────────────────────────────────────────
 // snet-demi-extract-test (10.46.52.192/27) needs an NSG, delegation to Microsoft.App/environments
 // and the openshift-public-endpoint route table. The job deploys once the image digest is set and
-// demi-kv-test holds extraction-job-api-key; deploy-infra.sh sets DEPLOY_EXTRACTION_JOB false without it.
+// demi-kv-test holds extraction-job-api-key; scripts/infra-preflight.sh turns DEPLOY_EXTRACTION_JOB
+// false without it.
 param deployExtractionJob = bool(readEnvironmentVariable('DEPLOY_EXTRACTION_JOB', 'true'))
 param extractionQueue = 'extract'
 param extractSubnetId = '/subscriptions/7897ceb1-9a86-4639-87d7-7f9ff67142b3/resourceGroups/c4b0a8-test-networking/providers/Microsoft.Network/virtualNetworks/c4b0a8-test-vwan-spoke/subnets/snet-demi-extract-test'
-param extractionJobImage = 'ghcr.io/digitalspace/eagle-demi/extraction-job@sha256:3c521686ce797c626d404d3ec54898d1fed4f36b68d814d7dd47bc1ce29db810'
+param extractionJobImage = 'ghcr.io/digitalspace/eagle-demi/extraction-job@sha256:8426f6fb1b749eba368e72985145fc110cdfa89f159de10bf4c232005ab4d800'
 // 25 USD in the CAD billing currency. A new budget cannot start in a past month: a first deploy
 // after December 2026 sets this to its own month.
 param extractionBudgetAmount = 35
@@ -53,7 +73,7 @@ param minioKeyPrefix = ''
 // minio-access-key, minio-secret-key, analytics-shared-header and analytics-audit-header, plus the
 // ones named here. No value for any of them passes through this file: they are set once by hand from
 // the devbox with `az keyvault secret set` and the app resolves them by reference. Naming one here
-// says it has been set — deploy-infra.sh checks the live vault against this list before deploying.
+// says it has been set: scripts/infra-preflight.sh checks the live vault against this list first.
 param optionalSecretNames = [
   'notify-api-key'
   'edge-secret'
@@ -73,6 +93,13 @@ param optionalSecretNames = [
   'edge-ban-policy'
   // The extraction job's own key: principal extraction-job, demi-service-write.
   'extraction-job-api-key'
+  // The Keycloak client secret the CORE mines sync uses; see coreSyncSchedule below.
+  'core-client-secret'
+  // The two eagle-centre Keycloak clients, demi-centre-read and demi-centre-manage; see the
+  // eagle-centre section below. Both are regenerated at Keycloak by hand, never by secret-rotator,
+  // so both carry the tag `rotation: manual` in the vault - see docs/centre-keycloak-clients.md.
+  'centre-kc-read-secret'
+  'centre-kc-manage-secret'
 ]
 
 // The namespaces demi-secret-sync-test owns. Both nonprod namespaces, and prod is deliberately not
@@ -80,8 +107,10 @@ param optionalSecretNames = [
 param syncNamespaces = '6cdc9e-dev,6cdc9e-test'
 
 // The map explorer renders the wildfire aggregate. 'nrpti' (NRPTI mines and records) is left out
-// until the business approves pulling NRPTI data. Prod publishes no enrichment.
-param enrichmentSources = 'wildfire'
+// until the business approves pulling NRPTI data. 'eao-project-features' and 'pip-consultation-areas'
+// are the hosted map layers; prod publishes none of these until the map's prod rollout.
+// 'core' is the CORE mines and permits, readable by staff only.
+param enrichmentSources = 'wildfire,eao-project-features,pip-consultation-areas,core'
 
 // TEST, not dev. src/seed/sources.js defaults to the eagle-DEV instance when this is unset, so
 // leaving it out of the template does not merely lose a setting — it repoints staging's seed at
@@ -102,9 +131,8 @@ param deployReconcileDriftAlert = false
 // bulkCleanupSchedule is set here only to move the hour.
 param bulkDownloadsQueue = 'bulk-downloads'
 param deployBulkDownloadPoisonAlert = true
-// Left at the default. The 2026-09-08 A/B on test (docs/bulk-download-performance.md) showed no
-// gain from concurrent fetches — the archive stream backpressures on the single-connection upload,
-// so extra read buffers only fill and wait. Stays at 1 until the upload path is parallel.
+// Stays at 1: a higher value has not been measured on the azure backend
+// (/demi/documents/bulk-download/ "Instance settings").
 param bulkFetchConcurrency = 1
 
 // ── Chunk parent-field re-stamping ────────────────────────────────────────────────────────────
@@ -131,14 +159,18 @@ param syncOutQueue = 'sync-out'
 param syncOutEagleEnabled = true
 // Test sends DEMI-native rows to eagle-api; prod stays off.
 param syncOutEagleNativeEnabled = true
-// Documents stay off until the document cutover.
-param syncOutEagleDocumentEnabled = false
-// Organizations, projects, updates, notifications and comments stay off until each kind's cutover.
-param syncOutEagleOrganizationEnabled = false
-param syncOutEagleProjectEnabled = false
-param syncOutEagleUpdateEnabled = false
-param syncOutEagleNotificationEnabled = false
-param syncOutEagleCommentEnabled = false
+// Test sends documents to eagle-api; prod stays off.
+param syncOutEagleDocumentEnabled = true
+// Test sends organizations to eagle-api (409 on a duplicate _id); prod stays off.
+param syncOutEagleOrganizationEnabled = true
+// Test sends projects to eagle-api (409 on a duplicate _id); prod stays off.
+param syncOutEagleProjectEnabled = true
+// Test sends updates to eagle-api (409 on a duplicate _id); prod stays off.
+param syncOutEagleUpdateEnabled = true
+// Test sends notifications to eagle-api (409 on a duplicate _id); prod stays off.
+param syncOutEagleNotificationEnabled = true
+// Test sends comments to eagle-api (409 on a duplicate _id); prod stays off.
+param syncOutEagleCommentEnabled = true
 param eagleProtectedApiBase = 'https://eagle-test.apps.silver.devops.gov.bc.ca/api'
 param engageApiBase = 'https://epic-engage-web-test.apps.gold.devops.gov.bc.ca/api'
 // Eagle List item "Time Limit Imposition", the milestone on every ENGAGE comment period in Eagle test and prod.
@@ -197,6 +229,39 @@ param linkBaseUrl = 'https://test.projects.eao.gov.bc.ca'
 // eagle-agent-test is the service-account client the test agent uses to call the API.
 param allowedClients = 'eagle-admin-console,eagle-agent-test'
 
+// eagle-centre settings.
+param deployCentreData = true
+param centreEnabled = true
+param centreClients = 'eagle-admin-console,eagle-agent-test'
+param centreAudiences = 'epic-centre'
+// Keycloak user ids (token sub) of test users eagle-agent-test-staff, eagle-agent-test-plain and eagle-agent-test-nomap.
+param centreLocalUsers = 'f8fb05eb-293b-408d-a2eb-b73851cdfcc8,b60d1a25-6386-4a5c-bb3c-263a81ff95aa,9520a5c0-cbd8-4184-a6ac-eff80540f67f'
+// Front Door host from eagle-edge's edgeEndpointHostNames output.
+var centreTestSite = 'https://eagle-centre-test-cubshzbydzescra2.a02.azurefd.net'
+param centreWebUrl = centreTestSite
+// Each client id stays empty until its client exists and its secret is in demi-kv-test.
+param centreKcReadClientId = 'demi-centre-read'
+param centreKcManageClientId = 'demi-centre-manage'
+param centreDstEmail = ''
+// Empty until the Submit test API host is known.
+param centreSubmitApiUrl = ''
+param centreSslCheckSchedule = '0 0 13 * * *'
+param centreSslRecipients = ''
+
+// ── Map ───────────────────────────────────────────────────────────────────────────────────────
+// The map front end is eagle-centre. The build and import jobs deploy once the image digest is set; a
+// job's first apply stops at its identity's grants until scripts/bootstrap-infra.sh is rerun.
+param deployMap = true
+param mapScanCapGBPerMonth = 5
+// The privateEndpoint subnet the intake endpoint uses is full too.
+param mapPrivateEndpointSubnetId = '/subscriptions/7897ceb1-9a86-4639-87d7-7f9ff67142b3/resourceGroups/c4b0a8-test-networking/providers/Microsoft.Network/virtualNetworks/c4b0a8-test-vwan-spoke/subnets/snet-demi-pe-test'
+// localhost is the eagle-centre dev server.
+param mapFrontendOrigins = [
+  centreTestSite
+  'http://localhost:4200'
+]
+param mapBuildJobImage = 'ghcr.io/digitalspace/eagle-demi/map-build-job@sha256:800ec9e1fcbfd48fbd78de797473c0b3e98fc8b94434cb49655aa857b9cc059c'
+
 // The test realm's eagle-admin-console client has an audience mapper for demi-api (measured
 // 2026-10-16: aud is ["demi-api","epictrack-web","account"]). Prod has the same mapper.
 param ssoAudience = 'demi-api'
@@ -244,7 +309,7 @@ param roleSyncClientId = 'demi-role-sync'
 // ── eagle-notify ──────────────────────────────────────────────────────────────────────────────
 // Where a published Update is announced. The key is the vault's `notify-api-key`, named in
 // optionalSecretNames above.
-param notifyApiBase = 'https://notify-api-test.azurewebsites.net'
+param notifyApiBase = 'https://notify-api-fc-test.azurewebsites.net'
 // linkBaseUrl on test is the React site, which serves /updates/:id.
 param notifyUpdateReaderLinks = true
 
@@ -264,6 +329,9 @@ param syncProjectsSchedule = '0 */5 * * * *'
 // and add 'nrpti' to enrichmentSources. Test only: prod has no NRPTI containers.
 param nrptiSyncSchedule = ''
 
+// Daily 10:45 UTC. Writes only while enrichmentSources lists 'core'. Test only: prod has no mines container.
+param coreSyncSchedule = '0 45 10 * * *'
+
 // ── PDF title worker ──────────────────────────────────────────────────────────────────────────
 // Test only. pdfTitleLive true: the worker writes titles into test originals; set false to list work and write nothing.
 // The key is the vault's `pdf-title-worker-api-key`, named in optionalSecretNames above; the
@@ -275,6 +343,8 @@ param pdfTitleLive = true
 // The document-backup account (azure/document-backup.test.bicepparam). The API refuses every lease
 // whose original is not archived there; the container keeps main.bicep's default `originals`.
 param backupAccountName = 'eaglebaktestvymaysch2agd'
+param backupSweepSchedule = '0 */5 * * * *'
+param backupSweepFullSchedule = '0 30 3 * * *'
 
 // APIM Consumption in front of demi-api-fc-test. Test only — prod stays off until this proves out.
 // The gateway secret is created out of band before this deploy, through the ARM control plane —
@@ -296,6 +366,20 @@ param analyticsBackendUrl = 'https://analytics-api-fc-test.azurewebsites.net'
 param analyticsDcrEndpoint = 'https://analytics-dcr-test-akm7-canadacentral.logs.z1.ingest.monitor.azure.com'
 param analyticsDcrImmutableId = 'dcr-f14d018cfbcf4b59945cbfeb0ce09a2e'
 param analyticsWorkspaceCustomerId = '3d9b7393-bec2-4f06-bb5f-87887b72c4ef'
+// eagle-centre calls the query and dashboard routes with a Keycloak bearer. localhost is the
+// eagle-centre dev server.
+param analyticsBrowserOrigins = [
+  centreTestSite
+  'http://localhost:4200'
+]
+// Submit; Compliance, Conditions and Track on the shared host; Track's own host; Engage (two hosts).
+param centreIngestOrigins = [
+  'https://test.submit.eao.gov.bc.ca'
+  'https://eao-test.apps.gold.devops.gov.bc.ca'
+  'https://epictrack-web-c8b80a-test.apps.gold.devops.gov.bc.ca'
+  'https://epic-engage-web-test.apps.gold.devops.gov.bc.ca'
+  'https://test.engage.eao.gov.bc.ca'
+]
 // The two header values are not parameters: APIM reads them from `demi-kv-test` as
 // analytics-shared-header and analytics-audit-header. eagle-analytics reads the same two secrets as
 // APIM_SHARED_HEADER_VALUE and AUDIT_SHARED_HEADER_VALUE, so a rotation is one new secret version
@@ -305,7 +389,8 @@ param analyticsWorkspaceCustomerId = '3d9b7393-bec2-4f06-bb5f-87887b72c4ef'
 // the delegated ones above. The key is a PUBLIC key and never committed; nothing SSHes in, so a
 // throwaway is fine. No fallback, same rule as the six above: an empty value here would reach
 // Microsoft.Compute, which refuses a Linux VM with `disablePasswordAuthentication` and no key —
-// failing the whole infra apply midway instead of failing the build. deploy-infra.sh sources it.
+// failing the whole infra apply midway instead of failing the build. The workflow sets it from
+// the DEVBOX_SSH_PUBLIC_KEY variable on the infra environment.
 param deployDevbox = true
 param devboxSubnetId = '/subscriptions/7897ceb1-9a86-4639-87d7-7f9ff67142b3/resourceGroups/c4b0a8-test-networking/providers/Microsoft.Network/virtualNetworks/c4b0a8-test-vwan-spoke/subnets/snet-servers'
 param devboxSshPublicKey = readEnvironmentVariable('DEVBOX_SSH_PUBLIC_KEY')

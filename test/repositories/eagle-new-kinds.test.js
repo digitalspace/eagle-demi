@@ -12,6 +12,8 @@ const cosmos = require('../../src/db/cosmos-nosql');
 const users = require('../../src/repositories/users');
 const inspections = require('../../src/repositories/inspections');
 const { TIER } = require('../../src/helpers/access-sql');
+const { logger } = require('../../src/utils/logger');
+const { engagementRaceStore } = require('../helpers/engagement-race-store');
 
 const ANON = { tier: TIER.PUBLIC, roles: ['public'], projectScope: null, teams: [], level: 4 };
 const STAFF = { tier: TIER.PRIVILEGED, roles: ['public', 'staff'], projectScope: null, teams: [], level: 2 };
@@ -113,11 +115,31 @@ test('inspections repository', async (t) => {
       return { succeeded: ops.length, failed: 0 };
     });
 
+    // Each parent as stored once its own write or patch landed.
+    t.mock.method(cosmos, 'readItem', async (_c, id) => ({ i1: { read: ['staff', 'idir'] }, e1: { read: ['staff'] } })[id]);
     const result = await inspections.setAclForInspection('i1', ['staff', 'idir']);
     assert.deepStrictEqual(result, { succeeded: 2, failed: 0 });
     assert.deepStrictEqual(patched, [
       { id: 'e1', pk: 'i1', read: ['staff'] },
       { id: 'it1', pk: 'i1', read: ['staff'] }
     ]);
+  });
+
+  await t.test('cascade: an inspection moved, then gone on the next pass, is skipped and the next one handled', async (t) => {
+    const inspection = id => ({
+      container: 'inspections', id, inspection: id, kind: 'Inspection', projectId: '207',
+      read: ['staff', 'idir', 'public'], sources: { eagle: { read: ['public', 'staff'] } }
+    });
+    const store = engagementRaceStore(t, [inspection('i1'), inspection('i2')]);
+    t.mock.method(logger, 'warn', () => {});
+    store.before('bulkVerified', 'inspections', async () => {
+      await cosmos.upsert('inspections', { ...store.row('inspections', 'i1'), touched: true });
+      store.before('query', 'inspections', () => cosmos.remove('inspections', 'i1', 'i1'));
+    });
+
+    const result = await inspections.setAclForProject('207', ['staff']);
+
+    assert.deepStrictEqual(result, { succeeded: 1, failed: 0 });
+    assert.deepStrictEqual(store.row('inspections', 'i2').read, ['staff']);
   });
 });

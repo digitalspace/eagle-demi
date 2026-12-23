@@ -38,8 +38,8 @@ const KINDS = Object.freeze({
     repo: commentPeriods,
     consumers: Object.freeze(['eagle'])
   }),
-  // eagle-admin writes documents through eagle-api until F10 (PUT, publish, feature); those handlers read
-  // Eagle's copy of the document.
+  // NRPTI and BCMI import documents from eagle-api's `/api/public/search`, which reads Eagle's copy; DEMI takes an
+  // Eagle row over on a staff write, so its edits reach Eagle only through this kind.
   [DOCUMENT]: Object.freeze({
     // Called through the module, so a stub on the repository reaches the engine. The plain upsert never reads `_etag`.
     repo: Object.freeze({
@@ -70,8 +70,8 @@ const KINDS = Object.freeze({
     }),
     consumers: Object.freeze(['eagle'])
   }),
-  // eagle-api's document handlers, which eagle-admin writes through until F10, read the parent project
-  // (document.js featureDocument counts featured documents per project).
+  // NRPTI and BCMI read eagle-api's `/api/public/project/<id>`, and the document kind's feature call reads the
+  // parent project (document.js featureDocument counts featured documents per project).
   [PROJECT]: Object.freeze({
     repo: Object.freeze({
       readForWrite: (id) => projects.readForWrite(id),

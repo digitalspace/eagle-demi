@@ -74,7 +74,7 @@ param cosmosEndpoint string = ''
 @description('Cosmos database holding the DEMI containers')
 param cosmosDatabase string = 'demi'
 
-@description('Object storage the API reads documents from. minio in dev; azure once Phase 3b lands.')
+@description('Object storage the API reads documents from: minio is the NRS object store, azure the documents account.')
 @allowed([ 'minio', 'azure' ])
 param storageBackend string = 'minio'
 
@@ -119,11 +119,80 @@ param eagleMirrorPrincipals string = 'apim:eagle-api'
 @description('Comma-separated registry row ids permitted on the PDF title worker routes.')
 param pdfTitleWorkerPrincipals string = ''
 
+@description('Centre switch; sets DEMI_CENTRE_ENABLED to true, or empty when off.')
+param centreEnabled bool = false
+
+@description('Comma-separated Keycloak client ids (token azp) for centre ingest; sets DEMI_CENTRE_CLIENTS.')
+param centreClients string = ''
+
+@description('Comma-separated extra token audiences for centre ingest; sets DEMI_CENTRE_AUDIENCES.')
+param centreAudiences string = ''
+
+@description('Comma-separated Keycloak user ids (token sub) of realm-local test users for the centre; sets DEMI_CENTRE_LOCAL_USERS.')
+param centreLocalUsers string = ''
+
+@description('Keycloak client id the centre reads groups and users with; sets DEMI_CENTRE_KC_READ_CLIENT_ID. Empty is off.')
+param centreKcReadClientId string = ''
+
+@description('Key Vault URI of that client secret. Empty leaves DEMI_CENTRE_KC_READ_CLIENT_SECRET blank.')
+param centreKcReadSecretUri string = ''
+
+@description('Keycloak client id the centre changes group membership and users with; sets DEMI_CENTRE_KC_MANAGE_CLIENT_ID. Empty is off.')
+param centreKcManageClientId string = ''
+
+@description('Key Vault URI of that client secret. Empty leaves DEMI_CENTRE_KC_MANAGE_CLIENT_SECRET blank.')
+param centreKcManageSecretUri string = ''
+
+@description('Centre mail switch; sets DEMI_CENTRE_MAIL to true, or empty when off.')
+param centreMail bool = false
+
+@description('Address of the team that gets every centre access request; sets DEMI_CENTRE_DST_EMAIL. Empty skips that mail.')
+param centreDstEmail string = ''
+
+@description('Base URL of the eagle-centre site, linked from centre mail; sets DEMI_CENTRE_WEB_URL.')
+param centreWebUrl string = ''
+
+@description('Base URL of the Submit API the centre updates on grant and revoke; sets DEMI_CENTRE_SUBMIT_API_URL. Empty skips those calls.')
+param centreSubmitApiUrl string = ''
+
+@description('NCRONTAB schedule for the centre TLS check; sets CENTRE_SSL_CHECK_SCHEDULE. Empty registers no timer.')
+param centreSslCheckSchedule string = ''
+
+@description('Comma-separated addresses for certificate notices; sets CENTRE_SSL_RECIPIENTS. Empty sends none.')
+param centreSslRecipients string = ''
+
 @description('Storage account holding the Archive backup the PDF title writes are checked against. Empty keeps the gate closed.')
 param backupAccountName string = ''
 
 @description('Container in backupAccountName holding the backed-up originals. Empty keeps the gate closed.')
 param backupContainerName string = ''
+
+@description('Resource id of eagle-backup-sweep-<env>, attached as a second identity for the backup sweep writes. Empty attaches none.')
+param backupSweepIdentityId string = ''
+
+@description('Client id of eagle-backup-sweep-<env>. The sweep uses it for blob calls only; Cosmos stays on identityClientId.')
+param backupSweepIdentityClientId string = ''
+
+@description('NCRONTAB schedule of the backup sweep timer. Empty runs it never.')
+param backupSweepSchedule string = ''
+
+@description('NCRONTAB schedule of the daily full backup sweep. Empty runs it never.')
+param backupSweepFullSchedule string = ''
+
+@description('Documents storage account the azure backend and the store sync use. Empty when it is not deployed.')
+param documentStorageAccount string = ''
+
+@description('Documents container in documentStorageAccount.')
+param documentStorageContainer string = ''
+
+@description('Container in documentStorageAccount holding the store sync records.')
+param storeSyncStateContainer string = ''
+
+@description('NCRONTAB schedule of the store sync timer. Empty runs it never.')
+param storeSyncSchedule string = ''
+
+@description('NCRONTAB schedule of the daily full store sync. Empty runs it never.')
+param storeSyncFullSchedule string = ''
 
 @description('Expected JWT aud claim. Empty disables audience verification.')
 param ssoAudience string = ''
@@ -268,6 +337,12 @@ param syncProjectsSchedule string = ''
 @description('NCRONTAB schedule for the NRPTI sync timer, e.g. `0 30 10 * * *`. Empty registers no timer.')
 param nrptiSyncSchedule string = ''
 
+@description('NCRONTAB schedule for the CORE mines sync timer, e.g. `0 45 10 * * *`. Empty registers no timer.')
+param coreSyncSchedule string = ''
+
+@description('Key Vault URI of the Keycloak client secret for CORE. Empty leaves CORE_CLIENT_SECRET blank.')
+param coreClientSecretUri string = ''
+
 // Bulk download. An app setting deployed as '' stays in the settings list as an empty string;
 // the code treats empty as off.
 @description('Storage queue the bulk-download worker triggers on. Empty registers no worker, which leaves the feature off.')
@@ -394,6 +469,20 @@ param intakeIdentityClientId string = ''
 @description('Defender scan cap in GB per month. The sweep reports usage against it.')
 param intakeCapGBPerMonth int = 0
 
+// ── Map ──────────────────────────────────────────────────────────────────────
+@description('Map blob account name. Empty leaves the map queues and every MAP_* setting off.')
+param mapStorageAccount string = ''
+
+// Exported so main.bicep hands the map jobs the same names. The job fixes them too (map-build/job.py).
+@export()
+var mapQueues = {
+  build: 'map-build'
+  commit: 'map-commit'
+  import: 'map-import'
+  importDone: 'map-import-done'
+}
+var mapQueueNames = empty(mapStorageAccount) ? [] : flatten(map(items(mapQueues), q => [q.value, '${q.value}-poison']))
+
 // eagle-notify wired means the announce on: eagle-api never pushes again when a scheduled Update
 // goes live, so without the timer it would never reach subscribers. An explicit schedule wins.
 var updatesAnnounceSchedule = empty(announceUpdatesSchedule) && !empty(notifyApiBase)
@@ -516,7 +605,7 @@ resource storageLifecycle 'Microsoft.Storage/storageAccounts/managementPolicies@
 
 // Shared by every queue below, so its condition is the OR of theirs — an environment that runs
 // only one of the features still needs the service.
-resource queueService 'Microsoft.Storage/storageAccounts/queueServices@2023-05-01' = if (!empty(bulkDownloadsQueue) || !empty(chunkRestampQueue) || !empty(searchDefinitionsQueue) || !empty(syncOutQueue) || !empty(extractionQueue)) {
+resource queueService 'Microsoft.Storage/storageAccounts/queueServices@2023-05-01' = if (!empty(bulkDownloadsQueue) || !empty(chunkRestampQueue) || !empty(searchDefinitionsQueue) || !empty(syncOutQueue) || !empty(mapStorageAccount) || !empty(extractionQueue)) {
   parent: apiStorage
   name: 'default'
 }
@@ -587,6 +676,12 @@ resource extractionPoison 'Microsoft.Storage/storageAccounts/queueServices/queue
   name: '${extractionQueue}-poison'
 }
 
+// map-build and map-import feed the two map jobs; map-commit and map-import-done carry their results back.
+resource mapQueueResources 'Microsoft.Storage/storageAccounts/queueServices/queues@2023-05-01' = [for q in mapQueueNames: {
+  parent: queueService
+  name: q
+}]
+
 resource blobDataOwner 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
   scope: apiStorage
   name: guid(apiStorage.id, identityPrincipalId, blobDataOwnerRoleId)
@@ -643,7 +738,8 @@ resource apiFunctionApp 'Microsoft.Web/sites@2023-12-01' = {
     type: 'UserAssigned'
     userAssignedIdentities: union(
       { '${identityId}': {} },
-      empty(intakeIdentityId) ? {} : { '${intakeIdentityId}': {} }
+      empty(intakeIdentityId) ? {} : { '${intakeIdentityId}': {} },
+      empty(backupSweepIdentityId) ? {} : { '${backupSweepIdentityId}': {} }
     )
   }
   properties: {
@@ -674,6 +770,12 @@ resource apiFunctionApp 'Microsoft.Web/sites@2023-12-01' = {
       runtime: {
         name: 'node'
         version: '24'
+      }
+      // Published types lag the service here. The default, Recreate, restarts every instance at
+      // once on each deploy or setting change.
+      #disable-next-line BCP037
+      siteUpdateStrategy: {
+        type: 'RollingUpdate'
       }
     }
     siteConfig: {
@@ -862,6 +964,14 @@ resource apiFunctionApp 'Microsoft.Web/sites@2023-12-01' = {
         {
           name: 'NRPTI_SYNC_SCHEDULE'
           value: nrptiSyncSchedule
+        }
+        {
+          name: 'CORE_SYNC_SCHEDULE'
+          value: coreSyncSchedule
+        }
+        {
+          name: 'CORE_CLIENT_SECRET'
+          value: empty(coreClientSecretUri) ? '' : '@Microsoft.KeyVault(SecretUri=${coreClientSecretUri})'
         }
         // api/index.js registers the bulk worker only when set; the host resolves
         // `%BULK_DOWNLOADS_QUEUE%`. Empty is off (it stays in the list as '', and the code treats that as off).
@@ -1155,6 +1265,63 @@ resource apiFunctionApp 'Microsoft.Web/sites@2023-12-01' = {
           value: trackPrincipals
         }
         {
+          // Empty, not 'false', so an environment with the centre off carries no centre value.
+          name: 'DEMI_CENTRE_ENABLED'
+          value: centreEnabled ? 'true' : ''
+        }
+        {
+          name: 'DEMI_CENTRE_CLIENTS'
+          value: centreClients
+        }
+        {
+          name: 'DEMI_CENTRE_AUDIENCES'
+          value: centreAudiences
+        }
+        {
+          name: 'DEMI_CENTRE_LOCAL_USERS'
+          value: centreLocalUsers
+        }
+        {
+          name: 'DEMI_CENTRE_KC_READ_CLIENT_ID'
+          value: centreKcReadClientId
+        }
+        {
+          name: 'DEMI_CENTRE_KC_READ_CLIENT_SECRET'
+          value: empty(centreKcReadSecretUri) ? '' : '@Microsoft.KeyVault(SecretUri=${centreKcReadSecretUri})'
+        }
+        {
+          name: 'DEMI_CENTRE_KC_MANAGE_CLIENT_ID'
+          value: centreKcManageClientId
+        }
+        {
+          name: 'DEMI_CENTRE_KC_MANAGE_CLIENT_SECRET'
+          value: empty(centreKcManageSecretUri) ? '' : '@Microsoft.KeyVault(SecretUri=${centreKcManageSecretUri})'
+        }
+        {
+          name: 'DEMI_CENTRE_MAIL'
+          value: centreMail ? 'true' : ''
+        }
+        {
+          name: 'DEMI_CENTRE_DST_EMAIL'
+          value: centreDstEmail
+        }
+        {
+          name: 'DEMI_CENTRE_WEB_URL'
+          value: centreWebUrl
+        }
+        {
+          name: 'DEMI_CENTRE_SUBMIT_API_URL'
+          value: centreSubmitApiUrl
+        }
+        {
+          name: 'CENTRE_SSL_CHECK_SCHEDULE'
+          value: centreSslCheckSchedule
+        }
+        {
+          name: 'CENTRE_SSL_RECIPIENTS'
+          value: centreSslRecipients
+        }
+        {
           // Always present: an empty value makes the gate answer backup-unconfigured and refuse every lease.
           name: 'BACKUP_ACCOUNT'
           value: backupAccountName
@@ -1162,6 +1329,38 @@ resource apiFunctionApp 'Microsoft.Web/sites@2023-12-01' = {
         {
           name: 'BACKUP_CONTAINER'
           value: backupContainerName
+        }
+        {
+          name: 'BACKUP_CLIENT_ID'
+          value: backupSweepIdentityClientId
+        }
+        {
+          name: 'BACKUP_SWEEP_SCHEDULE'
+          value: backupSweepSchedule
+        }
+        {
+          name: 'BACKUP_SWEEP_FULL_SCHEDULE'
+          value: backupSweepFullSchedule
+        }
+        {
+          name: 'AZURE_STORAGE_ACCOUNT'
+          value: documentStorageAccount
+        }
+        {
+          name: 'AZURE_STORAGE_CONTAINER'
+          value: documentStorageContainer
+        }
+        {
+          name: 'STORE_SYNC_STATE_CONTAINER'
+          value: storeSyncStateContainer
+        }
+        {
+          name: 'STORE_SYNC_SCHEDULE'
+          value: storeSyncSchedule
+        }
+        {
+          name: 'STORE_SYNC_FULL_SCHEDULE'
+          value: storeSyncFullSchedule
         }
         {
           name: 'INTAKE_STORAGE_ACCOUNT'
@@ -1190,6 +1389,28 @@ resource apiFunctionApp 'Microsoft.Web/sites@2023-12-01' = {
         {
           name: 'INTAKE_PENDING_TIMEOUT_HOURS'
           value: empty(intakeStorageAccount) ? '' : '6'
+        }
+        // Each MAP_* value derives from mapStorageAccount, never a map-store.bicep output, so an
+        // application-only run writes what a full run writes.
+        {
+          name: 'MAP_STORAGE_ACCOUNT'
+          value: mapStorageAccount
+        }
+        {
+          name: 'MAP_SETTLE_SCHEDULE'
+          value: empty(mapStorageAccount) ? '' : '0 */5 * * * *'
+        }
+        {
+          name: 'MAP_COMMIT_QUEUE'
+          value: empty(mapStorageAccount) ? '' : mapQueues.commit
+        }
+        {
+          name: 'MAP_IMPORT_QUEUE'
+          value: empty(mapStorageAccount) ? '' : mapQueues.import
+        }
+        {
+          name: 'MAP_IMPORT_DONE_QUEUE'
+          value: empty(mapStorageAccount) ? '' : mapQueues.importDone
         }
         // Empty: intake release, Eagle pushes and src/scripts/extraction-backlog.js queue no extraction.
         {

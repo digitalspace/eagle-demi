@@ -15,6 +15,7 @@ const { Readable } = require('stream');
 const { parseArgs, run } = require('../../src/scripts/restore-originals');
 const { logger } = require('../../src/utils/logger');
 const { recordCredentials } = require('../helpers/record-credentials');
+const { useConfig } = require('../helpers/use-config');
 
 const ACCOUNT = 'eaglebaktestabc';
 const NOW = new Date('2026-10-05T12:00:00Z');
@@ -28,20 +29,23 @@ const OTHER = Buffer.from('%PDF-1.7 another original');
 const OTHER_TITLED = Buffer.concat([OTHER, Buffer.from(' titled')]);
 
 /**
- * Object store double. `put` honours If-Match, when sent, and Content-MD5 the way the store does. An object is
- * its bytes, or `{ body, etag }` for an ETag that is not the MD5 (multipart).
+ * Store double honouring If-Match and Content-MD5; an object is bytes or `{ body, etag }` (multipart ETag).
+ * `azure`: opaque `0x…` ETags, Content-MD5 kept, a PUT without `x-ms-blob-type` refused, as Put Blob does.
  */
-function fakeStore(objects, { onUploadUrl, readBack = {} } = {}) {
-  const store = new Map(Object.entries(objects)
-    .map(([k, o]) => [k, Buffer.isBuffer(o) ? { body: o, etag: md5(o) } : o]));
+function fakeStore(objects, { onUploadUrl, readBack = {}, azure = false } = {}) {
+  let writes = 0;
+  const entry = body => ({ body, etag: azure ? `0x8DE${++writes}` : md5(body), contentMd5: azure ? md5(body) : null });
+  const store = new Map(Object.entries(objects).map(([k, o]) => [k, Buffer.isBuffer(o) ? entry(o) : o]));
   const puts = [];
   return {
     store, puts,
     storage: {
       async statObject(key) {
         const o = store.get(key);
-        return o ? { size: o.body.length, etag: `"${o.etag}"`, contentType: 'application/pdf' } : null;
+        return o ? { size: o.body.length, etag: `"${o.etag}"`, contentMd5: o.contentMd5 || null, contentType: 'application/pdf' } : null;
       },
+      uploadHeaders: () => (azure ? { 'x-ms-blob-type': 'BlockBlob' } : {}),
+      writerSetsContentMd5: () => azure,
       async getUploadUrl(key, opts) {
         if (onUploadUrl) onUploadUrl(store, key);
         return `https://nrs.example/zdspnb/${key}?X-Amz-Signature=${SIGNATURE}&md5=${encodeURIComponent(opts.contentMd5)}`;
@@ -58,7 +62,8 @@ function fakeStore(objects, { onUploadUrl, readBack = {} } = {}) {
       // Like the store: no If-Match means an unconditional write.
       if ('If-Match' in headers && (!o || headers['If-Match'] !== `"${o.etag}"`)) return 412;
       if (Buffer.from(headers['Content-MD5'], 'base64').toString('hex') !== md5(body)) return 400;
-      store.set(key, { body, etag: md5(body) });
+      if (azure && headers['x-ms-blob-type'] !== 'BlockBlob') return 400;
+      store.set(key, entry(body));
       return 200;
     }
   };
@@ -252,9 +257,53 @@ test('apply writes the backup back under Content-MD5 without If-Match, then mark
   assert.ok(s.store.store.get('p1/a.pdf').body.equals(ORIGINAL));
   assert.ok(!('If-Match' in s.store.puts[0].headers), 'the store refuses If-Match on old objects');
   assert.strictEqual(s.store.puts[0].headers['Content-MD5'], Buffer.from(md5(ORIGINAL), 'hex').toString('base64'));
+  assert.ok(!('x-ms-blob-type' in s.store.puts[0].headers));
   const record = s.docs.stored.get('a').pdfTitle;
   assert.deepStrictEqual([record.status, record.title, record.titledLength, record.titledSha256], ['restored', null, null, null]);
   assert.strictEqual(record.originalSha256, sha256(ORIGINAL));
+});
+
+test('plan on Azure judges objects by Content-MD5, so one that matches its backup is unchanged', async (t) => {
+  const s = setup(t, { store: { azure: true } });
+  const out = path.join(s.dir, 'ids.txt');
+  const result = await s.go('plan', '--all-changed', '--out', out);
+  assert.deepStrictEqual(fs.readFileSync(out, 'utf8').split('\n').filter(Boolean).sort(), ['a', 'b']);
+  assert.strictEqual(result.summary.unchanged, 1);
+});
+
+test('plan on Azure restores an object whose Content-MD5 matches the backup but whose bytes do not', async (t) => {
+  const forged = { body: Buffer.from(ORIGINAL.toString().toUpperCase()), etag: '0x8DE9', contentMd5: md5(ORIGINAL) };
+  const s = setup(t, { store: { azure: true }, bucket: { 'p1/a.pdf': forged }, rows: [{ id: 'a', projectId: 'p1', s3Key: 'p1/a.pdf' }] });
+  const result = await s.go('plan', '--id', 'a');
+  assert.strictEqual(result.summary.restore, 1);
+  assert.match(s.logs.join('\n'), /reason=bytes-differ/);
+});
+
+test('plan on Azure restores an object it cannot read to hash', async (t) => {
+  const s = setup(t, { store: { azure: true }, rows: [{ id: 'c', projectId: 'p1', s3Key: 'p1/c.pdf' }] });
+  t.mock.method(s.store.storage, 'getObjectStream', async () => { throw new Error('read timed out'); });
+  const result = await s.go('plan', '--id', 'c');
+  assert.strictEqual(result.summary.restore, 1);
+  assert.match(s.logs.join('\n'), /reason=bytes-unread: read timed out/);
+});
+
+test('apply with STORAGE_BACKEND=azure PUTs as a block blob through the storage facade', async (t) => {
+  useConfig(t, { storageBackend: 'azure' });
+  const facadePath = require.resolve('../../src/storage');
+  delete require.cache[facadePath];
+  t.after(() => { delete require.cache[facadePath]; });
+  const storage = require('../../src/storage');
+  const s = setup(t, { store: { azure: true } });
+  for (const name of ['statObject', 'getUploadUrl', 'getObjectStream']) t.mock.method(storage, name, s.store.storage[name]);
+  await rehydrated(s, '--id', 'a');
+  const deps = { put: s.store.put, containerFor: s.azure.containerFor, documents: s.docs.documents, readRows: s.docs.readRows, patch: s.docs.patch, now: () => NOW };
+  const manifest = path.join(s.dir, 'objects.jsonl.gz');
+  const result = await run(['apply', '--id', 'a', '--manifest', manifest, '--account', ACCOUNT, '--live', '--confirm', '1'], deps);
+
+  assert.strictEqual(result.exitCode, 0);
+  assert.strictEqual(s.store.puts[0].headers['x-ms-blob-type'], 'BlockBlob');
+  assert.ok(s.store.store.get('p1/a.pdf').body.equals(ORIGINAL));
+  assert.strictEqual(s.docs.stored.get('a').pdfTitle.status, 'restored');
 });
 
 test('apply refuses rehydrated bytes that do not match the manifest, writing nothing', async (t) => {

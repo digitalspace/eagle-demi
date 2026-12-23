@@ -445,6 +445,35 @@ test('renew', async (t) => {
     assert.deepStrictEqual(h.vault.writes, []);
   });
 
+  await t.test('leaves a manually rotated secret\'s expiry alone', async (tt) => {
+    // renew() rewrites the same value with exp +89 d hourly, which for a credential only its issuer
+    // can change sits permanently ahead of the 30-day SecretNearExpiry alert. The tag opts it out.
+    const h = harness({ env: renewEnv, secrets: {
+      'centre-kc-manage-secret': { value: 'k', expiresOn: new Date(T0 + 5 * DAY), tags: { rotation: 'manual' } },
+      'centre-kc-read-secret': { value: 'r', expiresOn: new Date(T0 + 5 * DAY), tags: { rotation: 'manual', owner: 'demi' } }
+    } });
+    await h.at(T0);
+    assert.deepStrictEqual(h.vault.writes, [], 'a manual secret must keep the expiry it was given');
+    await tt.test('while an untagged secret beside it is still renewed', async () => {
+      const other = harness({ env: renewEnv, secrets: {
+        'centre-kc-manage-secret': { value: 'k', expiresOn: new Date(T0 + 5 * DAY), tags: { rotation: 'manual' } },
+        'docling-api-key': { value: 'd', expiresOn: new Date(T0 + 5 * DAY) }
+      } });
+      await other.at(T0);
+      assert.deepStrictEqual(other.vault.writes, ['docling-api-key'],
+        'only the untagged secret is renewed, so the filter is the tag and not a blanket stop');
+    });
+  });
+
+  await t.test('another rotation tag value does not opt a secret out', async () => {
+    // Only the exact value opts out, so a mistyped tag stays visible rather than freezing a secret.
+    const h = harness({ env: renewEnv, secrets: {
+      'docling-api-key': { value: 'd', expiresOn: new Date(T0 + 5 * DAY), tags: { rotation: 'Manual' } }
+    } });
+    await h.at(T0);
+    assert.deepStrictEqual(h.vault.writes, ['docling-api-key']);
+  });
+
   await t.test('a secret gone between the list and the read is skipped, not failed', async () => {
     const h = harness({ env: renewEnv, secrets: {} });
     h.vault.list = async () => [{ name: 'gone-key', enabled: true, managed: false, expiresOn: new Date(T0 + DAY), tags: {} }];

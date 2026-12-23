@@ -16,6 +16,7 @@ module.exports = {
   'PATCH /projects/:id/visibility': { action: 'project.reclassify' },
   'POST /documents/pdf-title/sweep': { action: 'pdfTitle.sweep' },
   'POST /intake/uploads': { action: 'document.create' },
+  'POST /intake/uploads/:id/abandon': { action: 'intake.abandon' },
   'PUT /documents/:id': { action: 'document.update' },
   'PUT /documents/:id/level': { action: ['record.widen', 'record.narrow', 'record.takedown'] },
   // Deprecated alias: rewrites the body and calls setLevel.
@@ -60,5 +61,6 @@ module.exports = {
   'DELETE /me/lassos/:slug': { action: 'userdata.lasso.delete' },
   'PUT /me/queries': { action: 'userdata.query.save' },
   'DELETE /me/queries/:slug': { action: 'userdata.query.delete' },
-  'PUT /me/prefs': { action: 'userdata.prefs.update' }
+  'PUT /me/prefs': { action: 'userdata.prefs.update' },
+  'PUT /me/workplans-view': { action: 'userdata.workplansView.update' }
 };

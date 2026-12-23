@@ -38,6 +38,10 @@ const EXEMPT = Object.freeze({
   'scripts/parity-map.js': {
     violations: ['imports controllers/nosql/comment', 'imports controllers/nosql/comment-period', 'imports controllers/nosql/organization'],
     reason: 'Eagle mirror lines, deleted by R3'
+  },
+  'scripts/clear-parked-title.js': {
+    violations: ['imports controllers/nosql/pdf-title'],
+    reason: "it reuses the titler's own inspect and finish, so the record change and the backup delete are the worker's"
   }
 });
 

@@ -1,6 +1,6 @@
 'use strict';
 
-// Next semantic version from Conventional Commits, for draft-release.yaml. Details: wiki Release-Process.
+// For draft-release.yaml. Details: /demi/operations/release-process/ "Computing the next version".
 // Inputs from `gh`, never git history: `git describe` walks ancestry only and yields an older base.
 
 const { execFileSync } = require('node:child_process');

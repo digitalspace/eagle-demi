@@ -227,9 +227,9 @@ const isPinToggle = (existing, updated) => existing.status === PUBLISHED && upda
 async function nonPublicIds(row, parentId) {
   const ids = idsShown(row);
   if (!ids.length) return [];
-  const visible = new Set();
-  // listByIdsUnscoped takes at most 200 ids per call; a row shows at most 106.
-  for (const doc of await documents.listByIdsUnscoped(resolveAccess({}), ids, 'c.id')) visible.add(String(doc.id));
+  // At most 200 ids a call; a row shows at most 106. No notification gate: eagle-api's save rule reads only each document's own read.
+  const visible = new Set((await documents.listByIdsUnscoped(resolveAccess({}), ids, 'c.id', { parentGate: false }))
+    .map(doc => String(doc.id)));
   const hidden = ids.filter(id => !visible.has(id));
   if (!hidden.length) return [];
   const own = new Set((await images.publishable(row, parentId)).map(doc => String(doc.id)));
@@ -382,10 +382,10 @@ async function create(ctx, input) {
  *
  * @param {{access: object, req: object}} ctx
  * @param {string} id
- * @param {object} changes any subset of UPDATE_SCHEMA plus the nested fields
+ * @param {object} changes any subset of UPDATE_SCHEMA plus the nested fields; an echoed `readLevel` is dropped
  */
 async function update(ctx, id, changes) {
-  const checked = checkBody(UPDATE_SCHEMA, without(changes, IGNORED), { partial: true });
+  const checked = checkBody(UPDATE_SCHEMA, without(changes, [...IGNORED, 'readLevel']), { partial: true });
   if (checked.status !== 'ok') return checked;
   const { _etag: loaded, ...given } = checked.value;
   const fields = Object.keys(given);

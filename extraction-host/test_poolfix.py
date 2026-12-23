@@ -43,6 +43,10 @@ def main():
               "Conversion failed for: x.pdf with status: failure. Errors: Failed to load page.; Failed to load page.")))
     check("shutdown race is a runner fault",
           worker.is_runner_fault(RuntimeError("cannot schedule new futures after shutdown")))
+    check("a missing OCR engine is a runner fault", worker.is_runner_fault(ImportError("rapidocr")))
+    wrapped = RuntimeError("Pipeline StandardPdfPipeline failed")
+    wrapped.__cause__ = ImportError("rapidocr")
+    check("a missing OCR engine wrapped by docling is a runner fault", worker.is_runner_fault(wrapped))
     # The other side matters just as much: a genuinely broken PDF must still be recorded, or the
     # work list never drains and every rerun retries the same unreadable file forever.
     check("a corrupt PDF is NOT a runner fault", not worker.is_runner_fault(RuntimeError("Data format error")))

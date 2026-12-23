@@ -15,6 +15,9 @@ const { transformDocument } = require('../../src/seed/transform');
 const PUBLIC_PROJECT = ['public', 'sysadmin', 'staff', 'demi-admin'];
 const PRIVATE_PROJECT = ['sysadmin', 'staff', 'demi-admin'];
 
+// Taken at load: a test that calls `harness` twice leaves its first mock on `cosmos` after the restore.
+const { bulkVerified } = cosmos;
+
 /** Mock the partition read, capture the bulk write. Returns the operations the cascade planned. */
 function harness(tt, rows) {
   const captured = { ops: null };
@@ -398,5 +401,165 @@ test('setAclForProject reports the ACLs it derived', async (t) => {
     harness(tt, []);
     const result = await documents.setAclForProject(systemAccess(), '207', PRIVATE_PROJECT);
     assert.deepStrictEqual(result.rows, []);
+  });
+});
+
+/**
+ * One partition that honours `ifMatch`, behind the real `bulkVerified`. `beforePass(n)` runs after the
+ * cascade's nth read and before its patches, where another writer's change lands.
+ */
+function etagStore(tt, rows, beforePass) {
+  const stored = new Map();
+  let revision = 0;
+  let passes = 0;
+  const write = (id, fields) => stored.set(id, { ...stored.get(id), ...fields, id, _etag: `"${++revision}"` });
+  rows.forEach(row => write(row.id, row));
+
+  const bulkFn = async operations => operations.map(({ id, ifMatch, resourceBody }) => {
+    if (ifMatch && ifMatch !== stored.get(id)._etag) return { statusCode: 412 };
+    write(id, Object.fromEntries(resourceBody.operations.map(op => [op.path.slice(1), op.value])));
+    return { statusCode: 200 };
+  });
+  // `systemAccess()` leaves sealed rows out of the read.
+  tt.mock.method(cosmos, 'query', async () =>
+    ({ items: [...stored.values()].filter(row => !row.read.includes('compliance')) }));
+  tt.mock.method(cosmos, 'bulkVerified', async (container, operations) => {
+    beforePass(++passes, write);
+    return bulkVerified(container, operations, { bulkFn, sleepFn: async () => {} });
+  });
+  return { row: id => stored.get(id), passes: () => passes };
+}
+
+test('setAclForProject keeps a change another writer makes between its read and its patch', async (t) => {
+  const PUBLIC = ['staff', 'idir', 'public'];
+  const STAFF = ['staff'];
+  const onFirstPass = (id, fields) => (pass, write) => { if (pass === 1) write(id, fields); };
+
+  await t.test('staff close a document while its project opens: it stays closed', async (tt) => {
+    const store = etagStore(tt, [
+      { id: 'closed-by-staff', read: STAFF, ownRead: PUBLIC }, { id: 'other', read: STAFF, ownRead: PUBLIC }
+    ], onFirstPass('closed-by-staff', { read: STAFF, ownRead: STAFF }));
+
+    const result = await documents.setAclForProject(systemAccess(), '207', PUBLIC);
+
+    assert.deepStrictEqual(store.row('closed-by-staff').read, STAFF);
+    assert.deepStrictEqual(store.row('closed-by-staff').ownRead, STAFF, 'or the next reopening publishes it');
+    // The caller writes these into the search index.
+    assert.deepStrictEqual(result.rows, [
+      { id: 'other', read: PUBLIC, isPublished: true }, { id: 'closed-by-staff', read: STAFF, isPublished: false }
+    ]);
+    assert.strictEqual(result.failed, 0);
+  });
+
+  await t.test('staff open a document while its project closes: the choice waits in ownRead', async (tt) => {
+    const store = etagStore(tt, [{ id: 'd1', read: STAFF, ownRead: STAFF }],
+      onFirstPass('d1', { read: PUBLIC, ownRead: PUBLIC }));
+
+    await documents.setAclForProject(systemAccess(), '207', STAFF);
+
+    assert.deepStrictEqual(store.row('d1').read, STAFF);
+    assert.deepStrictEqual(store.row('d1').ownRead, PUBLIC);
+  });
+
+  await t.test('a row the second read leaves out is neither indexed nor a failure', async (tt) => {
+    const store = etagStore(tt, [{ id: 'd1', read: STAFF, ownRead: PUBLIC }], onFirstPass('d1', { read: ['compliance'] }));
+
+    const result = await documents.setAclForProject(systemAccess(), '207', PUBLIC);
+
+    assert.deepStrictEqual(store.row('d1').read, ['compliance']);
+    assert.deepStrictEqual([result.rows, result.failedIds], [[], []]);
+  });
+
+  await t.test('a row refused on every pass is reported as failed after three', async (tt) => {
+    const store = etagStore(tt, [
+      { id: 'busy', read: PUBLIC, ownRead: PUBLIC }, { id: 'other', read: PUBLIC, ownRead: PUBLIC }
+    ], (_pass, write) => write('busy', {}));
+
+    const result = await documents.setAclForProject(systemAccess(), '207', STAFF);
+
+    assert.strictEqual(store.passes(), 3);
+    assert.deepStrictEqual(result.failedIds, ['busy']);
+    assert.strictEqual(result.failed, 1);
+    assert.deepStrictEqual(result.rows.map(row => row.id), ['other']);
+  });
+
+  await t.test('a second pass that throws still reports the rows the first one wrote', async (tt) => {
+    etagStore(tt, [
+      { id: 'busy', read: PUBLIC, ownRead: PUBLIC }, { id: 'other', read: PUBLIC, ownRead: PUBLIC }
+    ], (pass, write) => {
+      if (pass === 2) throw new Error('throttled');
+      write('busy', {});
+    });
+
+    const result = await documents.setAclForProject(systemAccess(), '207', STAFF);
+
+    assert.deepStrictEqual(result.rows.map(row => row.id), ['other']);
+    assert.deepStrictEqual(result.failedIds, ['busy']);
+  });
+});
+
+// The mark is what brings a document's chunks to its new ACL. A row marked for nothing costs a walk
+// over all its chunks, and one the worker cannot read keeps its mark for good.
+test('setAclForProject marks the documents whose chunks are owed the new ACL', async (t) => {
+  const PUBLIC = ['staff', 'idir', 'public'];
+  const EARLIER = '2026-01-01T00:00:00.000Z';
+  const markedIds = ops => ops.filter(o => opValue(o, '/parentFieldsPending') === true).map(o => o.id);
+  const cascade = async (tt, rows, projectRead) => {
+    const cap = harness(tt, rows);
+    const result = await documents.setAclForProject(systemAccess(), '207', projectRead);
+    return { ops: cap.ops, result };
+  };
+
+  await t.test('opening a project marks the rows that widen and no others', async (tt) => {
+    const { ops, result } = await cascade(tt, [
+      { id: 'opens', read: ['staff'], ownRead: PUBLIC },
+      { id: 'staff-only', read: ['staff'], ownRead: ['staff'] },
+      { id: 'reordered', read: ['public', 'staff', 'idir'], ownRead: PUBLIC }
+    ], PUBLIC);
+
+    assert.deepStrictEqual(markedIds(ops), ['opens']);
+    assert.strictEqual(result.flagged, 1);
+  });
+
+  await t.test('closing a project marks the rows that narrow and no others', async (tt) => {
+    const { ops, result } = await cascade(tt, [
+      { id: 'closes', read: PUBLIC, ownRead: PUBLIC },
+      { id: 'staff-only', read: ['staff'], ownRead: ['staff'] }
+    ], ['staff']);
+
+    assert.deepStrictEqual(markedIds(ops), ['closes']);
+    assert.strictEqual(result.flagged, 1);
+  });
+
+  await t.test('an unscanned upload takes the new ACL and no mark', async (tt) => {
+    const { ops, result } = await cascade(tt, [
+      { id: 'pending', read: PUBLIC, ownRead: PUBLIC, scanStatus: 'pending' },
+      { id: 'clean', read: PUBLIC, ownRead: PUBLIC, scanStatus: 'clean' }
+    ], ['staff']);
+
+    assert.deepStrictEqual(opValue(ops[0], '/read'), ['staff']);
+    assert.deepStrictEqual(markedIds(ops), ['clean']);
+    assert.strictEqual(result.flagged, 1);
+  });
+
+  await t.test('a row already marked gets a later token, so the older walk cannot clear it', async (tt) => {
+    tt.mock.timers.enable({ apis: ['Date'], now: Date.parse(EARLIER) });
+    const { ops } = await cascade(tt,
+      [{ id: 'd1', read: PUBLIC, ownRead: PUBLIC, parentFieldsPendingAt: EARLIER }], ['staff']);
+
+    assert.strictEqual(opValue(ops[0], '/parentFieldsPendingAt'), '2026-01-01T00:00:00.001Z');
+  });
+
+  await t.test('the row read leaves sealed rows out and selects what the mark is decided on', async (tt) => {
+    harness(tt, []);
+    await documents.setAclForProject(systemAccess(), '207', PUBLIC);
+
+    const [, { query }] = cosmos.query.mock.calls[0].arguments;
+    assert.match(query, /NOT ARRAY_CONTAINS\(c\.read, 'compliance'\)/);
+    // Without `_etag` the patches are unguarded; without `scanStatus` every row looks scanned; without
+    // the token a raise can repeat the stored one.
+    assert.match(query, /^SELECT [^()]*\bc\._etag\b[^()]* FROM c /);
+    assert.match(query, /^SELECT [^()]*\bc\.scanStatus\b[^()]* FROM c /);
+    assert.match(query, /^SELECT [^()]*\bc\.parentFieldsPendingAt\b[^()]* FROM c /);
   });
 });

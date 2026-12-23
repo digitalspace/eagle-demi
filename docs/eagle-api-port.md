@@ -54,13 +54,13 @@ Business rules measured 2026-10-14 against eagle-api `origin/develop` and eagle-
 | F7 | Flip: users | `controllers/nosql/user.js`, eagle-admin `user.service.ts` | 7 | - | DEMI half built (c9b2a878); eagle-admin half (PR 1000), on test in v2.5.42; flip live on test, not on prod |
 | F8 | Flip: extensions | `ownership/project.js`, eagle-admin `project.service.ts` | 8, F1 | - | DEMI half built (fe41a6aa); eagle-admin half (PRs 1006, 1007), on test in v2.5.42; flip live on test, not on prod |
 | F9 | Flip: project writes | `controllers/nosql/project.js`, eagle-admin `project.service.ts` | 9, F4 | - | DEMI half built (8e724347, f30f6b8e, 5ceb0912); eagle-admin half (PRs 1006, 1008 to 1010), on test in v2.5.42; flip live on test, not on prod |
-| F10 | Flip: documents | document mirror, eagle-admin `document.service.ts` and components | FS, A0 | - | todo |
+| F10 | Flip: documents | document mirror, eagle-admin `document.service.ts` and components | FS, A0 | - | in progress (feat-port-f10-takeover) |
 | F11 | Flip: CAC | `ownership/project.js` (`DEMI_ONLY_FIELDS`) | 11, F8 | - | done (530bf0cc); no sync-out: neither eagle-public line reads the CAC fields, so no eagle-api write path |
 | R1 | Retire in eagle-api: dead handlers | topic, vc, materialized-view refresh, `/public/comment`, `/public/document`, `/task`, `listJobs`, `login` | none | - | done (eagle-api 681b483): topic, vc, `GET /jobs` list removed; `protectedRefresh`, `/task`, `/public/comment`, `/public/document` gone; `login` kept (eagle-admin local login when Keycloak is off) |
 | R2 | Retire in eagle-api: per object | the write methods listed under "Retire in eagle-api" | the object's Flip live on test (retire tag: live on prod) | - | todo |
 | R3 | Retire in DEMI: mirror lines | mirror lines and each kind's `upsertFromEagle`; drop the two `scripts/` layering exemptions | the kind's Flip live on prod | - | todo |
 
-Deployed state (measured 2026-11-05): eagle-admin v2.5.42 (PRs 1000 to 1013) runs on test, and prod runs v2.5.32. The staging API workflow deployed eagle-demi 0f260317, which holds every DEMI half above, to test. A flip is live on test when both halves run there.
+A flip is live on test when both halves run there.
 
 ### Decisions
 
@@ -135,7 +135,7 @@ Each ported route's entry also carries a role column, which the test checks agai
 - `src/sync-out/kinds.js` maps each kind to its repository and the names of the consumers that send it; `HOOKS` in `src/sync-out/reconcile.js` holds each kind's reconcile hook. Seven kinds are registered: `comment`, `commentPeriod`, `document`, `notification`, `organization`, `project` and `update`. The `reconcileEngage` timer in `api/index.js` runs every kind's hook on `RECONCILE_ENGAGE_SCHEDULE`.
 - Every kind reconciles through the pending hook in `src/sync-out/pending.js`. The hook lists the kind's rows holding a version a consumer has not sent, a send claim (`creating`) whose lease lapsed included.
 - `commentPeriod` first runs the ENGAGE checks in `src/scripts/reconcile-engage.js`, then the pending hook, which alone sees DEMI-native periods. When the ENGAGE pass throws, the hook logs an error and runs the pending pass anyway. A row both passes queue gets two messages; the worker skips the second as current, so the row is sent once.
-- With `{ repair: true }` the hook queues each again as a repair message of that kind (`node src/scripts/sync-out-pending.js --kind document --repair`, which runs the kind's hook, so `--kind commentPeriod` runs the ENGAGE checks too). The timer only lists them.
+- With `{ repair: true }` the hook queues each again as a repair message of that kind (`sync-out-pending.js --kind document --repair`, which runs the kind's hook, so `--kind commentPeriod` runs the ENGAGE checks too). The timer only lists them. From the devbox the command needs settings exported with it, and `--id` limits it to chosen rows: see [Queue named rows again](#queue-named-rows-again).
 - Every kind has a consumer named `eagle`, so `index.js` keeps a consumer list per kind and a message finds its consumer through its `kind`.
 - Each kind except `commentPeriod` sends only when `SYNC_OUT_EAGLE_ENABLED` and its own switch are both `true`. Every switch is off by default.
 
@@ -149,15 +149,33 @@ Each ported route's entry also carries a role column, which the test checks agai
 | `project` | `src/sync-out/eagle-project.js` | `SYNC_OUT_EAGLE_PROJECT_ENABLED` | rows made by `POST /projects` (`isNativeProject`), and rows DEMI owns (`demiOwnedAt`) that hold an `eagleId`, which get a PUT and never a POST |
 | `update` | `src/sync-out/eagle-update.js` | `SYNC_OUT_EAGLE_UPDATE_ENABLED` | rows with `sourceSystem: 'demi'` |
 
-- The document consumer PUTs a row whose `eagleId` was linked by staff, or whose create has landed, then calls publish or unpublish only when the public level changed. A minted row whose create has not landed is POSTed again.
+- The document consumer PUTs a row whose `eagleId` was linked by staff, or whose create has landed. A minted row whose create has not landed is POSTed again.
 - A document with no `eagleId` is POSTed to eagle-api's `POST /document/stored` under a minted id, as JSON, only when `SYNC_OUT_EAGLE_NATIVE_ENABLED` is `true`. The body holds the PUT fields plus `project`, `internalURL`, `documentFileName`, `internalExt` and `passedAVCheck`. eagle-api points its record at the object DEMI stored, so no bytes are sent.
-- `documentFileName` is the row's `displayName`, else the `s3Key` file name. `internalExt` is `fileExt`, else the `s3Key` extension. A row with no `s3Key`, or no type in `fileExt` or the `s3Key`, makes no call and fails.
+- The create body holds the row's `documentSource` when it is set. A blank, `null` or absent source sends no key. eagle-api's PUT ignores the field, so the create is its only send.
+- eagle-api answers 400 for an unknown source, a source that does not fit the parent, or a notification parent with no source.
+- A document under a notification also sends its `documentAuthor`, because eagle-api's PUT ignores the field and cannot add it later. A comment attachment sends none, because there the field holds the commenter's name.
+- `documentFileName` is the row's `documentFileName`, else its `displayName`, else the `s3Key` file name. `internalExt` is `fileExt`, else the `s3Key` extension. A row with no `s3Key`, or no type in `fileExt` or the `s3Key`, makes no call and fails.
 - The create body never holds `edrmsRecordNumber`, because eagle-api's unique sparse index on it would collide on two empty strings.
 - A document's parent must be in Eagle first. A notification parent wins over a project, as on intake (`parentOf`), and resolves as an Update's does. A parent whose Eagle id sync-out minted counts once its own create recorded `sentVersion`.
 - A parent not yet in Eagle stops the send before its claim, and the engine retries. A project parent logs the warn line `parent project <id> not yet in Eagle`; that covers a missing parent, a native parent with no `eagleId`, and a minted parent whose create has not landed. A notification parent logs `document <id> waits:` with what it waits on.
 - A Track parent with no `eagleId` stops the send with the error line `has no eagleId, nothing sent`.
-- After a create, or the PUT that follows a 409, the consumer moves Eagle's copy to the row's level. It reads the level from the echo, else from eagle-api.
+- The project, organization and document consumers read Eagle's level from the saved record. That is the PUT answer, or the POST answer after a create, or the answer to the PUT that follows a 409 or a POST answer with no `_id`. A document send makes no GET.
+- The project and organization consumers call publish or unpublish when the saved record's public level differs from DEMI's `read`, and when the answer holds no `read` list.
+- The document consumer calls publish or unpublish when the saved record's level differs from the document's own level. It also calls them when `eaoStatus` is `Published` or `Rejected` and matches that level. It calls feature or unfeature only when the saved `isFeatured` differs.
+- A document answer with no `read` list fails the send, because an unpublish it did not need would mark the record `Rejected`. `sentVersion` does not move. The engine retries, then marks the row failed and moves the message to the poison queue.
 - Intake release (`src/intake/handler.js`) calls `enqueueQuietly` after the write. A comment period DELETE queues only the deleted row it keeps for a period with an `eagleId` (see Comment periods); a hard delete queues nothing. The document pending hook also lists DEMI documents never recorded as sent that have no `eagleId` or one sync-out minted.
+- A staff write to an Eagle document takes the row over. `PUT /documents/:id`, `PUT /documents/:id/level` (and its `/published` alias) and `DELETE /documents/:id` set `sourceSystem: 'demi'`, raise `syncVersion` by 1 and set `levelThreeReleasedAt` to null. The log line is `[Document Controller] document <id> taken over from Eagle`.
+- The sync-out switches gate sending only. A save made while `SYNC_OUT_EAGLE_DOCUMENT_ENABLED` is off still takes the row over, and its version stays owed for the pending hook. Eagle's later push to a taken-over row writes only `sources.eagle` and the `eagleDeleted` mark.
+- The consumer sends the document's own level: `ownRead` when it is an array, else `read`. `read` is lower than that while the project is closed, and eagle-api hides the child itself.
+- `eaoStatus`: a level move writes `Published` for level 4 and `Rejected` for any request for level 1 to 3, even when `read` does not change. The consumer carries these two only on eagle-api's publish and unpublish calls, because the PUT would set `read` from them. Other `eaoStatus` values go in the PUT body.
+- A `Rejected` row that is not public always gets the unpublish call, because that call marks Eagle's copy `Rejected`. A `Published` public row gets the publish call again for the same reason, so Eagle's `eaoStatus` matches even when its level was right.
+- Only a 404 on the PUT shows Eagle holds nothing. A row with a minted id then fails, and any other row is skipped with the warn line `Eagle has no <id>, not sent`.
+- A deleted row targets "not public, not featured", so a staff delete of an Eagle document unpublishes Eagle's copy. A deleted row whose minted id has no recorded create is sent only to narrow; when Eagle holds nothing under the id, the send answers `held`.
+- A sealed document (`heldSealed`: level 0 with DEMI's seal) with no confirmed Eagle copy is held and never created in Eagle. One with a confirmed copy is still sent, so that copy is narrowed. A held row logs a warn line when it holds an `eagleId` from a create never recorded.
+- The seed (`buildBatch` in `src/seed/document-write.js`) skips an Eagle document when a DEMI-owned row names its id as `id` or `eagleId`, under any project. It would otherwise overwrite the staff saves or add a second, Eagle-owned row. The run reports these as `demiOwned`.
+- The seed also leaves every sealed document (`read` holds `compliance`) as stored, whoever owns it, and reports the Eagle-owned ones as `sealedKept`. It reads only their ids. An Eagle push still reopens a level-0 row with no `sealedAt`, so re-push the document to repair one.
+- The nightly reconcile reads every DEMI-owned document and counts it as the copy of its `eagleId`, so Eagle's record is not `eagleOnly`. An owned row stays out of `aclMismatch`, because DEMI sets its read.
+- `src/scripts/sync-out-first-send.js` shows what the next send of each owed row does in Eagle. Run it before a kind's switch goes on (see "List the first sends").
 - The organization consumer PUTs a row that holds an `eagleId`. Eagle answers an unknown organization with 200 and a `null` body, which leads to a POST of the same id.
 - The project consumer PUTs an Eagle id it minted itself (`syncOut.eagle.mintedId`), and the Eagle id of a row DEMI owns. A DEMI-created project linked by staff to an Eagle project that already existed is skipped with the warn line `which sync-out did not create; not sent`, because Eagle staff own that project.
 - An unknown project answers the PUT with 404, which leads to a POST of the same id. A row DEMI owns is never created in Eagle: it is logged as `Eagle has no project ... for DEMI-owned ...` and skipped.
@@ -184,7 +202,6 @@ Each ported route's entry also carries a role column, which the test checks agai
 - A notification, Update or comment taken over from Eagle holds an id sync-out did not mint. When its PUT finds no record, the send is skipped with a warn line and not POSTed.
 - eagle-api's POST does not copy `submittedCAC`, so the create of a comment with `submittedCAC: true` ends with a PUT.
 - eagle-api's POST numbers each comment from its period's `commentIdCount`, and the echo copies that `commentId` onto the DEMI row. Until the echo lands, DEMI's own number from `nextCommentId` can be one Eagle already gave another comment.
-- After a PUT, the organization and project consumers call publish or unpublish when Eagle's copy sits at another level than the row.
 - eagle-api publishes every new organization, so a staff-only organization's create ends with an unpublish call.
 - eagle-api stores every new project staff-only, so a public project's create ends with a publish call. A failed publish is made by the next delivery's level check.
 - An organization POST is refused when the minted id already names an Eagle-owned DEMI row: the mirror reads by id first, so that row would take every echo.
@@ -197,6 +214,7 @@ Each ported route's entry also carries a role column, which the test checks agai
 - The Eagle mirror keeps a DEMI-created row when eagle-api pushes the record under the row's `eagleId`, and makes no second row. Organizations (`controllers/nosql/organization.js`), notifications (`controllers/nosql/notification.js`) and Updates (`controllers/nosql/update.js`) take only `sources.eagle`, through `upsertKeepingDemiRows` in `domain/eagle-push.js`.
 - Comments (`controllers/nosql/comment.js`) take `sources.eagle` and Eagle's `commentId` the same way, and a comment echo finds a DEMI or ENGAGE period by its `eagleId`. Comment periods (`controllers/nosql/comment-period.js`) take the Eagle staff fields except the ones DEMI writes.
 - Users (`controllers/nosql/user.js`) keep a DEMI-owned row the same way, after the secrets are dropped.
+- A notification created in DEMI is stored under its own id. `admitParent` finds it by its Eagle id when no project or notification holds that id. A record Eagle files under it is admitted.
 - The echo of a DEMI-created or DEMI-owned Update sends no eagle-notify mail. The `announceUpdates` timer mails its publish and its withdrawal, as it does for any due row.
 - The nightly reconcile counts an Eagle notification or Update that a DEMI row names by `eagleId` as that row's copy, not as `eagleOnly`.
 - A project made by `POST /projects` (no `sources.track`) gets its `eagleId` from a staff `PUT` or from sync-out, and the next Eagle push for that id lands on it (`mergeEaglePush` in `controllers/nosql/project.js`). DEMI owns its id, `sourceSystem`, `trackProjectId`, `centroid`, `createdAt` and Track-owned fields, empty ones included, except `proponentName` and `isActive`, which follow Eagle's `proponentId` and `activeStatus`; Eagle fills the other fields. `syncOut` and `syncVersion` stay as they were.
@@ -204,15 +222,163 @@ Each ported route's entry also carries a role column, which the test checks agai
 - `test/sync-out/sync-out.test.js`, `eagle-organization.test.js`, `eagle-project.test.js`, `eagle-document.test.js`, `eagle-notification.test.js`, `eagle-update.test.js` and `eagle-comment.test.js` hold the echo tests. Each runs a sync-out send (a create, or a document PUT) and eagle-api's echo through the mirror, answered 2xx, with the DEMI fields and `syncVersion` unchanged and no second send.
 - Comment periods and documents created in DEMI are sent only when `SYNC_OUT_EAGLE_NATIVE_ENABLED` is `true`. Sync-out POSTs them under an id it mints and stores as `eagleId`. A 409 means an earlier POST landed, so it PUTs instead.
 - The switch also stops queued and retried sends. Turn it on only when eagle-api's POST keeps the `_id` DEMI sends and answers a duplicate `_id` with 409. With `SYNC_OUT_EAGLE_DOCUMENT_ENABLED` on, it also needs eagle-api's `POST /document/stored` deployed, or every document create fails.
-- `SYNC_OUT_EAGLE_NOTIFICATION_ENABLED` stays `false` until eagle-api on test answers a duplicate `_id` on `POST /projectNotification` with 409. On a 400 a retried create fails instead of falling through to the PUT.
-- `SYNC_OUT_EAGLE_UPDATE_ENABLED` stays `false` until eagle-api on test answers a duplicate `_id` on `POST /recentActivity` with 409, for the same reason.
-- `SYNC_OUT_EAGLE_COMMENT_ENABLED` is `false` on every environment. Turn it on only where the deployed eagle-api keeps the `_id` DEMI sends on `POST /comment` and answers a duplicate with 409 (eagle-api develop e1e4a6a or later). An older build stores a new id, so every create ends as a stray.
+- `SYNC_OUT_EAGLE_NOTIFICATION_ENABLED` is `true` on test and `false` on prod. Turn it on only where eagle-api answers a duplicate `_id` on `POST /projectNotification` with 409. On a 400 a retried create fails instead of falling through to the PUT.
+- `SYNC_OUT_EAGLE_UPDATE_ENABLED` is `true` on test and `false` on prod. Turn it on only where eagle-api answers a duplicate `_id` on `POST /recentActivity` with 409, for the same reason.
+- `SYNC_OUT_EAGLE_COMMENT_ENABLED` is `true` on test and `false` on prod. Turn it on only where the deployed eagle-api keeps the `_id` DEMI sends on `POST /comment` and answers a duplicate with 409 (eagle-api develop e1e4a6a or later). An older build stores a new id, so every create ends as a stray.
 - If eagle-api stores a native row under another id, the row gets `syncOut.eagle.strayEagleId` and the error line `not re-keyed`. Sync-out then sends nothing for that row. To clear it:
   1. For a staff-only organization, check that the stray is unpublished in Eagle. Sync-out unpublishes it before it stops; the error line `stray Eagle id ... not cleaned up` means that call failed.
   2. Delete the Eagle record `strayEagleId` through eagle-api.
   3. Delete the DEMI row its echo created: id `strayEagleId`, or `eagle-<strayEagleId>` for a project. The error line names it.
   4. Remove `strayEagleId` from the DEMI row and queue the row again. The next delivery POSTs the row's own `eagleId`.
 - If `strayEagleId` is `null`, eagle-api answered without an id and the error line reads `stored the period under an unknown id` (or the organization or project). In eagle-admin, find the record for step 2: a period by its project and dates, an organization or project by its name. Step 3 does not apply.
+
+#### List the first sends
+
+`src/scripts/sync-out-first-send.js` shows what the next send of each owed row does in Eagle. It runs each kind's real sender with every write blocked and answered from Eagle's live record, so it writes nothing. It reads Eagle through `/search?dataset=Item`, because eagle-api has no GET by id for Updates or notifications.
+
+| Option | Effect |
+|---|---|
+| `--kind <kind>` | One kind: `comment`, `commentPeriod`, `document`, `notification`, `organization`, `project` or `update`. Default: all seven. |
+| `--eagle-notification-documents` | Set it when the deployed eagle-api accepts a notification as a document's parent and stores the sent `documentSource`. With it, a document stores its sent source. One with an unknown source, a source that does not fit its parent, or no source under a notification is `would-fail`. Without it a document under a notification is `would-fail`, and one under a project stores a blank source. |
+| `--json` | Prints one JSON array on stdout, one entry per kind. |
+| `--help` | Prints the usage and exits 0. |
+
+It needs `EAGLE_PROTECTED_API_BASE`, `EAGLE_KC_CLIENT_ID`, `EAGLE_KC_CLIENT_SECRET` and the `KEYCLOAK_URL` of the same environment. Without `KEYCLOAK_URL`, config falls back to the dev realm. Comment periods also need `EAGLE_ENGAGE_MILESTONE`.
+
+The script exits 1 when a setting is missing, and when any row is in `failed`.
+
+Each row lands in one class:
+
+| Class | Meaning |
+|---|---|
+| `would-publish` | The send makes a staff-only Eagle record public. |
+| `would-unpublish` | The send makes a public Eagle record staff-only. |
+| `would-create` | Eagle holds no record, and the send creates one. |
+| `would-change` | The level stays. The send changes fields or has side effects. |
+| `no-change` | The send changes nothing. |
+| `would-hold` | The sender answers `held`, and the version stays owed. `waitsFor` names the records it waits for. |
+| `would-fail` | The send fails, or eagle-api refuses it. `reason` says why. |
+| `would-skip` | The sender skips the row and records its version as sent. |
+| `absent or not readable by the sync-out client` | The row holds an Eagle id, and the client finds no record. The entry gives `demiLevel`, `ifAbsent` (the class if Eagle holds nothing) and `sends`. |
+| `failed` | The row was not checked, and the script exits 1. |
+
+Entries carry these fields where they apply:
+
+| Field | Content |
+|---|---|
+| `changes` | Each field the send changes, with its old and new value. |
+| `eagleKeeps` | Fields where eagle-api ignores DEMI's value, so Eagle ends with another one. |
+| `levelNotSent` | DEMI asks for one level and Eagle ends at the other. It should not appear for projects, organizations and documents. |
+| `doneBeforeFailure` | What the send already did to Eagle before it failed or held. |
+| `waitsFor` | The records a held send waits for. |
+| `sideEffects` | What else the send moves, such as Update images or the rows queued after it. |
+
+- Documents Eagle owns that DEMI holds down (`levelHeldAt`), a released one included, are checked against Eagle's current level. The next staff write takes such a row over and sends DEMI's level. Its entry carries `notTakenOver`.
+- Sealed documents are only counted, under `sealed`. Their DEMI and Eagle ids print as `[sealed]`, wherever another entry names them.
+- It does not find another document in the project that points at the same file, to which eagle-api answers 409. It does not replay eagle-api's text checks on an Update.
+- Read every `would-publish`, `would-unpublish` and `levelNotSent` entry before a kind's switch goes on.
+
+#### Queue named rows again
+
+`src/scripts/sync-out-pending.js --repair` queues every pending row of a kind. A repeatable `--id <row id>` limits it to the rows named.
+
+```
+scripts/demi-devbox.sh run --env <env> -- 'AzureWebJobsStorage__accountName=<account> SYNC_OUT_QUEUE=<queue> SYNC_OUT_EAGLE_ENABLED=true SYNC_OUT_EAGLE_PROJECT_ENABLED=true node src/scripts/sync-out-pending.js --kind project --repair --id <id> --id <id>'
+```
+
+- An id that is not on the pending list fails the run before anything is queued, and the error names it.
+- `--id` with no value is refused, because dropping it would repair every row.
+- `--id` without `--repair` queues nothing. It fails when a named row is not pending, so it works as a check before the send.
+- `--kind commentPeriod` refuses `--id`, because its ENGAGE checks queue rows of their own.
+- With the kind's switch off, the chosen rows are reported as failed and nothing is queued.
+
+The devbox run sets none of the settings in the command. `<account>` is the API's storage account, and `<queue>` its `SYNC_OUT_QUEUE`. A kind other than `project` needs its own switch (see the kind table under Sync-out), and rows with no Eagle id need `SYNC_OUT_EAGLE_NATIVE_ENABLED=true`.
+
+Queued is not sent. The worker drops the message while its own switch for the kind is off, and the row stays pending.
+
+#### Release taken-over documents to Eagle
+
+`src/scripts/release-document-takeover.js` returns documents DEMI took over to Eagle's ownership, so eagle-api can be the writer again. It keeps every level Eagle cannot hold. It works on rows whose `id` equals their `eagleId`; documents DEMI created are never touched.
+
+1. Check that nothing is owed. If it lists rows, run it again with `--repair` and wait for the send:
+   ```
+   scripts/demi-devbox.sh run --env <env> -- 'node src/scripts/sync-out-pending.js --kind document'
+   ```
+2. Dry run. It lists each row with its class and writes nothing:
+   ```
+   scripts/demi-devbox.sh run --env <env> -- 'node src/scripts/release-document-takeover.js'
+   ```
+3. Release. Use an unused prefix under `/home/demi`, because only `/home` survives a devbox stop:
+   ```
+   scripts/demi-devbox.sh run --env <env> -- 'node src/scripts/release-document-takeover.js --live --out /home/demi/<prefix>'
+   ```
+4. Copy `<prefix>.ids` into the eagle-api pod, for example to `/tmp/<prefix>.ids`. Run the re-push as a dry run, then with `--live`. It rebuilds each row from Eagle's record with its labels:
+   ```
+   oc --context <context> -n <namespace> exec deploy/eagle-api -- node scripts/demi-repush.js --kind document --ids-file /tmp/<prefix>.ids
+   oc --context <context> -n <namespace> exec deploy/eagle-api -- node scripts/demi-repush.js --kind document --ids-file /tmp/<prefix>.ids --live
+   ```
+5. Verify. Exit 1 means a row is listed:
+   ```
+   scripts/demi-devbox.sh run --env <env> -- 'node src/scripts/release-document-takeover.js --verify --release-file /home/demi/<prefix>.release.json'
+   ```
+
+A release sets `sourceSystem: 'eagle'` and drops `sources`. In `syncOut.eagle` it drops the send state (`published`, `featured`, `status`, `claim`, `claimedAt`, `error`, `failedAt`, `failedVersion`, `eagleDeleted`) and keeps `sentVersion`, `sentAt` and `droppedIds`. `<prefix>.ids` holds one id per line for the re-push. `<prefix>.release.json` records each released row and its hold, and `--verify` reads it.
+
+Each row gets the first class that matches:
+
+| Class | Row state | What happens |
+|---|---|---|
+| `kept: sealed` | own read holds `compliance` | nothing; an Eagle push never reopens a row DEMI owns |
+| `kept: deleted in DEMI` | deleted in DEMI, not in Eagle | nothing; it stays owned and flagged |
+| `refused: not sent` | send claim open, or `sentVersion` differs from `syncVersion` | nothing |
+| `refused: no echo yet` | sent, but no `sources.eagle` yet | nothing |
+| `released: deleted in Eagle` | Eagle deleted it | stored deleted and capped at staff; not in `.ids` |
+| `released: hold kept (team)` | level 1 with `team` | released, hold kept or stamped with the reason `release: level Eagle cannot hold` |
+| `released: hold kept (idir)` | level 3 | the same, and `levelThreeReleasedAt` is set, so the re-push keeps level 3 |
+| `refused: Eagle level differs` | own read not the same access as Eagle's. A held level-2 row is the exception: with an eagle-admin hold it is refused only when Eagle's copy is public or IDIR; with any other hold it is not refused when Eagle's copy has no ladder token and no privileged name | nothing |
+| `released` | no hold, or a hold with an eagle-admin reason; also a level-2 row with an eagle-admin hold whose Eagle copy is neither public nor IDIR | released; that hold is dropped |
+| `released: hold kept (takedown)` | any other hold, or a hold with no reason; also a level-2 row with such a hold whose Eagle copy has no ladder token and no privileged name, as old imported documents keep their project roles after an unpublish | released; the hold stays |
+| `refused: row changed during the run` | the row moved while the script ran | nothing |
+
+Own level is `ownRead`, else `read`. Eagle's level is what the re-push rebuilds from `sources.eagle.read`. A takedown hold survives release, so a later publish in Eagle cannot open the document.
+
+The re-push keeps a held level when Eagle's copy has no ladder token and no privileged name.
+
+Only the reasons `Unpublished in eagle-admin` and `Comment attachment rejected` drop a hold. They are eagle-admin's own reasons, and a takedown must never use either.
+
+- `refused: not sent`: run `sync-out-pending.js --kind document --repair` as in [Queue named rows again](#queue-named-rows-again), with `SYNC_OUT_EAGLE_ENABLED=true` and `SYNC_OUT_EAGLE_DOCUMENT_ENABLED=true`. Wait for the send, and run the release again.
+- `refused: no echo yet` and `refused: Eagle level differs`: the row is already sent, so `--repair` queues nothing. Save the document in DEMI, which raises the version and sends it again, or re-push its id from the eagle-api pod while DEMI still owns the row, which refreshes only `sources.eagle`. Then run the release again.
+- `refused: row changed during the run`: run the release again with an unused prefix.
+- A document deleted in Eagle and edited later in DEMI stays `refused: not sent` and stays owned.
+- If nothing but `released: deleted in Eagle` rows were released, `.ids` is empty and `demi-repush.js` refuses it; skip step 4.
+- Both files are updated after each row. A write error stops the run and names the row to check by hand; run again with an unused prefix. Keep both files until verify passes, because a later run cannot list released rows.
+- Exit codes: 0 done, 1 `--verify` listed a row, 2 error. Refused rows do not change the exit code, so read the summary line.
+
+Rollbacks, by piece:
+
+- Sync-out switches off: supported at any time. Saves still take rows over, and the versions stay owed. After the switch is back on, `sync-out-pending.js --kind <kind> --repair` sends them, run as in [Queue named rows again](#queue-named-rows-again) with that kind's switches; the timer only lists them.
+- eagle-admin back to a tag that writes documents through eagle-api: supported with the steps below. The release runs before that tag is deployed, so no eagle-api write lands on a row DEMI owns.
+  1. Document sync-out is on and `sync-out-pending.js --kind document` lists nothing. If it lists rows, run it with `--repair` as in [Queue named rows again](#queue-named-rows-again) and wait.
+  2. Run the dry run, then the live release (release steps 2 and 3). Keep `<prefix>.ids`, `<prefix>.release.json` and the dry-run listing.
+  3. Run the re-push (release step 4).
+  4. Run `--verify` (release step 5). It must list nothing before the older eagle-admin is deployed.
+  5. Run the dry run (release step 2) again. It must list no `refused:` row, because `--verify` does not show refused rows and they do not change the exit code.
+     - Retry a refused row once with the remedies above. If it is still refused, stop and raise it with the DEMI owner before the deploy.
+     - One refusal does not stop the deploy: a document Eagle does not hold. Its PUT answers 404, sync-out records the version as sent and logs `Eagle has no <eagleId>, not sent`.
+     - That row stays `refused: no echo yet`, because a new save sends it to the same 404 and a re-push has no Eagle record to push. It stays DEMI-owned; list it for the DEMI owner.
+     - A test environment seeded from another Eagle can show such rows.
+     - Skipping this step leaves such a row owned by DEMI. Edits made to it in the older eagle-admin then land in Eagle and do not show in DEMI.
+  6. Deploy the older eagle-admin tag.
+  7. Run the dry run again. A browser still on the newer eagle-admin between steps 2 and 6 may have taken a row over again. Once sync-out has sent such a row, repeat steps 2 to 5 for it with an unused prefix.
+- A save made before step 2 is sent before the release. A save by the older eagle-admin after step 6 lands in Eagle and reaches DEMI through the normal push, capped by any kept hold.
+- DEMI back to a build without document take-over: supported only after the eagle-admin rollback has finished. Roll forward instead. While an eagle-admin that writes documents to DEMI is live, the older build:
+  - answers a delete of an Eagle document with 409;
+  - refuses a publish above a closed project with 409;
+  - opens a sysadmin-only document to staff on a level-2 request;
+  - lets Eagle's next push overwrite DEMI's edits;
+  - has no level-3 hold rule.
+- eagle-edge: while an eagle-admin that writes documents to DEMI is live, the edge write list `demiApiWritePrefixes` must hold `/demi/api/documents/`. Without the entry Front Door refuses the write and the caller gets a 404. The list is append only.
+- Rows deleted in DEMI, sealed rows, held `team` and `idir` rows and takedown holds stay with DEMI after a release. Raising one needs DEMI's level route.
 
 `test/sync-out-triggers.test.js` sits at the test root beside `test/sync-out/sync-out.test.js`.
 
@@ -324,10 +490,10 @@ Business rules (eagle-api `api/controllers/commentperiod.js`):
 
 Decisions:
 - PUT ignores `read` and `isPublished` from the body, from which eagle-api recomputes `read`. Visibility moves only through publish and unpublish, per "Where authorization lives" above.
-- A staff write to an ENGAGE period (`sourceSystem: 'engage'`) is a 409, `conflict` in `controllers/native/write.js`. The refusal comes from the row's state, not the caller's role, as with the document level change.
+- A staff write to an ENGAGE period (`sourceSystem: 'engage'`) is a 409, `conflict` in `controllers/native/write.js`. The refusal comes from the row's state, not the caller's role.
 - Publish does not change the comments' own ACL, as in eagle-api. It re-derives their stored `read` from the period's through `comments.setAclForPeriod`, as the Eagle mirror does on every eagle-api publish (`cascadeToComments`).
 - Without that cascade, comments of an unpublished period stay readable through `/search?dataset=Comment`. A failed cascade answers 500 and the period stays written; a retry runs the cascade again.
-- Publishing above the project's level is a 409, as for documents, rather than a silent cap.
+- Publishing above the project's level is a 409, rather than a silent cap.
 - Ownership: a DEMI update, publish, unpublish or delete of an Eagle-mirrored period sets `sourceSystem: 'demi'` and stores the period's own read in `sources.demi.read`. The project ACL cascade derives the row from that read, and the stored read stays capped under the project's.
 - Eagle push onto a DEMI-owned period (`eagleOwnedOnto` in `controllers/nosql/comment-period.js`): 200, and only `eagleId`, `sources.eagle`, Eagle's staff-side fields other than `metURLAdmin`, `milestone` and `dateUpdated`, and a higher `commentIdCount` change. Fields DEMI writes stay as DEMI wrote them.
 - Before sync-out first sends a taken-over period, an Eagle publish, unpublish or delete echo applies to it and raises `syncVersion` (`takenOverUnsent`, `echoedRead`). Only eagle-api writes produce an echo. After the first send, echoes change none of them.
@@ -368,10 +534,11 @@ Decisions:
 - Ownership: a DEMI update or status change of an Eagle-mirrored comment sets `sourceSystem: 'demi'` and stores the comment's own read in `sources.demi.read`: the Eagle copy's read, else the read its status gives. A missing `eaoStatus` becomes `Pending`.
 - Eagle push onto a DEMI-owned comment (`upsertKeepingDemiRows` in `controllers/nosql/comment.js`): 200, and only `eagleId`, `sources.eagle` and Eagle's `commentId` change. Text, status and read stay as DEMI wrote them.
 - The nightly reconcile does not count a taken-over comment as `eagleOnly`, and leaves it out of `aclMismatch`, because DEMI sets its read.
-- Accepted gap: `SYNC_OUT_EAGLE_COMMENT_ENABLED` is `false` on every environment, so a DEMI moderation or a comment created in DEMI never reaches Eagle. Its attachments do, because eagle-admin uploads and publishes them through eagle-api.
+- Accepted gap on prod: `SYNC_OUT_EAGLE_COMMENT_ENABLED` is `true` on test, so a DEMI moderation or a comment created in DEMI reaches Eagle there. On prod it is `false`, so neither reaches Eagle.
+- Attachments do not use the comment switch: a staff level move takes the attachment over, and the document kind sends it. That works on test. On prod `SYNC_OUT_EAGLE_ENABLED` is `false`, so nothing is sent.
 - With the switch on, the queued DEMI row PUTs over newer Eagle edits.
 
-Caller: eagle-admin `CommentService`. `add` uploads attachments to eagle-api, then creates the comment in DEMI with their ids in `documents`. `save` PUTs the comment to DEMI, then publishes each `Published` attachment and unpublishes each `Rejected` one through eagle-api.
+Caller: eagle-admin `CommentService`. `add` uploads attachments to eagle-api, then creates the comment in DEMI with their ids in `documents`. `save` PUTs the comment to DEMI. DEMI moves an attachment on `PUT /documents/:id/level`, level 4 for `Published` and level 2 for `Rejected`, and writes its `eaoStatus` (see Documents).
 
 ### Project groups
 
@@ -417,7 +584,7 @@ Business rules (eagle-api `api/controllers/recentActivity.js`, `api/helpers/upda
 - Publishing with no `publishDate` stamps now, unless the row was already live; a null `publishDate` on PUT keeps the stored one.
 - Create starts unpinned and ignores `_id`, `read`, `notifiedAt` and `pinned`; `notificationName` is kept only on the type `Project Notification Public Comment Period`.
 - Field checks are `updateRules.validate`. A published update's documents must be public (anonymous `documents.listByIdsUnscoped`), except its own uploads, and except on a pin toggle.
-- Image cascade (`src/domain/update-images.js`, eagle-api `updateImages.js`): publishing an update first publishes its own uploads (`documentSource: 'UPDATE'`, same parent), and a failed save reverts them. This runs only when the update's parent-capped read is public. An image never rises above its project, which `setLevel` enforces with a 409; eagle-api has no cap.
+- Image cascade (`src/domain/update-images.js`, eagle-api `updateImages.js`): publishing an update first publishes its own uploads (`documentSource: 'UPDATE'`, same parent), and a failed save reverts them. This runs only when the update's parent-capped read is public. An image never rises above its project: `setLevel` keeps a widen above the project in `ownRead` and caps `read` at the project. eagle-api has no cap.
 - After a save, uploads no published update shows (`updates.listShowingDocuments`) go back to level 2. On a live update that is only the images it dropped; otherwise, and on DELETE, it is all of its images.
 - Each move also corrects the search index and chunks, and is audited as `record.widen` or `record.narrow`. Dark: the next Eagle push of such a document carries Eagle's level, held below a DEMI narrow by `levelHeldAt`.
 - PUT `_etag` is the client's loaded version: a moved row is a 409. A body with neither `status` nor `active` keeps the status.
@@ -431,6 +598,29 @@ Open:
 - `parity-map.js` `recent-activity-top` sorts on `publishDate`; Eagle's pinned-first order needs a second sort key `/updates` does not take.
 
 Caller: eagle-admin `RecentActivityService` in `recent-activity.ts` (`add`, `save`, `togglePin` as a PUT of `pinned`, `archive` as the DELETE, which sets status `archived`).
+
+### Documents
+
+Status: in progress (feat-port-f10-takeover)
+
+Documents are DEMI rows made by intake, the seed, Eagle's push and staff upload. Staff write them through `PUT /documents/:id`, `PUT /documents/:id/level` (`PUT /documents/:id/published` is a deprecated alias) and `DELETE /documents/:id`, all `requireWrite`.
+
+- A staff write takes an Eagle row over, as described under Sync-out. The 409 for a row Eagle holds is gone.
+- `DELETE` flags the document and narrows it to staff. It never purges a row; `?purge=true` is sysadmin only (see `/demi/runbooks/takedown/` "2. Purge the search index"). It needs no parent check, because a delete only narrows.
+- A level move stores the requested level in `ownRead` and writes `eaoStatus`. The route answers 409 only when a widen has a missing parent.
+- A narrow stamps `levelHeldAt` and stores the reason in `levelHeldReason`. An Eagle push can lower a held row but not raise it, and a widen to level 4 clears both. A reason from eagle-admin never replaces another reason on a held row.
+- A request for level 2 or below, on a read with no ladder token such as `['sysadmin']`, whose reason is `Unpublished in eagle-admin` or `Comment attachment rejected`, leaves `read` and `ownRead` as stored and sets `Rejected`. Any other reason widens the read as usual.
+
+A widen above the parent's level answers by parent:
+
+| Parent | Result | What reopens it |
+|---|---|---|
+| Project at or above the level | 200; `read` and `ownRead` hold the level | not capped |
+| Project below the level | 200; `ownRead` holds the level, and `read`, the index entry and the chunks are capped at the project | a project publish through the cascade reopens the row and index entry; the chunks follow through the re-stamp queue, with no second request |
+| Notification | 200; not capped, and every document reader except the file link (`/documents/:id/download`) of a public document hides the row from a caller who cannot read the notification. A hidden notification hides records filed under its DEMI id and under its Eagle id | the notification's own `read` |
+| Missing | 409; a narrow works | none |
+
+The consumer sends `ownRead` in every case, so Eagle's copy is public while eagle-api hides it under a closed parent. Every eagle-admin document screen sits under a project or notification route, so staff cannot reach a document with a missing parent.
 
 ### Project notifications
 
@@ -458,7 +648,7 @@ Decisions:
 - `notificationThresholdValue` must be a number and `centroid` at most two numbers or strings (Number and Mixed array in the model); any key not in the model is a 400.
 - Ownership: a DEMI PUT, publish or unpublish of an Eagle-mirrored notification sets `sourceSystem: 'demi'`. A later Eagle push (`upsertKeepingDemiRows` in `controllers/nosql/notification.js`) changes only `eagleId` and `sources.eagle`, so DEMI's fields stay.
 - The nightly reconcile leaves a DEMI-owned notification out of the ACL check, because DEMI sets its read.
-- Accepted gap: `SYNC_OUT_EAGLE_NOTIFICATION_ENABLED` is `false`, so a DEMI notification write never reaches Eagle. After a DEMI write, a save through eagle-api stays out of the DEMI row (`upsertKeepingDemiRows`).
+- Accepted gap on prod: `SYNC_OUT_EAGLE_NOTIFICATION_ENABLED` is `true` on test, so a DEMI notification write reaches Eagle there. On prod it is `false`, so the write never reaches Eagle. After a DEMI write, a save through eagle-api stays out of the DEMI row (`upsertKeepingDemiRows`).
 
 Questioned:
 - PUT blanks `pcp`, `isMet`, `metURL`, `dateStarted` and `dateCompleted` when the body leaves them out, though eagle-admin's edit form does not send them. DEMI does not port this: the PUT keeps any field the body leaves out, so a save from eagle-admin never blanks the comment-period fields DEMI owns. A field sent empty still goes to its default, and there is no separate endpoint.
@@ -557,13 +747,13 @@ Business rules (eagle-api `api/controllers/cac.js` at `b072e79^`, the last versi
 - Removing a member pulls it and deletes it. In DEMI that is eagle-notify `POST /api/cac/{eagleId}/members/unsubscribe` only; no project field changes.
 - eagle-notify is the member store and never hard-deletes (decision 5). Both calls run before the DEMI write, and a failed call fails it (502). Unset `NOTIFY_API_BASE` or `NOTIFY_API_KEY` fails it closed (503), and a 404 `not_found` on member removal counts as already removed.
 - `GET` and every write answer `projectCAC`, `projectCACPublished` and `cacEmail` only (`bodyOf` in `src/domain/cac.js`). eagle-notify has no list route and DEMI holds no member store.
-- Sign-up is anonymous and unconfirmed in eagle-api. A confirm step belongs in eagle-notify, not here.
+- Sign-up in eagle-api at `b072e79^` is anonymous and unconfirmed. A confirm step belongs in eagle-notify, not here.
 
 Deviations: delete also sets `projectCACPublished` false, so a deleted CAC's `cacEmail` stops showing to the public. Publish refuses with 409 a project with no CAC or no `cacEmail`, and `cacEmail` and `address` must be email addresses. An unknown project is 404, where eagle-api answers 400 on create.
 
-Test use: `demi-kv-test/notify-api-key` holds eagle-notify's host key named `demi`. A direct `POST /projects/145/cac/members/remove` on test returned 200 with a real notify round trip (measured 2026-10-19).
+Test use: `demi-kv-test/notify-api-key` holds eagle-notify's limited function key named `demi`. It opens only `recordEvent`, `cacUnsubscribeMember` and `cacUnsubscribeAll`, and the same value is set on those three functions of `notify-api-test` and `notify-api-fc-test`. The vault answers only through its private endpoint. Its policy refuses a secret without an expiry date or without a content type (`text/plain`).
 
-After a key rotation, the Function App's floating Key Vault reference keeps the old value through a plain restart. Re-save the `NOTIFY_API_KEY` app setting, then restart.
+After a key rotation, the Function App's floating Key Vault reference keeps the old value through a plain restart. Re-save the `NOTIFY_API_KEY` app setting with its same reference: that restarts the app and resolves the new value.
 
 Through Front Door, `/demi/api/*` refuses every method but GET, HEAD and OPTIONS (eagle-edge rule `demiapimethod`). So eagle-admin cannot call the CAC write routes until F11 adds an edge rule.
 
@@ -664,8 +854,9 @@ Decisions:
 - One exception: a re-seed that unlinks a row from its Eagle project drops the Eagle reference fields, and a stamped `phaseHistory` goes with them. No other held field is dropped.
 - A `POST /projects` over a stored row stamps again only fields that are already stamped, and stamps no other field.
 - `src/scripts/backfill-eac-number.js` skips a row whose `eaCertificate` is stamped.
-- A `PUT /projects/:id` that changes an Eagle field takes the project over, and so do `DELETE /projects/:id` and the restore of a project Eagle deleted. An Eagle field is any field only Eagle supplies, such as `sector`, `region`, `eaStatus` and the lead and EPD contacts. On a row with no Track record, `name`, `description`, `projectType`, `abbreviation`, `address`, `proponentName`, `projectState`, `isActive` and `centroid` count too.
-- Sending a stored value back, or changing only `dateAdded`, `dateUpdated`, `tags` or `pins`, takes nothing over. `/level` takes nothing over, so Eagle narrows and eagle-admin edits keep reaching a project DEMI has only re-levelled. A PUT to a deleted project takes nothing over.
+- A `PUT /projects/:id` that changes an Eagle field takes the project over, and so do `PUT /projects/:id/level`, `DELETE /projects/:id` and the restore of a project Eagle deleted. An Eagle field is any field only Eagle supplies, such as `sector`, `region`, `eaStatus` and the lead and EPD contacts. On a row with no Track record, `name`, `description`, `projectType`, `abbreviation`, `address`, `proponentName`, `projectState`, `isActive` and `centroid` count too.
+- Sending a stored value back, or changing only `dateAdded`, `dateUpdated`, `tags` or `pins`, takes nothing over. A PUT to a deleted project takes nothing over.
+- A level move on a project mirrored from Eagle takes it over like a field edit, a same-level call included. The move sets `demiOwnedAt`, raises `syncVersion` and queues the project for sync-out, so later Eagle pushes change only its Eagle copy, apart from the Track fields above. The exceptions in the next line apply to it as to PUT.
 - Two kinds of row are never taken over. One is the `eagle-<id>` twin beside a Track row, because sync-out would send two rows to one Eagle project. The other is a row with no stored Eagle record, because its send would blank Eagle's fields.
 - When the Track sync relinks a Track row to its twin, the Track row takes `demiOwnedAt` from the twin but not its sync-out state, because the Track row was never sent. Once the Track row is saved, the sync strips `demiOwnedAt` and the sync-out state from the twin if the twin is DEMI-owned. The twin row stays.
 - A taken-over row is versioned and queued for sync-out like a DEMI-created one. A PUT that changes `eagleId` on an Eagle-mirrored or owned row answers 409, because sync-out would write this project's values to another Eagle project. `POST /projects` over an owned row answers 409.
@@ -673,7 +864,7 @@ Decisions:
 - eagle-api's PUT clears every field the body leaves out. So the sync-out body takes a field the row lacks from the current block of its Eagle copy. The body carries the `[lng, lat]` centroid mirrored rows store, because eagle-api clears a centroid the PUT leaves out.
 - A `/level` year switch on an owned row keeps Eagle's real year on the row's Eagle copy. Sync-out sees the year move and skips the row with a warn line for as long as the years differ, because Eagle's PUT cannot carry a year. A deleted owned row is not sent.
 - Existing rows get their blocks on their next Eagle push, which sends every block (`demiPush.js`). No DEMI backfill script: DEMI has no other source for the blocks, as the seed feed hoists only the current one. Until a row is re-pushed, a switch to another year is a 409 (no content), never a wrong write.
-- To fill all at once, run eagle-api `scripts/demi-repush.js --kind project --concurrency 1 --ids-file <ids> --state <state> --live --rate 60` from the eagle-api pod with `LOG_LEVEL=info`. Dry run without `--state`, `--live` and `--rate`. The eagle-dev-guides wiki page `Eagle-DEMI-Re-Push-And-Backfill` lists the flags and the ids to remove from the id file first.
+- To fill all at once, run eagle-api `scripts/demi-repush.js --kind project --concurrency 1 --ids-file <ids> --state <state> --live --rate 60` from the eagle-api pod with `LOG_LEVEL=info`. Dry run without `--state`, `--live` and `--rate`. The docs site page `/eagle-api/runbooks/demi-re-push-and-backfill/` lists the flags and the ids to remove from the id file first.
 - Backfill state: every project is re-pushed on test (377 of 377, 0 failed) and prod (365 of 365, 0 failed). Prod leaves out 4 nameless Eagle projects DEMI never held and 1 hidden notification carrying a Track project id.
 - eagle-admin v2.5.35 or later needs DEMI prod on a tag containing 47412c65 and the prod re-push above. Prod meets both from v0.230.0. Without them, project edit pages show the load-failed toast.
 
@@ -705,13 +896,13 @@ A2 (done, eagle-admin #984, 13305c76; `full-project.resolver.ts` reads `GET /pro
 - The `proponent` field stays an id with `proponentId` and `proponentName` beside it. The populated Organization is not on the row, and eagle-admin fetches the proponent organization from DEMI.
 
 Eagle push and a DEMI-set level (`merge/project.js`, `repositories/documents.js`):
-- `setLevel` sets `levelHeldAt` only on a narrow; a widen to level 4 clears it. A held row keeps the lower of Eagle's and its stored `read` on every push, so Eagle can narrow it but not widen it.
-- On a project DEMI does not own, a DEMI publish holds nothing, so the next Eagle push replaces `read` with Eagle's. A DEMI publish of a project Eagle still has private is undone by the next push.
+- `setLevel` sets `levelHeldAt` only on a narrow; a widen to level 4 clears it. A held row DEMI does not own keeps the lower of Eagle's and its stored `read` on every push, so Eagle can narrow it but not widen it. An Eagle read with no ladder token and no privileged name counts as level 2 there, when the stored own read holds a ladder token.
+- On a project `/level` does not take over (the `eagle-<id>` twin, a row with no Eagle record), a DEMI publish holds nothing, so the next Eagle push replaces `read` with Eagle's. A DEMI publish of a project Eagle still has private is undone by the next push.
 - A DEMI-set `legislationYear`, or a DEMI year switch, on such a row is also replaced by the next push (`legislationYear` is in `EAGLE_ONLY_FIELDS` in `ownership/project.js`; the push sends its own `currentLegislationYear`).
 - On an owned project, DEMI holds `read`, `legislationYear` and the current year, and an Eagle push changes none of them. Eagle's level stays in `sources.eagle.read`.
 
-Accepted gaps, latent while project sync-out is off on test and prod:
-- Before `SYNC_OUT_EAGLE_PROJECT_ENABLED` goes on, list the owned rows whose `read` and `sources.eagle.read` differ on publicness. The first send of each publishes or unpublishes the Eagle project. A restored row DEMI deleted while unowned joins that list once an Eagle-field PUT takes it over.
+Accepted gaps, live on test where project sync-out is on, latent on prod where it is off:
+- Before `SYNC_OUT_EAGLE_PROJECT_ENABLED` goes on in an environment, list the owned rows whose `read` and `sources.eagle.read` differ on publicness. The first send of each publishes or unpublishes the Eagle project. A restored row DEMI deleted while unowned joins that list once an Eagle-field PUT takes it over.
 - eagle-admin edits made while DEMI holds a delete are dropped. The next send after a restore carries the values from delete time, so once sync-out is on it reverts Eagle edits made in between.
 - Eagle's own copy of a DEMI-deleted project stays live, because a deleted owned row is not sent.
 - Restoring a project Eagle deleted is DEMI-only. The next send PUTs the project Eagle still holds as deleted.
@@ -808,6 +999,7 @@ Status: dead handlers done (eagle-api 681b483, slice R1); per-object retire todo
 
 Handlers with no caller in any repo (external callers unverified where noted):
 - `cac` admin handlers (`protectedPublishCAC`, `protectedUnPublishCAC`, `protectedCreateCAC`, `protectedCACDelete`, `protectedCACRemoveMember`): removed from eagle-api (b072e79)
+- `PUT /public/project/{projId}/cacRemoveMember` and `POST /public/project/{projId}/cacSignUp`: both public CAC routes removed from eagle-api (cacRemoveMember e10dfa9, cacSignUp a8e5644)
 - `inspection` POSTs: removed from eagle-api (b072e79). `protectedElementItemGet` remains.
 - `materialized-view` `protectedRefresh`: removed from eagle-api (b072e79)
 - `POST /public/comment`, `POST /public/document`: removed from eagle-api (18dc425)

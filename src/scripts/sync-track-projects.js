@@ -319,9 +319,9 @@ function rowWriter({ repo, links, live, now, skipLinkUpkeep, summary, lookup, on
       const inserted = await insert(id, async () => {
         const derive = await inputs();
         const merged = stamp(mergeTrackProject(track, null, { ...mergeOpts, ...derive }), pushedAt, null);
-        // Admission is level 1: the merge's default for an unmatched Track project is level 2,
-        // and no job may widen anything.
-        merged.read = readForLevel(1);
+        // Staff see a new Track project; set here so a change to the merge default cannot move
+        // admission. Only `PUT /projects/:id/level` publishes it.
+        merged.read = readForLevel(2);
         merged.isPublished = false;
         return withDerived(merged, null, derive);
       });

@@ -1,7 +1,7 @@
 'use strict';
 
 // `requireAdmin` passes staff, sysadmin and demi-admin, so without the caller check any of them
-// could mint itself a compliance key into the sealed compartment (docs/rbac-architecture.md §1).
+// could mint itself a compliance key (/demi/access/attribute-level-access/ "Level 0: sealed compartment").
 
 process.env.NODE_ENV = 'test';
 // Before src/config is first required: the audit writer is inert without a collection rule.

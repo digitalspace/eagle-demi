@@ -1,13 +1,17 @@
 'use strict';
 
 /**
- * Public-read cascade shared by `commentPeriods` and `comments`. Documents keep their own copy in
- * `repositories/documents` because they need an `ownRead` snapshot; these two do not.
+ * Read cascade shared by `commentPeriods`, `comments`, `groups` and `inspections`. Documents keep their own
+ * copy in `repositories/documents` because they need an `ownRead` snapshot; these do not.
  */
 
 const cosmos = require('../db/cosmos-nosql');
 const { constrainToProject, DELETED_CEILING } = require('../repositories/documents');
 const { eagleBaseAcl, eagleReadUnder } = require('../seed/transform');
+const { logger } = require('../utils/logger');
+
+/** Passes a cascade makes over rows other writers keep moving; a row refused on the last one counts as failed. */
+const ACL_CASCADE_PASSES = 3;
 
 /**
  * @param {Array}  rows        `{id, read, eagleRead, isDeleted}` from the container's own acl
@@ -30,35 +34,80 @@ function deriveAcls(rows, parentRead) {
 }
 
 /**
- * Patch the derived ACLs onto one partition.
- *
- * @returns {Promise<object>} the bulk result plus `ids` and the derived `rows`
+ * Patch each row on the etag it was read with, reading the rows another writer moved again. Failed rows stay in
+ * `rows` with their last derived value, so a caller still narrows what hangs off them; a row gone since drops out.
+ * @param {string} container
+ * @param {object} options
+ * @param {() => Promise<Array>} options.readRows  called once per pass; each row needs `id` and `_etag`
+ * @param {(row: object) => {id: string}} options.derive  what to store for one row, under a string `id`
+ * @param {(derived: object) => {partitionKey: string, operations: Array}} options.patchOf
+ * @param {object} [options.scope]  ids that name the cascade in the logs
+ * @returns {Promise<{succeeded: number, failed: number, failedIds: string[], rows: Array}>}
  */
-async function cascadeAcl(container, partitionKey, rows, parentRead) {
+async function patchInPasses(container, { readRows, derive, patchOf, scope }) {
+  const total = { succeeded: 0, failed: 0, failedIds: [] };
+  const derived = new Map();
+
+  /** One guarded pass; returns the ids written since they were read. */
+  const patch = async (rows) => {
+    if (rows.length === 0) return [];
+    const { succeeded, failed, failedIds = [], skippedIds = [] } = await cosmos.bulkVerified(container, rows.map(row => {
+      const next = derive(row);
+      derived.set(next.id, next);
+      const { partitionKey, operations } = patchOf(next);
+      return { operationType: 'Patch', partitionKey, id: next.id, ifMatch: row._etag, resourceBody: { operations } };
+    }));
+    total.succeeded += succeeded;
+    total.failed += failed;
+    total.failedIds.push(...failedIds);
+    return skippedIds;
+  };
+
+  let lost = await patch(await readRows());
+  for (let pass = 2; lost.length > 0 && pass <= ACL_CASCADE_PASSES; pass++) {
+    logger.warn('[acl-cascade] rows moved during the cascade, reading them again', { container, ...scope, pass, rows: lost.length });
+    try {
+      const moved = new Set(lost);
+      const rows = (await readRows()).filter(row => moved.has(String(row.id)));
+      lost.forEach(id => derived.delete(id));
+      // Kept in case the patch throws: a row that has gone is not a failure.
+      lost = rows.map(row => String(row.id));
+      lost = await patch(rows);
+    } catch (err) {
+      // Not thrown: the caller still has to carry `rows` to what hangs off them.
+      logger.error('[acl-cascade] cascade pass failed', { container, ...scope, pass, error: err.message, stack: err.stack });
+      break;
+    }
+  }
+
+  return {
+    succeeded: total.succeeded,
+    failed: total.failed + lost.length,
+    failedIds: [...total.failedIds, ...lost],
+    rows: [...derived.values()]
+  };
+}
+
+/** `patchInPasses` over one partition, each row derived from its own ACL and `parentRead` (`deriveAcls`). */
+async function cascadeAcl(container, partitionKey, readRows, parentRead) {
   if (!Array.isArray(parentRead) || parentRead.length === 0) {
     throw new TypeError('[acl-cascade] requires a non-empty read[] ACL');
   }
-  if (rows.length === 0) {
-    return { succeeded: 0, failed: 0, statusCounts: {}, requestCharge: 0, ids: [], rows: [] };
-  }
-
-  const derived = deriveAcls(rows, parentRead);
-  const pk = String(partitionKey);
+  const partitionId = String(partitionKey);
   const updatedAt = new Date().toISOString();
-  const result = await cosmos.bulkVerified(container, derived.map(row => ({
-    operationType: 'Patch',
-    partitionKey: pk,
-    id: row.id,
-    resourceBody: {
+  return patchInPasses(container, {
+    readRows,
+    derive: row => deriveAcls([row], parentRead)[0],
+    patchOf: ({ read, isPublished }) => ({
+      partitionKey: partitionId,
       operations: [
-        { op: 'set', path: '/read', value: row.read },
-        { op: 'set', path: '/isPublished', value: row.isPublished },
+        { op: 'set', path: '/read', value: read },
+        { op: 'set', path: '/isPublished', value: isPublished },
         { op: 'set', path: '/updatedAt', value: updatedAt }
       ]
-    }
-  })));
-
-  return { ...result, ids: derived.map(r => r.id), rows: derived };
+    }),
+    scope: { partitionId }
+  });
 }
 
-module.exports = { deriveAcls, cascadeAcl };
+module.exports = { deriveAcls, patchInPasses, cascadeAcl };

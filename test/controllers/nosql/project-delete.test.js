@@ -491,7 +491,7 @@ test('PUT /projects/:id/restore', async (t) => {
     assert.deepStrictEqual(queued, []);
   });
 
-  await t.test('then /level on a project deleted before takeover queues nothing', async () => {
+  await t.test('then /level on a project deleted before takeover takes it over and queues it', async () => {
     const seen = stage(t, storedEagleProject({ isDeleted: true, ...STAFF_ONLY, syncVersion: 4 }));
     await restore();
     const after = stage(t, seen.written);
@@ -502,8 +502,9 @@ test('PUT /projects/:id/restore', async (t) => {
     }, level);
 
     assert.strictEqual(level.statusCode, 200);
-    assert.strictEqual(after.written.syncVersion, 4);
-    assert.deepStrictEqual(queued, []);
+    assert.ok(after.written.demiOwnedAt);
+    assert.strictEqual(after.written.syncVersion, 5);
+    assert.deepStrictEqual(queued.map(row => row.id), ['207']);
   });
 
   await t.test('clears the DEMI delete on the Eagle-only twin, without widening it', async () => {

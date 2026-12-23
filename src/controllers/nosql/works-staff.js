@@ -116,9 +116,18 @@ exports.getWorkplans = async (req, res) => {
     // One id per work, so a project with many works would repeat in every batch.
     const ids = [...new Set((await works.liveProjectIds()).map(String))];
     const rows = [];
-    for (let i = 0; i < ids.length; i += ID_BATCH) rows.push(...await projects.listByIds(access, ids.slice(i, i + ID_BATCH)));
-    return res.json({ works: await workplansOf(rows, pacificDay(new Date().toISOString())) });
+    for (let i = 0; i < ids.length; i += ID_BATCH) {
+      rows.push(...await projects.listByIds(access, ids.slice(i, i + ID_BATCH), { withEacDecision: true }));
+    }
+    // Redacted for the decision only: a dial on the row's id or name must not drop its works.
+    const decided = rows.map((row) => {
+      const eacDecision = redactForAccess('projects', row, access).eacDecision;
+      return { ...row, eacDecision, decisionHidden: row.eacDecision != null && eacDecision == null };
+    });
+    return res.json({ works: await workplansOf(decided, pacificDay(new Date().toISOString())) });
   } catch (err) {
     return serverError(res, err, 'workplans read failed');
   }
 };
+
+exports.PROJECT_ID = PROJECT_ID;

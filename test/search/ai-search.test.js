@@ -92,7 +92,7 @@ test('ai-search query construction', async (t) => {
       '(river OR river~1^0.5) AND and AND (creek OR creek~1^0.5)');
   });
 
-  // An OR join was tried and ruled out (wiki: Search-and-Retrieval); there is deliberately no knob.
+  // An OR join was tried and ruled out (/demi/search/query-construction/ "The Lucene query"); there is deliberately no knob.
   await t.test('terms are joined with AND', () => {
     assert.strictEqual(aiSearch.buildQuery(['peace', 'river'], false), 'peace AND river');
     // The per-term (t OR t~1) group is a DIFFERENT OR and must survive intact — flattening it

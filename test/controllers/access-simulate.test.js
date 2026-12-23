@@ -27,7 +27,7 @@ function run(body) {
   return res;
 }
 
-/** The `read[]` each ladder level stores, as docs/rbac-architecture.md §1 states it. */
+/** The `read[]` each ladder level stores, as /demi/access/attribute-level-access/ "Level" states it. */
 const READ = { 1: ['team'], 2: ['staff'], 3: ['staff', 'idir'], 4: ['staff', 'idir', 'public'] };
 
 /** `via` is the whole row: a level is readable exactly when some arm reached it. */
@@ -197,6 +197,17 @@ test('access simulate', async (t) => {
     assert.deepStrictEqual(anonymous,
       { field: 'cacEmail', defaultVis: 2, maxVis: 4, when: 'cacPublished', visible: false });
     assert.strictEqual(staff.visible, true);
+  });
+
+  await t.test('readLevel is reported as the redactor derives it: signed-in only', () => {
+    const level = (body, entity) => run(body).body.fields[entity].find(f => f.field === 'readLevel');
+
+    for (const entity of ['projects', 'documents']) {
+      assert.deepStrictEqual(level({}, entity),
+        { field: 'readLevel', defaultVis: 3, maxVis: 3, when: null, visible: false }, entity);
+      assert.strictEqual(level({ roles: ['staff'] }, entity).visible, true, `${entity} staff`);
+      assert.strictEqual(level({ identityProvider: 'idir' }, entity).visible, true, `${entity} idir`);
+    }
   });
 
   await t.test('sources.wildfire reports what the redactor publishes, not the catalog', (t) => {

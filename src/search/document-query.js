@@ -6,6 +6,7 @@
 
 const { filterFor, quote } = require('../helpers/access-odata');
 const documents = require('../repositories/documents');
+const { notificationFilter, chunkProjectFilter } = require('../repositories/parent-gate');
 const aiSearch = require('./ai-search');
 const { logger } = require('../utils/logger');
 
@@ -16,11 +17,21 @@ if (typeof UPDATE_SOURCE !== 'string') {
   throw new Error('[document-query] UPDATE_SOURCE did not load; check for a require cycle');
 }
 
+/** `filterFor` plus the parent gates, so an index count and ranking leave out hidden rows too. */
+async function gatedAcl(access, documentField, ...gates) {
+  const acl = filterFor(access, 'projectId', documentField);
+  if (acl.empty) return acl;
+  const terms = await Promise.all([notificationFilter, ...gates].map(gate => gate(access, documentField)));
+  return { ...acl, filter: [acl.filter, ...terms].filter(Boolean).join(' and ') || null };
+}
+
 /**
- * The visibility clause for the `documents` index: a document-scoped credential's ids live in `id`
- * here and in `documentId` on chunks, so the two indexes never share one clause.
+ * The visibility clauses for the `documents` and `chunks` indexes: a document-scoped credential's ids
+ * live in `id` on documents and in `documentId` on chunks, so the two never share one clause. Chunks
+ * gate on projects too: a project cascade reaches a document's `read` long before its chunks'.
  */
-const documentsAcl = access => filterFor(access, 'projectId', 'id');
+const documentsAcl = access => gatedAcl(access, 'id');
+const chunksAcl = access => gatedAcl(access, 'documentId', chunkProjectFilter);
 
 /**
  * Leaves out images uploaded through the Update form: they show on their Update only. `ne` rather
@@ -35,7 +46,8 @@ const NOT_DELETED_DOCUMENT = 'isDeleted ne true';
 const PLAIN_COLUMNS = [
   'id', 'displayName', 'documentFileName', 'description', 'type', 'typeId', 'milestoneId', 'projectPhaseId',
   'documentAuthorTypeId', 'milestone', 'projectPhase', 'documentAuthorType', 'legislation', 'datePosted',
-  'projectId', 'read', 'isPublished', 'documentSource', 'isFeatured', 'displayNameSort', 'sortOrder', 'fileSize'
+  'createdAt', 'projectId', 'read', 'isPublished', 'documentSource', 'isFeatured', 'displayNameSort', 'sortOrder',
+  'fileSize'
 ];
 const SEARCH_VIS_FIELDS = ['displayName', 'documentFileName', 'description'];
 
@@ -78,4 +90,4 @@ async function indexDocumentsNow(rows) {
   }
 }
 
-module.exports = { documentsAcl, NOT_UPDATE_IMAGE, NOT_DELETED_DOCUMENT, documentIndexRow, indexDocumentsNow };
+module.exports = { documentsAcl, chunksAcl, NOT_UPDATE_IMAGE, NOT_DELETED_DOCUMENT, documentIndexRow, indexDocumentsNow };

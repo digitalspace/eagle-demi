@@ -19,7 +19,7 @@ const {
 const phaseCatalog = require('../../src/domain/phase-catalog');
 const { trackApiToExtract } = require('../../src/seed/sources');
 const { mergeTrackProject } = require('../../src/merge/project');
-const { readForLevel } = require('../../src/helpers/access-sql');
+const { readForLevel, resolveAccess, canRead } = require('../../src/helpers/access-sql');
 const config = require('../../src/config');
 const { trackWorks, TRANSITION_DATE } = require('../fixtures/track-works-contract');
 const { logger } = require('../../src/utils/logger');
@@ -44,17 +44,18 @@ test('the mapper flattens a live project into the shape the merge reads', () => 
     project_state_name: 'Closed',
     ea_certificate: 'Withdrawn',
     eac_signed: null,
-    eac_expires: null
+    eac_expires: null,
+    region_env_name: 'Thompson-Okanagan'
   });
 });
 
-test('the mapper carries every key of the checked-in export, plus the two EAC dates', () => {
+test('the mapper carries every key of the checked-in export, plus the EAC dates and the region', () => {
   const file = path.join(__dirname, '../../src/data/track_projects_enriched.json');
   const [sample] = JSON.parse(fs.readFileSync(file, 'utf8'));
   const feed = Object.keys(trackApiToExtract(API_PROJECT));
 
-  assert.deepStrictEqual(feed.filter(k => !(k in sample)).sort(), ['eac_expires', 'eac_signed'],
-    'the export predates eac_signed/eac_expires; nothing else may be added unnoticed');
+  assert.deepStrictEqual(feed.filter(k => !(k in sample)).sort(), ['eac_expires', 'eac_signed', 'region_env_name'],
+    'the export predates eac_signed, eac_expires and region_env_name; nothing else may be added unnoticed');
   assert.deepStrictEqual(Object.keys(sample).filter(k => !feed.includes(k)), [],
     'the live feed replaces the file, so a key the file has and the feed lacks is data lost');
 });
@@ -108,8 +109,7 @@ test('project short links', async (t) => {
     const projects = fakeProjects([stored]);
     const links = fakeLinks();
 
-    const summary = await syncProjects([API_PROJECT],
-      { live: true, deps: { projects, links }, now: NOW });
+    const summary = await syncProjects([API_PROJECT], { live: true, deps: { projects, links }, now: NOW });
 
     assert.strictEqual(summary.shortLinks, 1);
     assert.strictEqual(links.created.length, 1);
@@ -428,7 +428,7 @@ test('Track works on a project that changed Act', async (t) => {
   });
 });
 
-test('a project DEMI has never seen is created at level 1', async () => {
+test('a project DEMI has never seen is created at level 2: staff read it, IDIR and the public do not', async () => {
   const projects = fakeProjects([]);
   const links = fakeLinks();
 
@@ -437,9 +437,9 @@ test('a project DEMI has never seen is created at level 1', async () => {
   assert.strictEqual(summary.created, 1);
   const [written] = projects.writes;
   assert.strictEqual(written.id, '207');
-  assert.deepStrictEqual(written.read, readForLevel(1),
-    'admission is level 1; the merge default of 2 would publish to all of EAO');
-  assert.strictEqual(written.isPublished, false);
+  assert.deepStrictEqual([written.read, written.isPublished], [['staff'], false]);
+  const reads = user => canRead(written, resolveAccess({ user }));
+  assert.deepStrictEqual([reads({ realm_access: { roles: ['staff'] } }), reads({ identity_provider: 'idir' }), reads(undefined)], [true, false, false]);
   assert.strictEqual(written.name, 'Nicomen Wind Energy');
   assert.strictEqual(written.eaCertificate, 'Withdrawn');
   assert.strictEqual(summary.shortLinks, 1);

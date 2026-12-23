@@ -23,6 +23,9 @@ const RETRY_AFTER = 24 * HOUR;
 const STUCK_AFTER = 24 * HOUR;
 const MAX_ATTEMPTS = 2;
 const STAMPERS = ['frontdoor', 'apim'];
+// Vault tag marking a secret whose value only its issuer can change; see docs/centre-keycloak-clients.md.
+const MANUAL_TAG = 'rotation';
+const MANUAL_VALUE = 'manual';
 const EDGE_HEADER = 'x-edge-secret';
 const DEFAULT_CONTENT_TYPE = 'text/plain';
 const IDLE_STAGES = ['idle', 'verified'];
@@ -65,6 +68,10 @@ const stateTags = (stage, nowMs, attempts) => ({
 const sameTime = (a, b) => (a ? a.getTime() : null) === (b ? b.getTime() : null);
 
 const isDue = (secret, nowMs) => !secret.expiresOn || secret.expiresOn.getTime() - nowMs <= DUE_WITHIN;
+// Credentials regenerated at their issuer, never here. renew() writes the same value back with a
+// later exp, which for these would push the expiry out ahead of the 30-day SecretNearExpiry alert on
+// every hourly run and so retire the one signal that the credential has gone stale.
+const isManual = (secret) => (secret.tags || {})[MANUAL_TAG] === MANUAL_VALUE;
 
 function guard(s, name) {
   if (!s.allowed.has(name)) throw new Error(`refusing write to ${name}: not a rotated, standby or renew name`);
@@ -235,7 +242,7 @@ async function rotateOne(ctx, entry) {
 /** Same value as a new version, exp +89 d, for every other enabled secret with an exp within 40 days. */
 async function renew(ctx, rotatedNames) {
   const due = (await ctx.vault.list()).filter((p) => !p.name.endsWith('-standby') && !rotatedNames.has(p.name) &&
-    p.enabled && !p.managed && p.expiresOn && isDue(p, ctx.nowMs));
+    p.enabled && !p.managed && !isManual(p) && p.expiresOn && isDue(p, ctx.nowMs));
   due.forEach((p) => ctx.allowed.add(p.name));
   let renewed = 0;
   let failed = 0;

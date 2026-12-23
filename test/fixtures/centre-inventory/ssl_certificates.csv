@@ -1,0 +1,9 @@
+id,origin,host,port,expires_at,issuer,subject,serial_number,fingerprint_sha256,check_error,last_checked,failing_since,ticket_reference,renewal_status,renewal_comments,created_date,updated_date,created_by,updated_by
+1,https://track.example.gov.bc.ca:443,track.example.gov.bc.ca,443,2026-03-01 00:00:00,"CN=Example CA, O=Example",CN=track.example.gov.bc.ca,0A1B,ab12,,2026-01-30 13:00:00.5,,TICKET-0001,ORDERED,"Asked the ""desk"" team,
+second line",2025-01-02 03:04:05,,,
+2,https://track2.example.gov.bc.ca:443,track2.example.gov.bc.ca,443,,,,,,,,,,NONE,,2025-02-01 00:00:00,,,
+3,https://track.example.gov.bc.ca:8443,track.example.gov.bc.ca,8443,2026-06-01 00:00:00,CN=Example CA,CN=track.example.gov.bc.ca,0C,cd34,connection refused,2026-01-30 13:00:00,2026-01-10 08:00:00,,NONE,,2025-01-03 00:00:00,,,
+4,https://old-submit.example.gov.bc.ca:443,old-submit.example.gov.bc.ca,443,,,,,,,,,,NONE,,2024-06-01 00:00:00,,,
+5,https://orphan.example.gov.bc.ca:443,orphan.example.gov.bc.ca,443,,,,,,,,,,NONE,,2025-01-06 00:00:00,,,
+6,http://plain.example.gov.bc.ca:80,plain.example.gov.bc.ca,80,,,,,,,,,,NONE,,2025-01-06 00:00:00,,,
+7,https://bad-time.example.gov.bc.ca:443,bad-time.example.gov.bc.ca,443,next week,,,,,,,,,NONE,,2025-01-06 00:00:00,,,

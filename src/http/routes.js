@@ -10,6 +10,7 @@ const {
   requireWrite, requireAdmin, requireRole, requireEagleMirror, requireEngageWriter, requirePdfTitleWorker
 } = require('../middleware/require-roles');
 const { credentialsMiddleware } = require('../middleware/credentials');
+const { isDevOrTest } = require('../domain/track-work-staff');
 // The sealed compartment's own verifier. NOT authMiddleware — see middleware/sealed-auth.js.
 const sealedAuth = require('../middleware/sealed-auth');
 
@@ -93,7 +94,7 @@ const routes = [
   // The counts are ACL-scoped, so credentials must load before the filters are built.
   { method: 'get', path: '/search/counts', guards: [passiveAuthMiddleware, credentialsMiddleware], load: () => searchController().counts },
   // Privileged only while cost, abuse and the disclosure risk of a generated paraphrase are
-  // measured. See wiki ADR-006.
+  // measured. See /demi/decisions/adr-006-ai-summarization-over-bm25/.
   { method: 'get', path: '/search/summary', guards: [authMiddleware, credentialsMiddleware], load: () => searchController().summarize },
 
   { method: 'post', path: '/admin/sync/wildfires', guards: [authMiddleware, requireAdmin], load: () => wildfireController().syncWildfiresAdmin },
@@ -120,11 +121,11 @@ const routes = [
   { method: 'put', path: '/projects/:id/summary', guards: [authMiddleware, requireWrite], load: () => projectSummaryController().putProjectSummary },
   // The controller also refuses any caller above level 2.
   { method: 'get', path: '/projects/:id/works-staff', guards: [authMiddleware, credentialsMiddleware], load: () => require('../controllers/nosql/works-staff').getWorksStaff },
-  { method: 'get', path: '/projects/:id/mines', guards: [passiveAuthMiddleware.strict, credentialsMiddleware], load: () => require('../controllers/nrpti').getMines },
-  { method: 'get', path: '/projects/:id/regulatory-records', guards: [passiveAuthMiddleware.strict, credentialsMiddleware], load: () => require('../controllers/nrpti').getRegulatoryRecords },
+  { method: 'get', path: '/projects/:id/mines', guards: [passiveAuthMiddleware.strict, credentialsMiddleware], load: () => require('../controllers/mds').getMines },
+  { method: 'get', path: '/projects/:id/regulatory-records', guards: [passiveAuthMiddleware.strict, credentialsMiddleware], load: () => require('../controllers/mds').getRegulatoryRecords },
   { method: 'post', path: '/projects', guards: [authMiddleware, requireWrite], load: () => projectController().createProject },
   { method: 'put', path: '/projects/:id', guards: [authMiddleware, requireWrite], load: () => projectController().updateProject },
-  // Ladder moves — docs/rbac-architecture.md §1, "Widening is an act". Nothing else raises a level.
+  // Nothing else raises a level: /demi/access/access-checks-and-credentials/ "Change a record's level".
   { method: 'put', path: '/projects/:id/level', guards: [authMiddleware, requireWrite], load: () => projectController().setLevel },
   // Staff only: requireAdmin is the existing gate that leaves out the machine writer.
   { method: 'put', path: '/projects/:id/short-code', guards: [authMiddleware, requireAdmin], load: () => projectController().setShortCode },
@@ -147,6 +148,7 @@ const routes = [
   { method: 'get', path: '/documents/:id/download', guards: [passiveAuthMiddleware.strict, credentialsMiddleware], load: () => documentController().downloadDocument },
   // Answers a write-only link to the scanned intake account; the row stays hidden until clean.
   { method: 'post', path: '/intake/uploads', guards: [authMiddleware, requireWrite], load: () => require('../controllers/native/intake').createUpload },
+  { method: 'post', path: '/intake/uploads/:id/abandon', guards: [authMiddleware, requireWrite], load: () => require('../controllers/native/intake').abandonUpload },
   // Lists rows past the ACL, so it takes a write role; each row is then checked against requestedRead.
   { method: 'get', path: '/intake/uploads', guards: [authMiddleware, requireWrite], load: () => require('../controllers/native/intake').listUploads },
   { method: 'get', path: '/intake/uploads/:id', guards: [authMiddleware, credentialsMiddleware], load: () => require('../controllers/native/intake').getUpload },
@@ -204,6 +206,7 @@ const routes = [
   { method: 'put', path: '/engage/engagements/:engagementId', guards: [authMiddleware, requireWrite, requireEngageWriter], load: () => engageCommentPeriodController().upsertFromEngage },
 
   ...require('./routes-track'),
+  ...require('./routes-map'),
 
   // The repository filters rows by access, so anonymous reads the public tier. `strict`: a
   // rejected Bearer is a 401, so a client refreshes instead of reading the public tier.
@@ -348,13 +351,22 @@ const routes = [
 ];
 
 // Served only when ENVIRONMENT is dev or test; a missing ENVIRONMENT reads as dev.
-if (['dev', 'test'].includes(config.environmentName)) {
+if (isDevOrTest(config.environmentName)) {
   routes.push(
     { method: 'get', path: '/api-docs', guards: [], load: () => openApiSpec },
     { method: 'get', path: '/projects/:id/sheet-works', guards: [authMiddleware, credentialsMiddleware], load: () => require('../controllers/nosql/works-staff').getSheetWorks },
     { method: 'get', path: '/sheet-works/summary', guards: [authMiddleware, credentialsMiddleware], load: () => require('../controllers/nosql/works-staff').getSheetWorksSummary },
-    { method: 'get', path: '/workplans', guards: [authMiddleware, credentialsMiddleware], load: () => require('../controllers/nosql/works-staff').getWorkplans }
+    { method: 'get', path: '/workplans', guards: [authMiddleware, credentialsMiddleware], load: () => require('../controllers/nosql/works-staff').getWorkplans },
+    { method: 'get', path: '/me/workplans-view', guards: [authMiddleware], load: () => userDataController().getWorkplansView },
+    { method: 'put', path: '/me/workplans-view', guards: [authMiddleware], load: () => userDataController().putWorkplansView }
   );
+}
+
+// Not mounted unless DEMI_CENTRE_ENABLED is true, so these paths 404 like any unknown path.
+if (config.centreEnabled) {
+  // Throws rather than mount routes whose audit rows have nowhere to go; see src/centre/audit-guard.js.
+  require('../centre/audit-guard').assertAuditDelivery();
+  routes.push(...require('./routes-centre'));
 }
 
 module.exports = routes;

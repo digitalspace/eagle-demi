@@ -8,6 +8,8 @@ const groups = require('../repositories/groups');
 const inspections = require('../repositories/inspections');
 const { unlessUnprovisioned } = require('../helpers/unprovisioned');
 const { systemAccess } = require('../helpers/access-sql');
+const { forgetParents } = require('../repositories/parent-gate');
+const { propagateProjectRead } = require('./documents');
 const aiSearch = require('../search/ai-search');
 const updateAcl = require('../helpers/update-acl');
 const { logger } = require('../utils/logger');
@@ -15,7 +17,7 @@ const { raced } = require('../helpers/etag-write');
 
 /**
  * Carry a project's visibility to its index row and its child rows (`ownRead ∩ projectRead`); an error message, or null.
- * ponytail: documents only, not chunks — a chunk gates on its parent document at query time.
+ * Chunks follow through the re-stamp queue: each document whose `read` moved is flagged in the same patch.
  */
 async function cascadeProjectVisibility(projectId, acl, eagleId, options) {
   const failure = await cascadeOnce(projectId, acl, eagleId, options);
@@ -32,6 +34,7 @@ async function cascadeProjectVisibility(projectId, acl, eagleId, options) {
 }
 
 async function cascadeOnce(projectId, acl, eagleId, { updates = true } = {}) {
+  forgetParents();
   // Index row first and outside the try: lists read the index, and the Cosmos write has already
   // landed, so the row must narrow even if the cascade below fails.
   await aiSearch.writeAcls(aiSearch.indexes().projects, [
@@ -128,26 +131,30 @@ async function cascadeMirrorVisibility(label, repo, projectId, read) {
 async function cascadeDocumentVisibility(projectId, acl) {
   try {
     const cascade = await documents.setAclForProject(systemAccess(), projectId, acl.read);
+    // The same derived ACLs the cascade just wrote to Cosmos, into the documents index, else the rows
+    // that landed list under the old ACL until the next indexer pass. It cannot throw.
+    const failedIds = new Set(cascade.failedIds);
+    const landed = (cascade.rows || []).filter(row => !failedIds.has(row.id));
+    if (landed.length) await aiSearch.writeAcls(aiSearch.indexes().documents, landed);
+    if (cascade.flagged > 0) {
+      logger.info(`[Project Controller] project ${projectId} cascade flagged ${cascade.flagged} documents`, {
+        projectId, flagged: cascade.flagged
+      });
+      await propagateProjectRead(projectId);
+    }
     if (cascade.failed > 0) {
-      // Rows that landed still go to the index, else they list under the old ACL until the next
-      // indexer pass. With no per-row verdicts nothing is written.
-      const failedIds = new Set(cascade.failedIds || (cascade.rows || []).map(r => r.id));
-      const landed = (cascade.rows || []).filter(row => !failedIds.has(row.id));
-      if (landed.length) await aiSearch.writeAcls(aiSearch.indexes().documents, landed);
       logger.error('[Project Controller] document ACL cascade partially failed', {
         projectId, ...cascade, ids: undefined, rows: undefined
       });
       return 'Project visibility changed, but its documents were not fully updated.';
     }
-
-    // The same derived ACLs the cascade just wrote to Cosmos, into the documents index. One
-    // request per 1,000 documents, and it cannot throw.
-    await aiSearch.writeAcls(aiSearch.indexes().documents, cascade.rows);
     return null;
   } catch (cascadeErr) {
     logger.error('[Project Controller] document ACL cascade failed', {
       projectId, error: cascadeErr.message, stack: cascadeErr.stack
     });
+    // An earlier batch can land, marks included, before the bulk call throws.
+    await propagateProjectRead(projectId);
     return 'Project visibility changed, but its documents were not updated.';
   }
 }

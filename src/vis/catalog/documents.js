@@ -49,7 +49,7 @@ module.exports = {
   // by the redactor only for the parts whose field the row still holds.
   highlighted: { defaultVis: 4, maxVis: 4 },
 
-  // Records-management identifiers; public by EAO policy (docs/rbac-architecture.md §3 question 2).
+  // Records-management identifiers; public by EAO policy.
   orcsClassification: { defaultVis: 4, maxVis: 4 },
   edrmsRecordNumber: { defaultVis: 4, maxVis: 4 },
 
@@ -75,6 +75,7 @@ module.exports = {
   // pre-cascade ACL.
   s3Key: { defaultVis: 0, maxVis: 0 },
   read: { defaultVis: 0, maxVis: 0 },
+  readLevel: { defaultVis: 3, maxVis: 3 },
   ownRead: { defaultVis: 0, maxVis: 0 },
   vis: { defaultVis: 0, maxVis: 0 },
 

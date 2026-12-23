@@ -1,23 +1,37 @@
 using './main.bicep'
 
-// Production: rg-demi-prod in c4b0a8-prod (be5924ac-1083-4a1b-be92-7b444882cfd9). Hand-run only —
-// there is no CI path to production infrastructure and deliberately will not be one:
-//   ./scripts/deploy-infra.sh prod --what-if
+// Production: rg-demi-prod in c4b0a8-prod (be5924ac-1083-4a1b-be92-7b444882cfd9). Deployed by a
+// manual run of .github/workflows/infra.yaml on a v* tag, after a run with what-if-only=true.
 // The group already holds demi-search-prod and its private endpoint; everything else is new.
 
 param environmentName = 'prod'
 param location = 'canadacentral'
 
-// False deploys the application layer only and reads the foundation by name; a foundation edit
-// needs `./scripts/deploy-infra.sh prod --foundation`, which is what sets DEPLOY_FOUNDATION.
+// False deploys the application layer only and reads the foundation by name. infra.yaml sets it
+// true for its `foundation` input, or when a foundation file changed since the last foundation run.
 param deployFoundation = bool(readEnvironmentVariable('DEPLOY_FOUNDATION', 'false'))
+param devboxExists = bool(readEnvironmentVariable('DEVBOX_EXISTS', 'false'))
 
 // ── Document intake ───────────────────────────────────────────────────────────────────────────
-// Off until the test rollout passes.
-param deployDocumentIntake = false
+param deployDocumentIntake = true
 param intakeCapGBPerMonth = 25
+param intakeTagReaderRoleId = '7f117eed-69c5-49d7-9396-c5d7e345daa7'
+// Empty: the intake endpoint shares c4b0a8-prod-cond-ext-pe-subnet (privateEndpointSubnetId).
 param intakePrivateEndpointSubnetId = ''
-param intakeUploadOrigins = []
+// eagle-admin uploads from this host PUT straight to the intake account.
+param intakeUploadOrigins = [
+  'projects.eao.gov.bc.ca'
+]
+param intakeDevOrigins = []
+
+// ── Document storage ──────────────────────────────────────────────────────────────────────────
+// The documents account takes over from the NRS object store. The backend stays minio until the
+// store sync shows two clean full passes; the flip to azure is its own change.
+param deployDocumentStorage = true
+param documentCapGBPerMonth = 10000
+param storageBackend = 'minio'
+param storeSyncSchedule = '0 */5 * * * *'
+param storeSyncFullSchedule = '0 30 2 * * *'
 
 // ── Extraction job ────────────────────────────────────────────────────────────────────────────
 // Off until the test rollout passes: no queue, no job, no extraction budget.
@@ -46,7 +60,7 @@ param minioKeyPrefix = ''
 // setting at nothing. `edge-secret` is the Front Door shared secret, set by hand in the vault.
 // `access-gate-password` is not named: prod runs ungated.
 param optionalSecretNames = [
-  // eagle-notify's host key; see the eagle-notify section below.
+  // The function key eagle-notify accepts; see the eagle-notify section below.
   'notify-api-key'
   'edge-secret'
   // The PDF title worker's own key; see the PDF title worker section below.
@@ -69,6 +83,10 @@ param eagleApiBase = 'https://projects.eao.gov.bc.ca/api/public'
 // an empty container is what `GET /boundaries` and `GET /db/stats` need to answer at all.
 param enrichmentSources = ''
 param deployEnrichment = false
+
+// ── Map ───────────────────────────────────────────────────────────────────────────────────────
+// Off until the test sign-off: no map account, containers, queues, job or MAP_* setting.
+param deployMap = false
 
 // ── Search ────────────────────────────────────────────────────────────────────────────────────
 // demi-search-prod is already standing, deployed from azure/ai-search.prod.bicepparam, and it also
@@ -101,9 +119,6 @@ param deployFoundry = false
 param summaryEnabled = false
 param deployFoundryPrivateEndpoint = false
 
-// Phase 3b, never deployed anywhere. Prod reads MinIO like every other environment.
-param deployDocumentStorage = false
-
 // DEMI has no frontend in prod — eagle-public is the consumer — so there is no `$web` origin to
 // create and nothing would ever publish into it.
 param deployStaticSite = false
@@ -116,6 +131,12 @@ param linkBaseUrl = 'https://projects.eao.gov.bc.ca'
 // the agent uses to call the API. Prod's other callers are eagle-api's push (API key) and
 // eagle-public (anonymous).
 param allowedClients = 'eagle-admin-console,eagle-agent-prod'
+
+// eagle-centre is off in prod: no appLogins container, and centreEnabled stays at its false default.
+param deployCentreData = false
+param centreClients = ''
+param centreAudiences = ''
+param centreLocalUsers = ''
 
 // The prod realm's eagle-admin-console client has the demi-api audience mapper (added 2026-10-16,
 // same as test), so every staff token carries demi-api in aud.
@@ -237,7 +258,7 @@ param searchDefinitionsQueue = ''
 param syncOutQueue = ''
 param syncOutEagleEnabled = false
 param syncOutEagleNativeEnabled = false
-param syncOutEagleDocumentEnabled = false
+param syncOutEagleDocumentEnabled = true
 // Per-kind switches stay off until test has run each kind's cutover.
 param syncOutEagleOrganizationEnabled = false
 param syncOutEagleProjectEnabled = false
@@ -256,7 +277,7 @@ param contactEmails = [
 ]
 
 // ── Track team sync ───────────────────────────────────────────────────────────────────────────
-// Same job as test. Secrets come from OpenShift `demi-app-secrets` through deploy-infra.sh.
+// Same job as test; both client secrets are vault-only.
 param trackApiBase = 'https://epictrack-api-c8b80a-prod.apps.gold.devops.gov.bc.ca'
 param trackClientId = 'demi-track-reader'
 param trackWorksSync = true
@@ -268,9 +289,8 @@ param assessmentPass = true
 param roleSyncClientId = 'demi-role-sync'
 
 // ── eagle-notify ──────────────────────────────────────────────────────────────────────────────
-// Where a published Update is announced. The key is the vault's `notify-api-key`, named in
-// optionalSecretNames above. An announce reaches back 7 days (NOTIFY_WINDOW_MS), so the first run
-// after wiring mails the Updates published that week, not every Update ever published.
+// The key is the vault's `notify-api-key`, named in optionalSecretNames above. The first run after
+// wiring announces only Updates published in the last 7 days (NOTIFY_WINDOW_MS).
 param notifyApiBase = 'https://epic-notify-api-fc-prod.azurewebsites.net'
 // Reader links stay off: linkBaseUrl serves the Angular site, which has no /updates route.
 
@@ -298,10 +318,13 @@ param pdfTitleLive = true
 // The document-backup account (azure/document-backup.prod.bicepparam). The API refuses every lease
 // whose original is not archived there; the container keeps main.bicep's default `originals`.
 param backupAccountName = 'eaglebakproduvtikwlcqtpg'
+param backupSweepSchedule = '0 */5 * * * *'
+param backupSweepFullSchedule = '0 30 3 * * *'
 
 // ── Devbox ────────────────────────────────────────────────────────────────────────────────────
 // Same shape as test: dev-access VM on `snet-servers`, a plain landing-zone subnet with its own
-// NSG. Public key only, never committed; deploy-infra.sh sources it, no fallback on purpose.
+// NSG. Public key only, never committed; the workflow sets it from the DEVBOX_SSH_PUBLIC_KEY
+// variable on prod-infra, no fallback on purpose.
 // Keypair lives in demi-kv-prod (`devbox-ssh-public-key` / `devbox-ssh-private-key`).
 param deployDevbox = true
 param devboxSubnetId = '/subscriptions/be5924ac-1083-4a1b-be92-7b444882cfd9/resourceGroups/c4b0a8-prod-networking/providers/Microsoft.Network/virtualNetworks/c4b0a8-prod-vwan-spoke/subnets/snet-servers'

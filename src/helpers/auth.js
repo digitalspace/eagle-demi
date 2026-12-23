@@ -4,6 +4,7 @@ const crypto = require('crypto');
 const { logger } = require('../utils/logger');
 const jwt = require('jsonwebtoken');
 const jwksClient = require('jwks-rsa');
+const { JwksRateLimitError, SigningKeyNotFoundError } = jwksClient;
 const config = require('../config');
 const apiKeys = require('../repositories/api-keys');
 const { parseKey, verify, isLive, isStorableId } = require('./api-key');
@@ -112,8 +113,7 @@ async function resolveGatewaySubscription(name) {
  * Empty list = permissive, dev and local only (`src/config.js` refuses an empty list on test and
  * prod). An unlisted client is rejected, not demoted to public, so no caller is half-admitted.
  */
-function isAllowedClient(decoded) {
-  const allowed = config.allowedClients;
+function isAllowedClient(decoded, allowed = config.allowedClients) {
   if (!Array.isArray(allowed) || allowed.length === 0) return true;
 
   const azp = decoded && (decoded.azp || decoded.client_id);
@@ -150,6 +150,9 @@ const clientInstance = jwksClient({
 function getKey(header, callback) {
   clientInstance.getSigningKey(header.kid, (err, key) => {
     if (err) {
+      // An unknown kid, or the fetch limit a flood of them trips, is a bad token; anything else
+      // (fetch, network, empty key set) is an outage.
+      err.keySetUnavailable = !(err instanceof SigningKeyNotFoundError || err instanceof JwksRateLimitError);
       callback(err);
     } else {
       callback(null, key.publicKey || key.rsaPublicKey);
@@ -166,35 +169,35 @@ function isBreakGlassKey(apiKey) {
   return Boolean(apiKey) && validKeys.length > 0 && matchesConfiguredKey(apiKey, validKeys);
 }
 
-/** Would `authenticate` accept this X-Api-Key? A failed registry lookup counts as no. */
+/** Would `authenticate` accept this X-Api-Key? Rejects when the registry cannot be read. */
 async function isValidApiKey(apiKey) {
   if (isBreakGlassKey(apiKey)) return true;
   const parsed = apiKey ? parseKey(apiKey) : null;
   if (!parsed) return false;
-  try {
-    return Boolean(await resolveRegistryKey(parsed));
-  } catch (err) {
-    logger.error(`[demi-api] API key lookup failed: ${err.message}`);
-    return false;
-  }
+  return Boolean(await resolveRegistryKey(parsed));
 }
+
+/** SSO_AUDIENCE plus `opts.audiences`. Extras only widen an enforced check, so none when SSO_AUDIENCE is empty. */
+function audienceFor(opts) {
+  const extra = (opts && opts.audiences) || [];
+  return config.ssoAudience && extra.length ? [config.ssoAudience, ...extra] : config.ssoAudience;
+}
+
+const AUTH_UNAVAILABLE = 'Authentication is unavailable. Retry the request.';
 
 /** Catch for a failed registry read: an outage, not a bad credential, so the caller may retry. */
 function lookupFailed(what, onFailure) {
   return (err) => {
     logger.error(`[demi-api] ${what} lookup failed`, { error: err.message, stack: err.stack });
-    return onFailure(503, 'Authentication is unavailable. Retry the request.');
+    return onFailure(503, AUTH_UNAVAILABLE);
   };
 }
 
 /**
- * Authenticates request via X-Api-Key or Keycloak Bearer token.
- *
- * @param {object} req Express request
- * @param {function} onSuccess Callback when auth succeeds: fn(user)
- * @param {function} onFailure Callback when auth fails: fn(status, error)
+ * Authenticates request via X-Api-Key or Keycloak Bearer token: onSuccess(user), onFailure(status, error).
+ * `opts.clients` replaces DEMI_ALLOWED_CLIENTS and `opts.audiences` adds to SSO_AUDIENCE, Bearer only.
  */
-function authenticate(req, onSuccess, onFailure) {
+function authenticate(req, onSuccess, onFailure, opts) {
   // Keys from config only; the repo is public. Never accept `DOCLING_API_KEY` here: an outbound
   // secret must never be an inbound credential.
   const apiKey = req.header('X-Api-Key');
@@ -221,7 +224,7 @@ function authenticate(req, onSuccess, onFailure) {
   if (isBreakGlassKey(apiKey)) {
     logger.info('[demi-api] Authenticated internal-service via break-glass ADMIN_API_KEY');
     // No `compliance`: one shared secret must not open the sealed compartment
-    // (docs/rbac-architecture.md §1, condition 1).
+    // (/demi/access/attribute-level-access/ "Level 0: sealed compartment").
     return onSuccess({
       preferred_username: 'internal-service',
       realm_access: { roles: ['sysadmin', 'staff', 'demi-admin'] }
@@ -275,27 +278,44 @@ function authenticate(req, onSuccess, onFailure) {
       return onFailure(401, 'Unauthorized. Malformed Bearer token.');
     }
 
+    const audience = audienceFor(opts);
     const options = {
       algorithms: ['RS256'],
       issuer: config.ssoIssuer,
       // Absent rather than empty: jsonwebtoken treats a falsy `audience` as a claim to match, so
       // passing '' would reject every token instead of skipping the check.
-      ...(config.ssoAudience ? { audience: config.ssoAudience } : {})
+      ...(audience ? { audience } : {})
     };
 
-    jwt.verify(token, getKey, options, (err, decoded) => {
+    // jsonwebtoken rewraps a getKey error and drops its fields, so the outage tag is kept here.
+    let keySetError = null;
+    const keyFor = (header, callback) => getKey(header, (err, key) => {
+      if (err && err.keySetUnavailable) keySetError = err;
+      callback(err, key);
+    });
+
+    jwt.verify(token, keyFor, options, (err, decoded) => {
+      if (keySetError) return lookupFailed('JWKS signing key', onFailure)(keySetError);
       if (err) {
+        const failed = 'Unauthorized. JWT verification failed.';
+        // jsonwebtoken checks the audience after signature and expiry, so these claims are verified.
+        if (opts && /^jwt audience invalid/.test(err.message)) {
+          return onFailure(401, failed, { reason: 'audience', claims: jwt.decode(token) });
+        }
         // The reason stays in the log: the body is read by unauthenticated callers.
         logger.warn(`[demi-api] JWT verification error: ${err.message}`);
-        return onFailure(401, 'Unauthorized. JWT verification failed.');
+        return onFailure(401, failed);
       }
 
       // Authentication only; route access is `middleware/auth.js`. A role check here would leave
       // passiveAuth callers anonymous, so scoped `project:` users never reach TIER.SCOPED.
       const azp = decoded.azp || decoded.client_id;
-      if (!isAllowedClient(decoded)) {
+      if (!isAllowedClient(decoded, opts && opts.clients)) {
+        const refused = 'Unauthorized. Client is not permitted to call this API.';
+        // With opts the caller logs the refusal, so each one stays a single line.
+        if (opts) return onFailure(401, refused, { reason: 'azp-not-listed', claims: decoded });
         logger.warn(`[demi-api] Client '${azp || 'unknown'}' is not in DEMI_ALLOWED_CLIENTS; refused.`);
-        return onFailure(401, 'Unauthorized. Client is not permitted to call this API.');
+        return onFailure(401, refused);
       }
 
       logger.debug(`[demi-api] Authenticated ${decoded.preferred_username || 'token'} (client ${azp || 'unknown'})`);
@@ -308,9 +328,11 @@ function authenticate(req, onSuccess, onFailure) {
 }
 
 module.exports = {
+  AUTH_UNAVAILABLE,
   authenticate,
   fromGateway,
   isValidApiKey,
+  lookupFailed,
   matchesConfiguredKey,
   isAllowedClient,
   isRegistryIdentity,

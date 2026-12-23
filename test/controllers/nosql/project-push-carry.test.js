@@ -14,6 +14,7 @@ const syncOut = require('../../../src/sync-out');
 const aiSearch = require('../../../src/search/ai-search');
 const documents = require('../../../src/repositories/documents');
 const { DUPLICATE_ID } = require('../../../src/helpers/duplicate-id');
+const { logger } = require('../../../src/utils/logger');
 const {
   mockRes, STAFF, PROJECT_EAGLE_ID, eagleProject, storedEagleProject, projectReadForWriteFromGet
 } = require('../../helpers/eagle-mirror-fixtures');
@@ -295,20 +296,56 @@ test('a DEMI PUT on an Eagle project', async (t) => {
     assert.deepStrictEqual([state.row.name, state.row.description], ['Nicomen Wind', 'Staff text']);
   });
 
-  await t.test('/level leaves an Eagle project Eagle\'s: the next push still lands', async () => {
-    const state = store(t, storedEagleProject({ sector: 'Energy' }));
+  /** `PUT /projects/:id/level` with the cascade stubbed; returns the response. */
+  async function setLevel(body) {
     t.mock.method(aiSearch, 'writeAcls', async (_index, rows) => rows.length);
     t.mock.method(documents, 'setAclForProject', async () => ({ succeeded: 0, failed: 0, rows: [] }));
+    const res = mockRes();
+    await projectController.setLevel({ params: { id: '207' }, query: {}, user: STAFF, body }, res);
+    return res;
+  }
 
-    const level = mockRes();
-    await projectController.setLevel({ params: { id: '207' }, query: {}, user: STAFF, body: { level: 3 } }, level);
+  await t.test('/level takes an Eagle project over: the next push changes only its Eagle copy', async () => {
+    const state = store(t, storedEagleProject({ sector: 'Energy' }));
+
+    const level = await setLevel({ level: 3 });
     await projectController.upsertFromEagle({
       params: { eagleId: PROJECT_EAGLE_ID }, query: {}, user: STAFF, body: { doc: eagleProject({ sector: 'Mining' }) }
     }, mockRes());
 
     assert.strictEqual(level.statusCode, 200);
-    assert.ok(!('demiOwnedAt' in state.row));
-    assert.strictEqual(state.row.sector, 'Mining');
+    assert.ok(state.row.demiOwnedAt);
+    assert.strictEqual(state.row.sector, 'Energy');
+    assert.strictEqual(state.row.sources.eagle.sector, 'Mining');
+  });
+
+  for (const [what, body] of [
+    ['an unpublish', { level: 2 }],
+    ['a publish', { level: 4, confirm: true, reason: 'Published in EPIC admin' }]
+  ]) {
+    await t.test(`/level ${what} of an Eagle project bumps syncVersion, queues it and logs the takeover`, async () => {
+      const state = store(t, storedEagleProject({ ...(body.level === 4 && { read: ['staff'], isPublished: false }), syncVersion: 2 }));
+      const info = [];
+      t.mock.method(logger, 'info', (message, meta) => { info.push({ message, meta }); });
+
+      const res = await setLevel(body);
+
+      assert.strictEqual(res.statusCode, 200);
+      assert.strictEqual(state.row.syncVersion, 3);
+      assert.deepStrictEqual(state.queued.map(q => [q.item.id, q.options.kind]), [['207', 'project']]);
+      assert.deepStrictEqual(info.filter(line => line.message.includes('took over')).map(line => line.meta.route),
+        ['PUT /projects/:id/level']);
+    });
+  }
+
+  await t.test('/level to the level the project already has takes it over and queues it', async () => {
+    const state = store(t, storedEagleProject({ read: ['staff'], isPublished: false }));
+
+    const res = await setLevel({ level: 2 });
+
+    assert.strictEqual(res.statusCode, 200);
+    assert.ok(state.row.demiOwnedAt);
+    assert.deepStrictEqual(state.queued.map(q => q.options.kind), ['project']);
   });
 
   await t.test('of dateUpdated alone leaves the project Eagle\'s', async () => {

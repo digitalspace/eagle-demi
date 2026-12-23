@@ -22,12 +22,12 @@ param peSubnetId string
 param actionGroupId string
 
 // Name a secret here only once it is set on that vault: a reference to a missing secret leaves
-// the app setting unresolved. deploy-infra.sh checks the list.
+// the app setting unresolved. scripts/infra-preflight.sh checks the list.
 @description('Optional secret names this environment\'s vault holds, e.g. notify-api-key, edge-secret. Empty leaves those app settings blank.')
 param optionalSecretNames array = []
 
-// The names the API cannot start without. deploy-infra.sh reads this list out of this file, so it
-// is the one place the set is written down.
+// The names the API cannot start without. scripts/infra-preflight.sh reads this list out of this
+// file, so it is the one place the set is written down.
 var requiredSecretNames = [
   'admin-api-key'
   'track-client-secret'
@@ -40,8 +40,8 @@ var requiredSecretNames = [
   'analytics-audit-header'
 ]
 
-// OpenShift sync tokens go in optionalSecretNames: deploy-infra.sh reads the list above as
-// literal strings and would skip an interpolated name.
+// OpenShift sync tokens go in optionalSecretNames: scripts/infra-preflight.sh reads the list above
+// as literal strings and would skip an interpolated name.
 
 // 3-24 characters, alphanumeric and hyphens, must start with a letter. `demi-kv-prod` is 12.
 var vaultName = 'demi-kv-${environmentName}'
@@ -148,7 +148,7 @@ output vaultUri string = vault.properties.vaultUri
 // One place composes a secret identifier, so a stray missing slash cannot differ between names.
 var secretUriBase = '${vault.properties.vaultUri}secrets/'
 
-// deploy-infra.sh checks the live vault against this list, since a missing name never resolves.
+// scripts/infra-preflight.sh checks the live vault against this list: a missing name never resolves.
 output secretNames array = union(requiredSecretNames, optionalSecretNames)
 
 // VERSIONLESS on purpose (no `/<version>` suffix), so a new version needs no infrastructure deploy.
@@ -169,6 +169,11 @@ output notifyApiKeySecretUri string = contains(optionalSecretNames, 'notify-api-
 // Same rule: empty means X-Edge-Secret is ignored, which is what an environment with no Front Door
 // in front of it wants.
 output edgeSecretUri string = contains(optionalSecretNames, 'edge-secret') ? '${secretUriBase}edge-secret' : ''
+// The two eagle-centre Keycloak clients. Named in the list above so infra-preflight.sh checks the
+// live vault holds them: the manage client is the privileged realm identity, and an unresolved
+// reference reads as an empty secret, which fails every centre write with a 401 rather than loudly.
+output centreKcReadSecretUri string = contains(optionalSecretNames, 'centre-kc-read-secret') ? '${secretUriBase}centre-kc-read-secret' : ''
+output centreKcManageSecretUri string = contains(optionalSecretNames, 'centre-kc-manage-secret') ? '${secretUriBase}centre-kc-manage-secret' : ''
 // Empty on prod, which runs ungated. Not named ...PasswordSecretUri: the linter reads "password"
 // in an output name as a secret value.
 output accessGateSecretUri string = contains(optionalSecretNames, 'access-gate-password') ? '${secretUriBase}access-gate-password' : ''

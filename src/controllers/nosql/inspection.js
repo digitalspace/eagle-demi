@@ -11,7 +11,7 @@ const { sameAccess } = require('../../helpers/access-sql');
 const { logger } = require('../../utils/logger');
 const { admitParent, refusalCode } = require('../../helpers/parent-admit');
 const { pushHandler } = require('./eagle-mirror');
-const { upsertWithRetry, underDeleteCeiling } = require('../../domain/eagle-push');
+const { upsertWithRetry, underDeleteCeiling, readSettled, finishWrite } = require('../../domain/eagle-push');
 const { listHandler, getHandler } = require('./mirror-reads');
 
 const { KINDS, ENTITY } = inspections;
@@ -140,19 +140,14 @@ async function mirrorFromEagle(kind, eagleId, doc, { pushedAt = null } = {}) {
   const written = await upsertWithRetry(
     inspections,
     (current) => mirrorItem(kind, eagleId, doc, place, read, current),
-    () => inspections.readForWrite(eagleId, place.inspection),
+    () => readSettled(inspections, eagleId, place.inspection),
     { pushedAt }
   );
-  if (written.status === 'conflict' || written.ignored) return written;
-  const { saved, existing } = written;
-
-  // Moved inspection: the old partition still holds a listable copy.
-  if (existing && String(existing.inspection) !== saved.inspection) {
-    await inspections.deleteById(existing.id, existing.inspection);
-  }
-
-  const moved = kind !== KINDS.ITEM && existing && !sameAccess(existing.read, saved.read);
-  return { saved, existing, cascadeError: moved ? await cascade(saved) : null };
+  const { existing } = written;
+  return finishWrite(inspections, written, async (saved) => {
+    const relevelled = kind !== KINDS.ITEM && existing && !sameAccess(existing.read, saved.read);
+    return { saved, existing, cascadeError: relevelled ? await cascade(saved) : null };
+  });
 }
 
 function upsertHandler(kind) {

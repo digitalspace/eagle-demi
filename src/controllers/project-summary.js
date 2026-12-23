@@ -2,7 +2,7 @@
 
 /**
  * Stored AI summary: the page never calls a model, it point-reads what src/ai/project-summary.js wrote.
- * The gate is the PROJECT: the record cites public sources only, so it is never narrower than the project.
+ * Two gates: the project, and every DEMI document the record names, since one may have closed after generation.
  */
 
 const projects = require('../repositories/projects');
@@ -24,6 +24,37 @@ function readProject(access, id) {
   return projects.EAGLE_OBJECT_ID.test(id)
     ? projects.getByEagleId(access, id)
     : projects.getById(access, id);
+}
+
+/** Every value stored under one of `keys`, at any depth, so a new section is covered without an edit here. */
+function valuesUnder(value, keys, found = []) {
+  if (!value || typeof value !== 'object') return found;
+  for (const [key, child] of Object.entries(value)) {
+    if (keys.includes(key)) found.push(child);
+    else valuesUnder(child, keys, found);
+  }
+  return found;
+}
+
+/** The DEMI documents a record names, once each. An `iaac:` id is a federal registry document, not a row here. */
+function namedDocumentIds(record) {
+  const ids = valuesUnder(record, ['documentId', 'sourceDocumentId']).filter(id => id != null).map(String);
+  // The generator writes failed amendments as text: `no_text: <id>, <id>; truncated: <id>`.
+  const failed = String(record.sectionErrors?.amendments || '').split('; ')
+    .flatMap(group => (group.split(': ')[1] || '').split(', ')).filter(Boolean);
+  return [...new Set([...ids, ...failed])].filter(id => !id.startsWith('iaac:'));
+}
+
+/** `listByIds` builds one IN list per call; keep it bounded. */
+const DOCUMENT_BATCH = 200;
+
+/** How many of `ids` this caller cannot read as documents of this project. */
+async function unreadableCount(access, ids, projectId) {
+  let readable = 0;
+  for (let i = 0; i < ids.length; i += DOCUMENT_BATCH) {
+    readable += (await documents.listByIds(access, ids.slice(i, i + DOCUMENT_BATCH), [projectId])).length;
+  }
+  return ids.length - readable;
 }
 
 /** `GET /api/projects/:id/summary` */
@@ -52,6 +83,15 @@ exports.getProjectSummary = async (req, res) => {
     if (record.sourceAccess !== SOURCE_ACCESS) {
       logger.warn('[project-summary] record withheld: it does not assert public sources', {
         projectId: String(project.id), sourceAccess: record.sourceAccess || null
+      });
+      return res.status(404).json({ error: 'no_summary' });
+    }
+
+    // The whole record: facts and prose both name documents, so no part is safe to keep.
+    const unreadable = await unreadableCount(access, namedDocumentIds(record), project.id);
+    if (unreadable > 0) {
+      logger.warn('[project-summary] record withheld: it names documents this caller cannot read', {
+        projectId: String(project.id), unreadable
       });
       return res.status(404).json({ error: 'no_summary' });
     }
@@ -96,36 +136,19 @@ exports.getDocumentChunks = async (req, res) => {
 };
 
 /**
- * Every `citations` number under `sections`. Walks instead of naming paths: sections differ in
- * shape, and a new section must be covered without an edit here.
- */
-function citationNumbers(value, found = []) {
-  if (Array.isArray(value)) {
-    for (const item of value) citationNumbers(item, found);
-  } else if (value && typeof value === 'object') {
-    for (const [key, child] of Object.entries(value)) {
-      if (key === 'citations' && Array.isArray(child)) found.push(...child);
-      else citationNumbers(child, found);
-    }
-  }
-  return found;
-}
-
-/**
  * Shallow shape check. Number and date grounding live in the generator, which holds the chunks;
  * citation range is checked here because both sides are in the body.
  */
 function contractError(body) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return 'body must be an object';
   if (typeof body.generatedAt !== 'string' || !body.generatedAt) return 'generatedAt is required';
-  // The record's own claim that it cites public documents only, which lets the read route gate on
-  // the project alone.
+  // The record's own claim that every document it cites was public when it was generated.
   if (body.sourceAccess !== SOURCE_ACCESS) return `sourceAccess must be "${SOURCE_ACCESS}"`;
   if (!body.facts || typeof body.facts !== 'object') return 'facts is required';
   if (!body.sections || typeof body.sections !== 'object') return 'sections is required';
   if (!Array.isArray(body.citations)) return 'citations must be an array';
 
-  const cited = citationNumbers(body.sections);
+  const cited = valuesUnder(body.sections, ['citations']).filter(Array.isArray).flat();
   const bad = cited.findIndex(n => !Number.isInteger(n) || n < 1 || n > body.citations.length);
   if (bad !== -1) {
     return `a section cites source ${JSON.stringify(cited[bad])}, outside 1..${body.citations.length}`;

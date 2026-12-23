@@ -77,7 +77,11 @@ async function assertBackedUp(s3Key, stat, options = {}) {
   }
 
   if (props.contentLength !== stat.size) return { ok: false, reason: 'size-mismatch' };
-  if (!etagMatches(bareEtag(stat.etag), props)) return { ok: false, reason: 'md5-mismatch' };
+  // An Azure etag is opaque, never an MD5, so a stat's Content-MD5 decides when it has one.
+  const matches = stat.contentMd5
+    ? Boolean(props.contentMD5) && Buffer.from(props.contentMD5).toString('hex') === stat.contentMd5
+    : etagMatches(bareEtag(stat.etag), props);
+  if (!matches) return { ok: false, reason: 'md5-mismatch' };
   if (props.accessTier !== 'Archive') return { ok: false, reason: 'not-archive' };
   return { ok: true };
 }

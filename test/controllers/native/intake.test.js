@@ -1,7 +1,7 @@
 'use strict';
 
 /**
- * POST and GET /api/intake/uploads through the real route table: the stored row and the answer are
+ * POST and GET /api/intake/uploads, and the abandon POST, through the real route table: the stored row and the answer are
  * the observable surface. Cosmos and the intake account are stubbed.
  */
 
@@ -27,6 +27,7 @@ const authMiddleware = require('../../../src/middleware/auth');
 const { requireWrite } = require('../../../src/middleware/require-roles');
 const { logger } = require('../../../src/utils/logger');
 const { readForLevel } = require('../../../src/helpers/access-sql');
+const { fakeStore, fakeAccount } = require('../../intake/fakes');
 
 const AUTHED = { 'content-type': 'application/json', 'x-api-key': SUITE_KEY };
 const PROJECT = { id: '207', read: ['staff', 'idir'], region: 'Peace' };
@@ -454,7 +455,9 @@ const LISTED = [
     scanRejectReason: null, createdAt: '2026-11-27T10:00:00.000Z', s3Key: '207/x.pdf' },
   { id: 'r2', projectId: '207', requestedRead: readForLevel(2), displayName: 'Two', scanStatus: 'rejected',
     scanRejectReason: 'malicious', publishOnRelease: true, createdAt: '2026-11-26T10:00:00.000Z',
-    scannedAt: '2026-11-26T10:05:00.000Z' },
+    scannedAt: '2026-11-26T10:05:00.000Z', documentSource: 'PROJECT', datePosted: '2026-11-25T00:00:00.000Z',
+    typeId: 'list-type', type: 'Report', milestoneId: 'list-ms', milestone: 'Application', legislation: 2002,
+    documentAuthor: 'Proponent Ltd.', description: 'Not listed' },
   { id: 'r3', projectId: '207', requestedRead: readForLevel(1), displayName: 'Team only', scanStatus: 'pending',
     createdAt: '2026-11-27T09:00:00.000Z' },
   { id: 'o1', projectId: '300', requestedRead: readForLevel(2), displayName: 'Other', scanStatus: 'pending',
@@ -493,12 +496,24 @@ test('list: a row requested at level 1 is left out for a caller off the project 
   assert.deepStrictEqual(res.body.map(row => row.id), ['r1', 'r2']);
 });
 
-test('list: a listed upload carries only the seven answered fields', async (t) => {
+test('list: a listed upload carries only the 13 answered fields, row fields as stored', async (t) => {
   wire(t, { listed: LISTED });
   const res = await listAs(SYSADMIN, { projectId: '207' });
   assert.deepStrictEqual(res.body[1], {
     id: 'r2', displayName: 'Two', scanStatus: 'rejected', scanRejectReason: 'malicious', publishOnRelease: true,
-    createdAt: '2026-11-26T10:00:00.000Z', scannedAt: '2026-11-26T10:05:00.000Z'
+    createdAt: '2026-11-26T10:00:00.000Z', scannedAt: '2026-11-26T10:05:00.000Z', documentSource: 'PROJECT',
+    datePosted: '2026-11-25T00:00:00.000Z', type: 'Report', milestone: 'Application', legislation: 2002,
+    documentAuthor: 'Proponent Ltd.'
+  });
+});
+
+test('list: a stored upload without row fields answers each as null', async (t) => {
+  wire(t, { listed: LISTED });
+  const res = await listAs(SYSADMIN, { projectId: '207' });
+  assert.deepStrictEqual(res.body[0], {
+    id: 'r1', displayName: 'One', scanStatus: 'pending', scanRejectReason: null, publishOnRelease: false,
+    createdAt: '2026-11-27T10:00:00.000Z', scannedAt: null, documentSource: null, datePosted: null, type: null,
+    milestone: null, legislation: null, documentAuthor: null
   });
 });
 
@@ -585,4 +600,106 @@ test('a scoped key gets 404 on create under a public notification outside its sc
 test('a scoped key gets 404 on the status of an upload under a notification outside its scope', async (t) => {
   wire(t, { project: null, notification: { ...NOTIFICATION, read: readForLevel(4) }, stored: UNDER_NOTIFICATION });
   assert.strictEqual((await statusAs(SCOPED_WRITER, 'u1')).statusCode, 404);
+});
+
+const ABANDONABLE = {
+  id: 'u1', projectId: '207', scanStatus: 'pending', read: [], requestedRead: readForLevel(2),
+  displayName: 'a.pdf', createdAt: '2026-11-27T10:00:00.000Z'
+};
+// A file in incoming. On a settled row: a release whose delete failed, or a PUT that landed after the reject.
+const LEFT_BLOB = { incoming: { u1: { bytes: Buffer.from('%PDF'), etag: '"0x1"' } } };
+
+/** The row held in a fake store, the intake account seeded with `incoming`. */
+function wireAbandon(t, stored, { incoming = {}, project = PROJECT } = {}) {
+  wire(t, { project });
+  const fake = fakeStore([stored]);
+  const account = fakeAccount(incoming);
+  t.mock.method(store, 'findById', fake.findById);
+  t.mock.method(store, 'settle', fake.settle);
+  t.mock.method(blobs, 'quarantine', account.blobs.quarantine);
+  return { rows: fake.rows, account };
+}
+
+async function abandonAs(user, id) {
+  const res = mockRes();
+  await intake.abandonUpload({ user, params: { id }, headers: {}, query: {} }, res);
+  return res;
+}
+
+test('abandon: a pending upload with no file is rejected as no-upload, as the sweep would', async (t) => {
+  const { rows } = wireAbandon(t, ABANDONABLE);
+  await withServer(async (call) => {
+    const res = await call('/api/intake/uploads/u1/abandon', { method: 'POST', headers: { 'x-api-key': SUITE_KEY } });
+    assert.strictEqual(res.status, 200);
+    assert.deepStrictEqual(await res.json(), { documentId: 'u1', scanStatus: 'rejected', scanRejectReason: 'no-upload' });
+  });
+  const row = rows.get('u1');
+  assert.strictEqual(row.scanStatus, 'rejected');
+  assert.strictEqual(row.scanRejectReason, 'no-upload');
+  assert.deepStrictEqual(row.read, []);
+  assert.strictEqual(row.isPublished, false);
+});
+
+test('abandon: an upload whose file arrived is 409 and left to the scan', async (t) => {
+  const { rows, account } = wireAbandon(t, ABANDONABLE, LEFT_BLOB);
+  const res = await abandonAs(SYSADMIN, 'u1');
+  assert.strictEqual(res.statusCode, 409);
+  assert.deepStrictEqual(res.body, { scanStatus: 'pending' });
+  assert.strictEqual(rows.get('u1').scanStatus, 'pending');
+  assert.ok(account.containers.incoming.has('u1'));
+  assert.strictEqual(account.containers.quarantine.size, 0);
+});
+
+test('abandon: a clean upload is 409 and not written', async (t) => {
+  const { rows } = wireAbandon(t, { ...ABANDONABLE, scanStatus: 'clean', read: readForLevel(2) }, LEFT_BLOB);
+  const res = await abandonAs(SYSADMIN, 'u1');
+  assert.strictEqual(res.statusCode, 409);
+  assert.deepStrictEqual(res.body, { scanStatus: 'clean' });
+  assert.strictEqual(rows.get('u1').scanStatus, 'clean');
+});
+
+test('abandon: a rejected upload is 409 and keeps its reason', async (t) => {
+  const { rows } = wireAbandon(t, { ...ABANDONABLE, scanStatus: 'rejected', scanRejectReason: 'malicious' }, LEFT_BLOB);
+  const res = await abandonAs(SYSADMIN, 'u1');
+  assert.strictEqual(res.statusCode, 409);
+  assert.deepStrictEqual(res.body, { scanStatus: 'rejected' });
+  assert.strictEqual(rows.get('u1').scanRejectReason, 'malicious');
+});
+
+test('abandon: an upload the scan released between read and settle is 409 with its new status', async (t) => {
+  const { rows } = wireAbandon(t, { ...ABANDONABLE, scanStatus: 'clean', read: readForLevel(2) });
+  t.mock.method(store, 'findById', async () => ({ ...ABANDONABLE }), { times: 1 });
+  const res = await abandonAs(SYSADMIN, 'u1');
+  assert.strictEqual(res.statusCode, 409);
+  assert.deepStrictEqual(res.body, { scanStatus: 'clean' });
+  assert.strictEqual(rows.get('u1').scanStatus, 'clean');
+});
+
+test('abandon: a read-only credential is refused with 403', () => {
+  const route = routes.find(r => r.method === 'post' && r.path === '/intake/uploads/:id/abandon');
+  const res = { status(code) { this.statusCode = code; return this; }, json() { return this; } };
+  let passed = false;
+
+  route.guards[1]({ user: { realm_access: { roles: ['demi-service-read'] } } }, res, () => { passed = true; });
+
+  assert.strictEqual(res.statusCode, 403);
+  assert.strictEqual(passed, false);
+});
+
+test('abandon: an upload in a parent the caller cannot see is 404 and stays pending', async (t) => {
+  const { rows } = wireAbandon(t, ABANDONABLE, { project: null });
+  assert.strictEqual((await abandonAs(STAFF, 'u1')).statusCode, 404);
+  assert.strictEqual(rows.get('u1').scanStatus, 'pending');
+});
+
+test('abandon: a team-only upload is 404 for a writer off the project team, and stays pending', async (t) => {
+  const { rows } = wireAbandon(t, { ...ABANDONABLE, requestedRead: readForLevel(1) });
+  assert.strictEqual((await abandonAs(STAFF, 'u1')).statusCode, 404);
+  assert.strictEqual(rows.get('u1').scanStatus, 'pending');
+});
+
+test('abandon: staff may abandon an upload they could read once released', async (t) => {
+  const { rows } = wireAbandon(t, ABANDONABLE);
+  assert.strictEqual((await abandonAs(STAFF, 'u1')).statusCode, 200);
+  assert.strictEqual(rows.get('u1').scanRejectReason, 'no-upload');
 });

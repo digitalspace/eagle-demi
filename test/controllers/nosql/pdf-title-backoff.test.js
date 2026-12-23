@@ -23,6 +23,7 @@ const DOC = {
 };
 const STAT = { size: 1000, etag: 'aa', versionId: 'v1', contentType: 'application/pdf' };
 const ago = ms => new Date(Date.now() - ms).toISOString();
+const HOUR = 60 * 60 * 1000;
 
 /** One stored row behind etag-guarded patches, the only row on the work list; the store holds `stat`. */
 function world(t, row, { stat = STAT, gate = { ok: true } } = {}) {
@@ -95,6 +96,18 @@ test('pdf title give-up rules', async (t) => {
     assert.deepEqual(await pendingIds(), [], 'inside the back-off');
     db.row.pdfTitle.refused.at = ago(REFUSAL_BACKOFF_MS + 1000);
     assert.deepEqual(await pendingIds(), [ID], 'listed again after it');
+  });
+
+  await t.test('a no-backup refusal is retried after an hour, a size-mismatch only after a day', async (t) => {
+    const db = world(t, DOC, { gate: { ok: false, reason: 'no-backup' } });
+    assert.equal((await call(controller.lease)).body.reason, 'no-backup');
+    assert.deepEqual(await pendingIds(), [], 'inside the back-off');
+    db.row.pdfTitle.refused.at = ago(HOUR + 1000);
+    assert.deepEqual(await pendingIds(), [ID], 'no-backup listed after an hour');
+    db.row.pdfTitle.refused = { reason: 'size-mismatch', at: ago(HOUR + 1000) };
+    assert.deepEqual(await pendingIds(), [], 'size-mismatch still backing off');
+    db.row.pdfTitle.refused.at = ago(REFUSAL_BACKOFF_MS + 1000);
+    assert.deepEqual(await pendingIds(), [ID], 'size-mismatch listed after a day');
   });
 
   await t.test('a lease that passes the gate clears an earlier refusal', async (t) => {

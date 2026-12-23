@@ -13,8 +13,15 @@ const assert = require('node:assert');
 const cosmos = require('../../src/db/cosmos-nosql');
 const notifications = require('../../src/repositories/notifications');
 const updateParent = require('../../src/helpers/update-parent');
+const chunks = require('../../src/repositories/chunks');
+const documents = require('../../src/repositories/documents');
+const syncOut = require('../../src/sync-out');
 const images = require('../../src/domain/update-images');
+const staffUpdates = require('../../src/domain/updates');
+const { mirrorFromEagle } = require('../../src/controllers/nosql/update');
 const { setAclForProject } = require('../../src/helpers/update-acl');
+const { ctxFor } = require('./domain-ctx');
+const { engagementRaceStore } = require('./engagement-race-store');
 const { fakeImages } = require('./update-images-store');
 const { PROJECT_EAGLE_ID, PUBLIC_ACL, PRIVATE_ACL, SEALED_AT } = require('./eagle-mirror-fixtures');
 
@@ -205,12 +212,13 @@ test('setAclForProject — updates follow their project', async (t) => {
 
   await t.test('a published DEMI update opened by its project publishes its own private upload', async () => {
     const image = '5c1f7a3e9b1d2c0012370001';
-    stub(t, [{
+    const row = {
       id: 'u1', read: ['staff', 'sysadmin'], sourceSystem: 'demi', demiRead: ['public', 'staff', 'sysadmin'],
       demiStatus: 'published', featuredImage: { document: image, alt: 'A creek' }
-    }]);
+    };
+    stub(t, [row]);
     t.mock.method(updateParent, 'readParent', async () => ({ id: 'p-1', kind: 'project', read: PUBLIC_PARENT }));
-    const store = fakeImages(t, [{ id: image, level: 2, documentSource: 'UPDATE', projectId: 'p-1' }]);
+    const store = fakeImages(t, [{ id: image, level: 2, documentSource: 'UPDATE', projectId: 'p-1' }], { showing: [row] });
 
     await setAclForProject(PROJECT_EAGLE_ID, PUBLIC_PARENT);
 
@@ -228,7 +236,9 @@ test('setAclForProject — updates follow their project', async (t) => {
     t.mock.method(images, 'publishFor', async (_ctx, update) => {
       published.push(update.id);
       if (published.length === 1) throw new Error('storage down');
+      return [];
     });
+    fakeImages(t, []);
 
     await setAclForProject(PROJECT_EAGLE_ID, PUBLIC_PARENT);
 
@@ -251,13 +261,14 @@ test('setAclForProject — updates follow their project', async (t) => {
 
   await t.test('a project closed after its read leaves an opened update\'s upload private', async () => {
     const image = '5c1f7a3e9b1d2c0012370001';
-    stub(t, [{
+    const row = {
       id: 'u1', read: ['staff', 'sysadmin'], sourceSystem: 'demi', demiRead: ['public', 'staff', 'sysadmin'],
       demiStatus: 'published', featuredImage: { document: image, alt: 'A creek' }
-    }]);
+    };
+    stub(t, [row]);
     t.mock.method(updateParent, 'readParent', async () => ({ id: 'p-1', kind: 'project', read: PUBLIC_PARENT }));
     const store = fakeImages(t, [{ id: image, level: 2, documentSource: 'UPDATE', projectId: 'p-1' }],
-      { parentRead: PRIVATE_ACL });
+      { parentRead: PRIVATE_ACL, showing: [row] });
 
     await setAclForProject(PROJECT_EAGLE_ID, PUBLIC_PARENT);
 
@@ -277,5 +288,127 @@ test('setAclForProject — updates follow their project', async (t) => {
   await t.test('an empty project ACL is refused rather than read as level 1', async () => {
     stub(t, []);
     await assert.rejects(setAclForProject(PROJECT_EAGLE_ID, []), TypeError);
+  });
+});
+
+const IMAGE = '5c1f7a3e9b1d2c0012370001';
+const OTHER_IMAGE = '5c1f7a3e9b1d2c0012370002';
+const STAFF = ctxFor(['sysadmin']);
+
+/** A project just opened over `rows`, which are still closed, with two private uploads. */
+function openedProject(t, rows) {
+  t.mock.method(syncOut, 'enqueueQuietly', async () => []);
+  const store = engagementRaceStore(t, [
+    { container: 'projects', id: 'p-1', eagleId: PROJECT_EAGLE_ID, read: PUBLIC_PARENT, isPublished: true },
+    ...rows.map(row => ({ container: 'updates', projectId: PROJECT_EAGLE_ID, read: PRIVATE_ACL, isPublished: false, ...row }))
+  ]);
+  const upload = { level: 2, documentSource: 'UPDATE', projectId: 'p-1' };
+  const uploads = fakeImages(t, [{ id: IMAGE, ...upload }, { id: OTHER_IMAGE, ...upload }], {
+    // The rows the `listShowingDocuments` query matches.
+    showing: () => store.rows('updates').filter(row => row.status === 'published' && row.read.includes('public'))
+  });
+  return { store, uploads, update: () => store.row('updates', 'u1') };
+}
+
+const published = (id) => ({
+  id, sourceSystem: 'demi', status: 'published', active: true, featuredImage: { document: IMAGE, alt: 'A creek' },
+  sources: { demi: { read: PUBLIC_ACL, status: 'published' } }
+});
+
+/** Run `writer` once, after the cascade's last check and just before the image write. */
+function beforeImageWrite(t, writer) {
+  const write = documents.setPublished;
+  let ran = false;
+  t.mock.method(documents, 'setPublished', async (...args) => {
+    if (!ran) {
+      ran = true;
+      await writer();
+    }
+    return write(...args);
+  });
+}
+
+const archive = () => staffUpdates.remove(STAFF, 'u1');
+
+test('setAclForProject — another writer moves an update while its project opens', async (t) => {
+  await t.test('an update with no status that a push closes before the patch stays closed', async (t) => {
+    const { store, update } = openedProject(t, [{ id: 'u1', status: null, active: true, sources: { eagle: { read: PUBLIC_ACL } } }]);
+    store.before('bulkVerified', 'updates', () =>
+      mirrorFromEagle('u1', { _id: 'u1', project: PROJECT_EAGLE_ID, active: false, read: PRIVATE_ACL }));
+
+    await setAclForProject(PROJECT_EAGLE_ID, PUBLIC_PARENT);
+
+    assert.deepStrictEqual(update().sources.eagle.read, PRIVATE_ACL, 'the push was stored');
+    assert.strictEqual(update().status, null);
+    assert.deepStrictEqual([update().read, update().isPublished], [PRIVATE_ACL, false]);
+  });
+
+  await t.test('an update archived before the patch: it stays closed and its image private', async (t) => {
+    const { store, uploads, update } = openedProject(t, [published('u1')]);
+    store.before('bulkVerified', 'updates', archive);
+
+    await setAclForProject(PROJECT_EAGLE_ID, PUBLIC_PARENT);
+
+    assert.strictEqual(update().status, 'archived');
+    assert.strictEqual(update().isPublished, false);
+    assert.strictEqual(uploads.level(IMAGE), 2);
+  });
+
+  await t.test('an update archived after the patch never has its image published', async (t) => {
+    const { store, uploads, update } = openedProject(t, [published('u1')]);
+    // The cascade's parent read, the first call after its patch.
+    store.before('query', 'projects', archive);
+
+    await setAclForProject(PROJECT_EAGLE_ID, PUBLIC_PARENT);
+
+    assert.strictEqual(update().status, 'archived');
+    assert.strictEqual(uploads.level(IMAGE), 2);
+    assert.deepStrictEqual(uploads.copied, [], 'not published and closed again');
+  });
+
+  await t.test('an update archived just before the image write: the image ends private', async (t) => {
+    const { uploads, update } = openedProject(t, [published('u1')]);
+    beforeImageWrite(t, archive);
+
+    await setAclForProject(PROJECT_EAGLE_ID, PUBLIC_PARENT);
+
+    assert.strictEqual(update().status, 'archived');
+    assert.ok(uploads.copied.includes(IMAGE), 'the image write landed after the archive');
+    assert.strictEqual(uploads.level(IMAGE), 2);
+  });
+
+  await t.test('the same when the publish fails after the image write landed', async (t) => {
+    const { uploads, update } = openedProject(t, [published('u1')]);
+    beforeImageWrite(t, archive);
+    const failing = t.mock.method(chunks, 'setAclForDocument', async () => ({ succeeded: 0, failed: 0 }));
+    failing.mock.mockImplementationOnce(async () => { throw new Error('chunks down'); });
+
+    await setAclForProject(PROJECT_EAGLE_ID, PUBLIC_PARENT);
+
+    assert.strictEqual(update().status, 'archived');
+    assert.ok(uploads.copied.includes(IMAGE), 'the image write landed after the archive');
+    assert.strictEqual(uploads.level(IMAGE), 2);
+  });
+
+  await t.test('an image another published update shows stays public', async (t) => {
+    const { uploads, update } = openedProject(t, [published('u1'), published('u2')]);
+    beforeImageWrite(t, archive);
+
+    await setAclForProject(PROJECT_EAGLE_ID, PUBLIC_PARENT);
+
+    assert.strictEqual(update().status, 'archived');
+    assert.strictEqual(uploads.level(IMAGE), 4);
+  });
+
+  await t.test('an image swapped before the patch is the one published', async (t) => {
+    const { store, uploads, update } = openedProject(t, [published('u1')]);
+    // A staff save that still saw the project closed, so it published no image itself.
+    store.before('bulkVerified', 'updates', () =>
+      cosmos.upsert('updates', { ...update(), featuredImage: { document: OTHER_IMAGE, alt: 'A bridge' } }));
+
+    await setAclForProject(PROJECT_EAGLE_ID, PUBLIC_PARENT);
+
+    assert.strictEqual(update().isPublished, true);
+    assert.deepStrictEqual([uploads.level(IMAGE), uploads.level(OTHER_IMAGE)], [2, 4]);
   });
 });

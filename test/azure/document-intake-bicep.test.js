@@ -16,9 +16,10 @@ const MAIN = read('azure/main.bicep');
 const API_MODULE = read('azure/modules/api-function-flex.bicep');
 const TEST_PARAMS = read('azure/main.test.bicepparam');
 const PROD_PARAMS = read('azure/main.prod.bicepparam');
-const DEPLOY = read('scripts/deploy-infra.sh', '#');
+const PREFLIGHT = read('scripts/infra-preflight.sh', '#');
 const COSMOS_MODULE = read('azure/modules/cosmos-nosql.bicep');
 const BLOBS = 'Microsoft.Storage/storageAccounts/blobServices/containers/blobs';
+const CONTAINER = '@Resource[Microsoft.Storage/storageAccounts/blobServices/containers:name]';
 
 const DEFENDER = resourceBlock(MODULE, 'defenderForStorage');
 
@@ -102,8 +103,8 @@ test('Defender settings match the intake plan table', async (t) => {
   });
 
   await t.test('writes the result as a blob index tag, which the sweep and the ABAC condition read', () => {
-    assert.match(DEFENDER, /blobScanResultsOptions: 'blobIndexTags'/);
-    assert.match(MODULE, /var scanResultTag = 'Malware scanning scan result'/);
+    assert.match(DEFENDER, /blobScanResultsOptions: 'BlobIndexTags'/);
+    assert.match(MODULE, /var scanResultTag = 'Malware Scanning scan result'/);
     assert.match(MODULE, /tags:\$\{scanResultTag\}<\$key_case_sensitive\$>\] StringEquals \\'No threats found\\'/);
   });
 
@@ -124,9 +125,9 @@ test('the cap is 5 GB on test and 25 GB on prod', () => {
   assert.match(MAIN, /^\s+capGBPerMonth: intakeCapGBPerMonth$/m);
 });
 
-test('intake is parked on prod only', () => {
+test('intake is on in both', () => {
   assert.match(TEST_PARAMS, /^param deployDocumentIntake = true$/m);
-  assert.match(PROD_PARAMS, /^param deployDocumentIntake = false$/m);
+  assert.match(PROD_PARAMS, /^param deployDocumentIntake = true$/m);
   assert.match(MAIN,
     /^module documentIntake '\.\/modules\/document-intake\.bicep' = if \(deployFoundation && deployDocumentIntake\) \{$/m);
 });
@@ -141,11 +142,15 @@ function moduleCall(source, symbol) {
 const subnet = (name) => '/subscriptions/7897ceb1-9a86-4639-87d7-7f9ff67142b3/resourceGroups/c4b0a8-test-networking' +
   `/providers/Microsoft.Network/virtualNetworks/c4b0a8-test-vwan-spoke/subnets/${name}`;
 
-// The shared endpoint subnet on test is full; moving the shared param would move five live endpoints.
-test('the intake endpoint has its own subnet and no other endpoint moves', async (t) => {
+// The shared endpoint subnet on test is full; moving the shared param would move four live endpoints.
+test('the intake, documents and map endpoints have their own subnets and no other endpoint moves', async (t) => {
   await t.test('test puts the intake endpoint on the privateEndpoint subnet', () => {
     assert.ok(TEST_PARAMS.includes(`param intakePrivateEndpointSubnetId = '${subnet('privateEndpoint')}'\n`));
     assert.ok(TEST_PARAMS.includes(`param privateEndpointSubnetId = '${subnet('c4b0a8-test-cond-ext-pe-subnet')}'\n`));
+  });
+
+  await t.test('test puts the documents endpoint on snet-demi-pe-test', () => {
+    assert.ok(TEST_PARAMS.includes(`param documentPrivateEndpointSubnetId = '${subnet('snet-demi-pe-test')}'\n`));
   });
 
   await t.test('an empty intake subnet falls back to the shared one', () => {
@@ -153,11 +158,24 @@ test('the intake endpoint has its own subnet and no other endpoint moves', async
       /^\s+peSubnetId: empty\(intakePrivateEndpointSubnetId\) \? privateEndpointSubnetId : intakePrivateEndpointSubnetId$/m);
   });
 
+  await t.test('an empty documents subnet falls back to the shared one', () => {
+    assert.match(moduleCall(MAIN, 'documentStorage'),
+      /^\s+peSubnetId: empty\(documentPrivateEndpointSubnetId\) \? privateEndpointSubnetId : documentPrivateEndpointSubnetId$/m);
+  });
+
+  await t.test('prod sets no documents subnet', () => {
+    assert.doesNotMatch(PROD_PARAMS, /^param documentPrivateEndpointSubnetId\b/m);
+  });
+
+  // Exempt by module, not by param name, so a new module that borrows an own-subnet param lands here.
   await t.test('every other endpoint still reads privateEndpointSubnetId', () => {
-    const others = [...MAIN.matchAll(/^\s+peSubnetId: (.+)$/gm)].map((m) => m[1])
-      .filter((v) => !v.includes('intakePrivateEndpointSubnetId'));
+    const ownSubnet = ['documentIntake', 'documentStorage', 'mapStore'];
+    const others = [...MAIN.matchAll(/^module (\w+) /gm)].map((m) => m[1])
+      .filter((symbol) => !ownSubnet.includes(symbol))
+      .map((symbol) => /^\s+peSubnetId: (.+)$/m.exec(moduleCall(MAIN, symbol))?.[1])
+      .filter(Boolean);
     assert.deepStrictEqual(others, [
-      'privateEndpointSubnetId', 'privateEndpointSubnetId', 'privateEndpointSubnetId', 'privateEndpointSubnetId',
+      'privateEndpointSubnetId', 'privateEndpointSubnetId', 'privateEndpointSubnetId',
       "deployFoundryPrivateEndpoint ? privateEndpointSubnetId : ''"
     ]);
   });
@@ -167,7 +185,28 @@ test('the intake endpoint has its own subnet and no other endpoint moves', async
 test('intake CORS admits the DEMI frontend and the eagle-admin host', () => {
   assert.match(moduleCall(MAIN, 'documentIntake'), /^\s+allowedOrigins: union\(frontendHostNames, intakeUploadOrigins\)$/m);
   assert.match(TEST_PARAMS, /^param intakeUploadOrigins = \[\n\s+'test\.projects\.eao\.gov\.bc\.ca'\n\]$/m);
-  assert.match(PROD_PARAMS, /^param intakeUploadOrigins = \[\]$/m);
+  assert.match(PROD_PARAMS, /^param intakeUploadOrigins = \[\n\s+'projects\.eao\.gov\.bc\.ca'\n\]$/m);
+});
+
+// Local eagle-admin dev servers upload to test; a local origin on prod would open it to any localhost page.
+test('intake CORS admits local dev origins on test only', async (t) => {
+  await t.test('the module adds extraOrigins as given, without an https:// prefix', () => {
+    assert.match(MODULE, /^var corsOrigins = concat\(map\(allowedOrigins, h => 'https:\/\/\$\{h\}'\), extraOrigins\)$/m);
+    assert.match(resourceBlock(MODULE, 'blobService'), /corsRules: empty\(corsOrigins\) \? \[\] : \[\n\s+\{\n\s+allowedOrigins: corsOrigins$/m);
+  });
+
+  await t.test('main.bicep drops intakeDevOrigins on prod', () => {
+    assert.match(moduleCall(MAIN, 'documentIntake'), /^\s+extraOrigins: environmentName == 'prod' \? \[\] : intakeDevOrigins$/m);
+  });
+
+  await t.test('test allows the local eagle-admin dev server', () => {
+    assert.match(TEST_PARAMS, /^param intakeDevOrigins = \[\n\s+'http:\/\/localhost:4200'\n\]$/m);
+  });
+
+  await t.test('prod sets no local origin', () => {
+    assert.match(PROD_PARAMS, /^param intakeDevOrigins = \[\]$/m);
+    assert.doesNotMatch(PROD_PARAMS, /localhost|127\.0\.0\.1/);
+  });
 });
 
 // eagle-edge derives the same host from the naming rule for the eagle-admin CSP.
@@ -279,20 +318,23 @@ test('the intake account is keyless and uploads stay private to the account', ()
   assert.match(resourceBlock(MODULE, 'blobService'), /deleteRetentionPolicy: \{\n {6}enabled: true/);
 });
 
-test('the API identity cannot read an unscanned blob or mark one clean', () => {
-  const grant = resourceBlock(MODULE, 'apiBlobContributor');
-  assert.match(grant, /condition: apiCondition\n {4}conditionVersion: '2\.0'/);
-  // Without this clause an upload SAS carrying tag rights could set the result tag itself.
-  assert.match(MODULE, /\/tags&\$keys\$&\] ForAllOfAllValues:StringNotEquals \{\\'\$\{scanResultTag\}\\'\}/);
-  assert.match(resourceBlock(MODULE, 'apiBlobDelegator'), /principalId: apiPrincipalId/);
+// Neither Contributor nor Delegator grants blobs/tags/write, so the API identity (and any SAS it signs)
+// cannot set the scan-result tag. Owner would let it mark a file clean.
+test('the API identity holds only Contributor with apiCondition and Delegator, never Owner', () => {
+  assert.strictEqual(moduleString('blobDelegatorRoleId'), 'db58b8e5-c6ad-4a2a-8342-4190687cbf4a');
+  const grants = roleAssignments().filter(({ block }) => /principalId: apiPrincipalId\n/.test(block));
+  assert.deepStrictEqual(grants.map((g) => g.symbol).sort(), ['apiBlobContributor', 'apiBlobDelegator']);
+  for (const { symbol, block } of grants) {
+    assert.match(block, /roleDefinitions', (blobDataContributorRoleId|blobDelegatorRoleId)\)/, symbol);
+  }
+  assert.match(resourceBlock(MODULE, 'apiBlobContributor'), /condition: apiCondition\n {4}conditionVersion: '2\.0'/);
 });
 
 test('the API identity ABAC condition', async (t) => {
-  const CONTAINER = '@Resource[Microsoft.Storage/storageAccounts/blobServices/containers:name]';
   const clauses = apiConditionClauses();
 
-  await t.test('has exactly three AND clauses', () => {
-    assert.strictEqual(clauses.length, 3);
+  await t.test('has exactly two AND clauses', () => {
+    assert.strictEqual(clauses.length, 2);
   });
 
   // Listing is excluded so the API can still enumerate incoming; the blob read itself stays gated.
@@ -304,7 +346,7 @@ test('the API identity ABAC condition', async (t) => {
   await t.test('clause 1 allows a read only in incoming and only once tagged clean', () => {
     assert.ok(clauses[0].endsWith(
       `OR ( ${CONTAINER} StringEquals 'incoming' AND ` +
-      `@Resource[${BLOBS}/tags:Malware scanning scan result<$key_case_sensitive$>] StringEquals 'No threats found' ) )`),
+      `@Resource[${BLOBS}/tags:Malware Scanning scan result<$key_case_sensitive$>] StringEquals 'No threats found' ) )`),
       clauses[0]);
   });
 
@@ -318,12 +360,6 @@ test('the API identity ABAC condition', async (t) => {
     assert.ok(clauses[1].endsWith(`OR ( ${CONTAINER} StringEquals 'incoming' ) )`), clauses[1]);
   });
 
-  await t.test('clause 3 denies tag writes unless none of them sets the scan-result tag', () => {
-    assert.strictEqual(clauses[2],
-      `( ${collapse(conditionText('tagHeaderDeny'))} OR ` +
-      `( @Request[${BLOBS}/tags&$keys$&] ForAllOfAllValues:StringNotEquals {'Malware scanning scan result'} ) )`);
-  });
-
   // The quarantine copy runs as demi-intake-<env>, which is the only identity that may touch these.
   await t.test('names neither quarantine nor deadletter', () => {
     assert.doesNotMatch(clauses.join(' '), /quarantine|deadletter/);
@@ -333,46 +369,54 @@ test('the API identity ABAC condition', async (t) => {
 // demi-intake-<env> reads the tag the API identity's read gate trusts. If it could write one, a wrong
 // sweep decision could mark an unscanned file clean and the API would release it.
 test('demi-intake-<env> reads tags but can never write one', async (t) => {
-  const HEADER_DENY =
-    `( !(ActionMatches{'${BLOBS}/write'} AND SubOperationMatches{'Blob.Write.WithTagHeaders'}) ` +
-    `AND !(ActionMatches{'${BLOBS}/add/action'} AND SubOperationMatches{'Blob.Write.WithTagHeaders'}) )`;
-
-  await t.test('the Contributor deny covers both tag-header writes, with no OR branch', () => {
-    const deny = collapse(conditionText('tagHeaderDeny'));
-    assert.strictEqual(deny, HEADER_DENY);
-    assert.doesNotMatch(deny, /\bOR\b/);
-  });
-
-  await t.test('the Owner deny adds Set Blob Tags, with no OR branch', () => {
-    const deny = collapse(conditionText('tagWriteDeny'));
-    assert.strictEqual(deny, `( ${HEADER_DENY} AND !(ActionMatches{'${BLOBS}/tags/write'}) )`);
-    assert.doesNotMatch(deny, /\bOR\b/);
-  });
-
-  const grants = { intakeBlobContributor: 'tagHeaderDeny', intakeTagReader: 'tagWriteDeny' };
-  for (const [symbol, deny] of Object.entries(grants)) {
-    await t.test(`${symbol} carries ${deny}`, () => {
-      const grant = resourceBlock(MODULE, symbol);
-      assert.match(grant, /principalId: intakeIdentity\.properties\.principalId\n/);
-      assert.match(grant, new RegExp(`condition: ${deny}\\n {4}conditionVersion: '2\\.0'`));
-    });
-  }
-
-  // Data Contributor has no blobs/tags/read, so Owner is the grant that lets the sweep read the tag.
-  await t.test('Owner is granted on incoming only', () => {
+  // The role holds only blobs/tags/read (scripts/bootstrap-infra.sh), so the grant needs no condition.
+  await t.test('intakeTagReader grants the tag-read role on incoming only, with no condition', () => {
     const grant = resourceBlock(MODULE, 'intakeTagReader');
+    assert.match(grant, /principalId: intakeIdentity\.properties\.principalId\n/);
     assert.match(grant, /scope: containers\[0\]\n/);
     assert.match(MODULE, /^resource containers '[^']+' = \[for name in \[incomingContainer, /m);
-    assert.strictEqual(moduleString('blobDataOwnerRoleId'), 'b7e6dc6d-f1e8-4753-8033-0f276bb0955b');
-    assert.match(grant, /roleDefinitions', blobDataOwnerRoleId\)/);
+    assert.match(grant, /name: guid\(containers\[0\]\.id, intakeIdentity\.id, tagReaderRoleId\)\n/);
+    assert.match(grant, /roleDefinitions', tagReaderRoleId\)/);
+    assert.doesNotMatch(grant, /condition/);
+  });
+
+  // Owner can set tags, so a wrong sweep decision could mark a file clean.
+  await t.test('no resource in the module uses Storage Blob Data Owner', () => {
+    assert.doesNotMatch(MODULE, /blobDataOwnerRoleId|b7e6dc6d-f1e8-4753-8033-0f276bb0955b/);
+  });
+
+  // Reads and deletes in incoming must stay outside the clause; the copy into quarantine is its only write.
+  await t.test('the Contributor grant allows writes only into quarantine', () => {
+    const grant = resourceBlock(MODULE, 'intakeBlobContributor');
+    assert.match(grant, /principalId: intakeIdentity\.properties\.principalId\n/);
+    assert.match(grant, /condition: intakeCondition\n {4}conditionVersion: '2\.0'/);
+    assert.strictEqual(collapse(conditionText('intakeCondition')),
+      `( ( !(ActionMatches{'${BLOBS}/write'}) AND !(ActionMatches{'${BLOBS}/add/action'}) ) ` +
+      `OR ( ${CONTAINER} StringEquals 'quarantine' ) )`);
   });
 });
 
+// Role definition ids are tenant-wide, so each environment needs its own.
+test('main.bicep passes each environment its own tag-read role id', () => {
+  assert.match(MODULE, /@minLength\(36\)\n@maxLength\(36\)\nparam tagReaderRoleId string\n/);
+  assert.match(moduleCall(MAIN, 'documentIntake'), /^\s+tagReaderRoleId: intakeTagReaderRoleId$/m);
+  const roleId = (params) => {
+    const m = /^param intakeTagReaderRoleId = '([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})'$/m.exec(params);
+    assert.ok(m, 'intakeTagReaderRoleId is a GUID');
+    return m[1];
+  };
+  assert.notStrictEqual(roleId(TEST_PARAMS), roleId(PROD_PARAMS));
+});
+
+/** Every role assignment in the module, as { symbol, block }. */
+function roleAssignments() {
+  return [...MODULE.matchAll(/^resource (\w+) 'Microsoft\.Authorization\/roleAssignments@/gm)]
+    .map((m) => ({ symbol: m[1], block: resourceBlock(MODULE, m[1]) }));
+}
+
 /** Every role assignment in the module with the given role id var, as { symbol, condition text }. */
 function conditionsForRole(roleVar) {
-  const symbols = [...MODULE.matchAll(/^resource (\w+) 'Microsoft\.Authorization\/roleAssignments@/gm)].map((m) => m[1]);
-  return symbols
-    .map((symbol) => ({ symbol, block: resourceBlock(MODULE, symbol) }))
+  return roleAssignments()
     .filter(({ block }) => block.includes(`roleDefinitions', ${roleVar})`))
     .map(({ symbol, block }) => {
       const cond = /condition: (\w+)\n/.exec(block);
@@ -382,20 +426,15 @@ function conditionsForRole(roleVar) {
 }
 
 // Azure rejects a condition that names an action its role does not grant (InvalidRoleAssignmentCondition).
-test('each tag-write deny names only actions its role grants', async (t) => {
-  await t.test('no Data Contributor condition names blobs/tags/write', () => {
+test('each role assignment condition fits its role', async (t) => {
+  // Data Contributor cannot set a tag, so a tag clause on it only refuses tagless uploads and copies.
+  await t.test('no Data Contributor condition names a tag write or a request tag', () => {
     assert.strictEqual(moduleString('blobDataContributorRoleId'), 'ba92f5b4-2d11-453d-a403-e96b0029c9fe');
     const grants = conditionsForRole('blobDataContributorRoleId');
     assert.deepStrictEqual(grants.map((g) => g.symbol).sort(), ['apiBlobContributor', 'intakeBlobContributor']);
     for (const { symbol, text } of grants) {
-      assert.doesNotMatch(text, /blobs\/tags\/write/, symbol);
+      assert.doesNotMatch(text, /blobs\/tags\/write|Blob\.Write\.WithTagHeaders|@Request\[[^\]]*\/blobs\/tags/, symbol);
     }
-  });
-
-  await t.test('the Data Owner condition denies blobs/tags/write', () => {
-    const grants = conditionsForRole('blobDataOwnerRoleId');
-    assert.deepStrictEqual(grants.map((g) => g.symbol), ['intakeTagReader']);
-    assert.ok(grants[0].text.includes(`!(ActionMatches{'${BLOBS}/tags/write'})`), grants[0].text);
   });
 });
 
@@ -449,7 +488,7 @@ test('the API app carries every intake setting and the second identity', async (
     assert.match(resourceBlock(MODULE, 'intakeIdentity'), /name: 'demi-intake-\$\{environmentName\}'/);
   });
 
-  // ARM reads an unconditional lookup even when the ternary skips it; test and prod have no intake identity.
+  // ARM reads an unconditional lookup even when the ternary skips it.
   await t.test('looks up the intake identity only on application runs with intake on', () => {
     assert.match(resourceBlock(MAIN, 'intakeIdentityExisting'), /^resource intakeIdentityExisting '[^']+' existing = if \(deployDocumentIntake && !deployFoundation\) \{$/m);
   });
@@ -499,8 +538,8 @@ test('a dead sweep alerts after 2 hours without a month-to-date line', () => {
   assert.match(alert, /actionGroups: \[ actionGroupId \]/);
 });
 
-test('a foundation-only edit to the module is caught by deploy-infra.sh', () => {
-  const list = /FOUNDATION_MODULES=\(\n([\s\S]*?)\n\)/.exec(DEPLOY);
+test('a foundation-only edit to the module turns the foundation on in infra-preflight.sh', () => {
+  const list = /FOUNDATION_MODULES=\(\n([\s\S]*?)\n\)/.exec(PREFLIGHT);
   assert.ok(list, 'FOUNDATION_MODULES is declared');
   assert.match(list[1], /^\s+azure\/modules\/document-intake\.bicep$/m);
 });

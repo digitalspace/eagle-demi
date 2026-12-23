@@ -104,7 +104,7 @@ describe('NrptiPanel', () => {
     render(withQueryClient(<NrptiPanel eagleId={BRUCEJACK} />));
     await screen.findByText('Loading NRPTI records…');
 
-    expect(screen.getByRole('region', { name: 'NRPTI (CORE stand-in)' })).not.toHaveAttribute('aria-busy');
+    expect(screen.getByRole('region', { name: 'NRPTI' })).not.toHaveAttribute('aria-busy');
   });
 
   it('groups records by kind in the fixed kind order, not by date', async () => {

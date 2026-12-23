@@ -55,10 +55,13 @@ Watch for 1 h: the App Insights 5xx rate on `demi-api-fc-prod` and the `demi-sea
 webtest.
 
 The ACL probe (`src/scripts/probe-acl.js`) plants its rows through document intake, so it runs
-only where intake is deployed (`INTAKE_STORAGE_ACCOUNT` set). Intake is off on prod: there
-the probe stops at its first row with `intake is off here` and checks nothing, so it gives no prod
-result. Once intake is deployed on prod, run the probe against prod explicitly (the script defaults
-to test):
+only where intake is deployed (`INTAKE_STORAGE_ACCOUNT` set). Intake is on in
+`azure/main.prod.bicepparam`, and prod gets it when a prod infra tag carrying that file is applied.
+That apply needs identity `demi-intake-prod` to exist and `scripts/bootstrap-infra.sh --env prod` to
+have run first.
+
+Before that apply, the probe stops at its first row with `intake is off here` and gives no prod
+result. After it, run the probe against prod explicitly (the script defaults to test):
 
 ```
 DEMI_API_BASE=https://demi-api-fc-prod.azurewebsites.net ADMIN_API_KEY=<ADMIN_API_KEY from secret demi-app-secrets in 6cdc9e-prod> \
@@ -70,14 +73,14 @@ cells, then deletes the rows and revokes the keys (the tail of its output confir
 Expect `26 passed, 0 failed`. Use the kill switch (`''`) if search answers 5xx or the probe fails;
 the kill switch is reversed the same way.
 
-Pulling a published record back from the public is a different procedure: `takedown-runbook.md`.
+Pulling a published record back from the public is a different procedure: `/demi/runbooks/takedown/`.
 
 Nothing outside `/api/sealed` reads a sealed record: only that controller builds the access context
 that lifts the exclusion, so a `compliance` holder on `GET /api/documents` or `/api/search` sees no
 more than anyone else. Exports and backups stay locked down for the same reason plus a second one —
 no seed, export or reconcile script adds the `compliance` role to its access context
-(docs/rbac-architecture.md §1, condition 2). `test/controllers/nosql/sealed.test.js` fails if a
-script under `src/scripts/` names the role.
+(`/demi/access/attribute-level-access/` "Level 0: sealed compartment").
+`test/controllers/nosql/sealed.test.js` fails if a script under `src/scripts/` names the role.
 
 ## Level-0 material on the devbox
 
@@ -135,7 +138,7 @@ Run each `node` and `yarn works:load|crosswalk|parity|rollback` command as `scri
 
 `works:crosswalk`, `works:load` and `works:parity` upload each sealed file they write to the `works-import` container under the printed `blob=` or `backupBlob=` name. Download it on the laptop with `az storage blob download --auth-mode login --account-name <API storage account> -c works-import -n <name> -f <name>`.
 
-The order of `WORKS_WRITE`, the nightly parity check and `WORKS_READ` is in the wiki page Sync-Architecture. This section starts after those are on.
+The order of `WORKS_WRITE`, the nightly parity check and `WORKS_READ` is in `/integrations/track/` "Turn on the Track writes". This section starts after those are on.
 
 ### Before the first run
 
@@ -206,7 +209,7 @@ Export `WORKS_READ` and `WORKS_READ_SOURCES` with the API's values before the `-
 
 ### Turn the sheet source on or off
 
-1. Set `WORKS_READ_SOURCES` to `track,sheet` on the API. The setting is in the wiki page Sync-Architecture.
+1. Set `WORKS_READ_SOURCES` to `track,sheet` on the API. The setting is in `/integrations/track/` "Track push".
 2. Export the same value on the devbox, then run `yarn works:rollback --rederive <batchId>`. It probes the public project read for a sheet work of the batch and prints `flipProbe=<project id>`. It refuses when the probe finds none, then derives every project of the batch.
 3. After sheet leaves `WORKS_READ_SOURCES`, run `yarn works:rollback --rederive <batchId> --unflip`. The probe must find no sheet work.
 4. Run `--rederive` after any change to `WORKS_READ_SOURCES`, and again after the first publish of any batch row. The probe calls `https://demi-api-fc-test.azurewebsites.net/api/projects/<id>` with no credentials.
@@ -284,10 +287,9 @@ The "files gone" check, after cleanup:
 
 ## Rotating ADMIN_API_KEY
 
-Owner: Daniel Truong — the only holder of a prod write login, and the only person who can run
-`CONFIRM_PROD=yes ./scripts/deploy-infra.sh prod --live`. That command deploys the application
-layer, which is all a rotation needs; `--foundation` deploys everything and is only required after
-a change to one of the foundation modules listed in the README.
+Owner: Daniel Truong — the only holder of a prod write login. An infrastructure deploy is a manual
+run of the `infra.yaml` workflow on the release tag (README, "Infrastructure deploy"). Without its
+`foundation` input it deploys the application layer, which is all a rotation needs.
 
 `ADMIN_API_KEY` is a Key Vault reference on the app, not a stored value. The app setting
 reads `@Microsoft.KeyVault(SecretUri=https://demi-kv-prod.vault.azure.net/secrets/admin-api-key)`
@@ -295,8 +297,7 @@ reads `@Microsoft.KeyVault(SecretUri=https://demi-kv-prod.vault.azure.net/secret
 
 Order matters. Do all four, in this order:
 
-1. OpenShift `demi-app-secrets` in `6cdc9e-prod`, key `ADMIN_API_KEY`. This is the source of truth;
-   a deploy that runs before this step writes the OLD value back over the vault.
+1. OpenShift `demi-app-secrets` in `6cdc9e-prod`, key `ADMIN_API_KEY`. This is the source of truth.
 2. New version of the `admin-api-key` secret in `demi-kv-prod`. The vault has no public endpoint —
    set it from inside the VNet, or through the portal with a private-endpoint-reachable session.
 3. Restart the app: `az functionapp stop` then `az functionapp start`. A `restart` does not recycle

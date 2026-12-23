@@ -39,6 +39,12 @@ const UNGATED = {
     'other project, sealed ones included. It answers that PUT with one fixed refusal, never a ' +
     'project id or value, so there is no caller tier to filter for. externalIdHolders has no route ' +
     'caller; a route that calls it must filter its answer for that caller.',
+  'map-layers.js':
+    'Layer descriptors and load records are operator data with no read[]: the map commit reads ' +
+    'them with no caller, and the only routes, GET /admin/map/loads and /admin/map/loads/:id, run ' +
+    'requireMapAdmin inside their handlers (test/controllers/map-admin-loads.test.js). Its reads ' +
+    'of the projects container, liveProjectLevels and trackProjectLinks, feed the commit, the ' +
+    'mapSettle sweeper and link.json, never a caller.',
   '_sql.js':
     'Not a repository. This is the shared query builder where visibilityFor is composed, so it is ' +
     'the thing the others are asserted to route through.',
@@ -71,20 +77,50 @@ const UNGATED = {
   'projectSummaries.js':
     'A summary row carries no read[] of its own, and needs none: the generator builds it from ' +
     'level-4 documents only (isPublicSource in src/ai/project-summary.js) and the row asserts that ' +
-    'as sourceAccess, which putProjectSummary refuses a record without. So no part of a row is ' +
-    'narrower than its project, and the gate is the PROJECT: both /projects/:id/summary routes ' +
-    're-read the project under the caller\'s access and 404 when it is not readable, exactly as ' +
-    'GET /projects/:id does, and both are behind authMiddleware (asserted below).',
+    'as sourceAccess, which putProjectSummary refuses a record without. A document can close after ' +
+    'that, so the gate is the PROJECT and the DOCUMENTS the record names: both /projects/:id/summary ' +
+    'routes re-read the project under the caller\'s access and 404 when it is not readable, exactly ' +
+    'as GET /projects/:id does, and the GET also reads every named DEMI document through ' +
+    'documents.listByIds under that access and answers 404 no_summary when one is missing. Both ' +
+    'routes are behind authMiddleware (asserted below).',
   'userdata.js':
     'The partition key IS the access rule: every function takes the owner as its first argument ' +
-    'and the controller only ever passes the caller\'s own token username, so a row of another ' +
+    'and the controller only ever passes the caller\'s own token `sub` or registry key name, so a row of another ' +
     'user is unreachable rather than filtered out. Rows carry no read[] and no tier can see part ' +
     'of one, so there is nothing for visibilityFor or canRead to compose.',
+  'app-logins.js':
+    'Login times, not application data: rows carry no read[]. The POST writes only the caller\'s ' +
+    'own partition (the controller refuses any other body user); listForUser takes the owner like ' +
+    'userdata.js, and listAll serves only GET /eao-analytics, which is sysadmin-gated.',
+  'launchpad-prefs.js':
+    'One userdata row per centre user, partitioned by the token sub the centre controllers pass, ' +
+    'never a body or path value, so another user\'s row is unreachable. It holds tile order and ' +
+    'bookmarks, no read[], so there is nothing for visibilityFor or canRead to compose.',
+  'search-prefs.js':
+    'One search-view row and one row per saved search for each centre user, partitioned by the ' +
+    'token sub the centre controllers pass, never a body or path value, so another user\'s row is ' +
+    'unreachable. Rows carry no read[], so there is nothing for visibilityFor or canRead to compose.',
+  'service-inventory.js':
+    'Staff inventory of application URLs and their certificates, not application data: rows carry ' +
+    'no read[]. Every handler in controllers/centre-inventory.js first requires the caller\'s ' +
+    'epic-centre ssl-view or ssl-edit role, and the routes sit behind centreSession.',
+  'access-requests.js':
+    'Requests to join a Keycloak app group, not application data: rows carry no read[]. The ' +
+    'requester routes read and write only rows under the caller\'s own sub. Reads of other users\' ' +
+    'rows serve the centre admin routes, which check app admin from Keycloak groups in the handler.',
   'works.js':
     'Never a response source. Rows are read only to build or derive a project field after the ' +
     'caller holds that project\'s row: a canRead-gated read on the response path, or a ' +
     'read-for-write or systemAccess read on writer paths that answer no row. The composed field ' +
-    'and every derived field pass the projects field catalog. No route serves a work document.'
+    'and every derived field pass the projects field catalog. No route serves a work document.',
+  '_moved.js':
+    'Write side only: the Eagle mirror pushes use it to find every copy of one id across partitions ' +
+    'and delete the copy a move left behind, so it must see rows whatever their read[]. It is never ' +
+    'a response source: domain/eagle-push.js hands the row to the write, and no route serves it.',
+  'parent-gate.js':
+    'Reads every project and notification parent row unfiltered, by design: the gate must see each ' +
+    'parent to know which ones a caller cannot read. It returns only ids, which each reader applies ' +
+    'on top of its own visibilityFor predicate. No route serves a parent row from here.'
 };
 
 /**
@@ -135,7 +171,9 @@ const gatedRoutes = [
   { method: 'delete', path: '/me/lassos/:slug', gate: null },
   { method: 'put', path: '/me/queries', gate: null },
   { method: 'delete', path: '/me/queries/:slug', gate: null },
-  { method: 'put', path: '/me/prefs', gate: null }
+  { method: 'put', path: '/me/prefs', gate: null },
+  { method: 'get', path: '/me/workplans-view', gate: null },
+  { method: 'put', path: '/me/workplans-view', gate: null }
 ];
 
 /** @returns {{name: string, source: string}[]} every repository module, allowlisted or not. */
@@ -280,8 +318,8 @@ test('access gate coverage', async (t) => {
   });
 
   /**
-   * Field gate, per CALL SITE (docs/rbac-architecture.md §2 item 1): a project emitted without
-   * `redactForAccess` ships `read[]`, `vis`, raw `sources` and Cosmos system fields.
+   * Per CALL SITE (/demi/decisions/adr-010-attribute-level-access-control/ "Consequences"): a project
+   * emitted without `redactForAccess` ships `read[]`, `vis`, raw `sources` and Cosmos system fields.
    */
   await t.test('every project response site redacts', () => {
     const controller = fs.readFileSync(path.join(CONTROLLER_DIR, 'nosql', 'project.js'), 'utf8');
@@ -305,8 +343,8 @@ test('access gate coverage', async (t) => {
     assert.deepStrictEqual(unredacted, [],
       'these emit a stored project row without redactForAccess — each ships read[], vis and sources');
 
-    // The fallback redacts inside the mapper (the catalog must never run over wire names, §2
-    // item 9), so its `res.json` argument says nothing; assert the mapper body.
+    // The fallback redacts inside the mapper (/demi/access/attribute-level-access/ "Registered entities"),
+    // so its `res.json` argument says nothing; assert the mapper body.
     const search = fs.readFileSync(path.join(CONTROLLER_DIR, 'search.js'), 'utf8');
     const mappers = balancedArgs(search, /\bprojects\.map\(/g);
     assert.strictEqual(mappers.length, 1, 'expected one Cosmos project mapper in search.js');
@@ -322,7 +360,7 @@ test('access gate coverage', async (t) => {
     const emissions = jsonEmissions(controller);
     // Exact, not a floor: a floor passes when a site is deleted and replaced by a wider one.
     // Non-literal statuses (resolveDownload, headDownload) are outside the scan; pinned below.
-    assert.strictEqual(emissions.length, 48,
+    assert.strictEqual(emissions.length, 45,
       `the document controller's response sites changed; re-check each, then update this count (found ${emissions.length})`);
 
     // `ranked` and `memoed` are the recent-uploads row lists, named here so a site that emits
@@ -374,7 +412,7 @@ test('access gate coverage', async (t) => {
     const refusal = /function takedownRefusal\([^)]*\) \{([\s\S]*?)\n\}/.exec(code(controller));
     assert.ok(refusal, 'takedownRefusal is gone — re-check what a refused takedown answers with');
     assert.deepStrictEqual(refusal[1].match(/\[\d{3}, [^\]]*\]/g), [
-      "[403, 'Only sysadmin may pull a record back from level 4. See docs/takedown-runbook.md.']",
+      "[403, 'Only sysadmin may pull a record back from level 4. See /demi/runbooks/takedown/ on the docs site.']",
       "[400, 'Pulling a document back from level 4 requires a non-empty reason.']"
     ], 'takedownRefusal answers with something other than its two error strings');
   });

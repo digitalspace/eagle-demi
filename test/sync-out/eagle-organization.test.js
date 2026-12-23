@@ -59,7 +59,8 @@ function nativeOrg(overrides = {}) {
 const message = (overrides = {}) =>
   ({ kind: ORGANIZATION, consumer: 'eagle', id: ROW_ID, projectId: null, attempt: 1, ...overrides });
 const run = (msg = message(), maxAttempts = 3) => syncOut.run(msg, { maxAttempts });
-const accept = body => ({ body: { ...body, _id: body._id } });
+/** eagle-api stores every new organization public. */
+const accept = body => ({ body: { ...body, read: PUBLIC_ACL } });
 const logged = (level, text) => logger[level].mock.calls.filter(c => String(c.arguments[0]).includes(text));
 const rowOf = store => store.rows('lists').find(r => r.id === ROW_ID);
 
@@ -136,23 +137,42 @@ test('sync-out of DEMI-created organizations', async (t) => {
     assert.deepStrictEqual(keys(calls), ['POST /organization', `PUT /organization/${posted}/unpublish`]);
   });
 
+  for (const { label, stored, eagleRead, read, level } of [
+    { label: 'public in Eagle, staff-only in DEMI, unpublishes', stored: PRIVATE_ACL, eagleRead: PUBLIC_ACL, read: PRIVATE_ACL, level: 'unpublish' },
+    { label: 'staff-only in Eagle, public in DEMI, publishes', stored: PUBLIC_ACL, eagleRead: PRIVATE_ACL, read: PUBLIC_ACL, level: 'publish' },
+    { label: 'no level in the answer, staff-only in DEMI, unpublishes', stored: PRIVATE_ACL, eagleRead: undefined, read: PRIVATE_ACL, level: 'unpublish' },
+    { label: 'at the same level makes no level call', stored: PRIVATE_ACL, eagleRead: PUBLIC_ACL, read: PUBLIC_ACL, level: null }
+  ]) {
+    await t.test(`a PUT that matches, with an out-of-date stored copy, ${label}`, async (tt) => {
+      mirrorStore(tt, [nativeOrg({
+        eagleId: EAGLE_ID, read: [...read], isPublished: read.includes('public'),
+        sources: { eagle: { _id: EAGLE_ID, read: stored } }
+      })]);
+      wireQueue(tt);
+      const put = `PUT /organization/${EAGLE_ID}`;
+      const calls = wireEagle(tt, { 'PUT *': { body: { _id: EAGLE_ID, read: eagleRead } } });
+
+      assert.strictEqual((await run()).status, 'sent');
+
+      assert.deepStrictEqual(keys(calls), [put, ...(level ? [`${put}/${level}`] : [])]);
+    });
+  }
+
   for (const { label, eagleRead, read, level } of [
     { label: 'public in Eagle, staff-only in DEMI, unpublishes', eagleRead: PUBLIC_ACL, read: PRIVATE_ACL, level: 'unpublish' },
     { label: 'staff-only in Eagle, public in DEMI, publishes', eagleRead: PRIVATE_ACL, read: PUBLIC_ACL, level: 'publish' },
     { label: 'at the same level makes no level call', eagleRead: PUBLIC_ACL, read: PUBLIC_ACL, level: null }
   ]) {
-    await t.test(`a PUT that matches, ${label}`, async (tt) => {
-      mirrorStore(tt, [nativeOrg({
-        eagleId: EAGLE_ID, read: [...read], isPublished: read.includes('public'),
-        sources: { eagle: { _id: EAGLE_ID, read: eagleRead } }
-      })]);
+    await t.test(`a create answered 409, ${label}`, async (tt) => {
+      mirrorStore(tt, [nativeOrg({ read: [...read], isPublished: read.includes('public') })]);
       wireQueue(tt);
-      const put = `PUT /organization/${EAGLE_ID}`;
-      const calls = wireEagle(tt, { 'PUT *': { body: { _id: EAGLE_ID } } });
+      const calls = wireEagle(tt, { 'POST /organization': { status: 409 }, 'PUT *': { body: { read: eagleRead } } });
 
-      assert.strictEqual((await run()).status, 'sent');
+      const { status, eagleId } = await run();
 
-      assert.deepStrictEqual(keys(calls), [put, ...(level ? [`${put}/${level}`] : [])]);
+      assert.strictEqual(status, 'sent');
+      const put = `PUT /organization/${eagleId}`;
+      assert.deepStrictEqual(keys(calls), ['POST /organization', put, ...(level ? [`${put}/${level}`] : [])]);
     });
   }
 
@@ -161,7 +181,7 @@ test('sync-out of DEMI-created organizations', async (t) => {
       id: EAGLE_ID, eagleId: EAGLE_ID, sources: { eagle: { _id: EAGLE_ID, read: PUBLIC_ACL } }
     })]);
     wireQueue(tt);
-    const calls = wireEagle(tt, { 'PUT *': { body: { _id: EAGLE_ID } } });
+    const calls = wireEagle(tt, { 'PUT *': { body: { _id: EAGLE_ID, read: PUBLIC_ACL } } });
 
     assert.strictEqual((await run(message({ id: EAGLE_ID }))).status, 'sent');
 
@@ -206,7 +226,7 @@ test('sync-out of DEMI-created organizations', async (t) => {
       { container: 'lists', id: 'org-parent', kind: 'Organization', sourceSystem: 'demi', eagleId: ORG_EAGLE_ID, read: PUBLIC_ACL }
     ]);
     wireQueue(tt);
-    const calls = wireEagle(tt, { 'PUT *': { body: { _id: EAGLE_ID } } });
+    const calls = wireEagle(tt, { 'PUT *': { body: { _id: EAGLE_ID, read: PUBLIC_ACL } } });
 
     await run();
 

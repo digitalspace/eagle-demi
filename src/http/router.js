@@ -11,7 +11,7 @@ const { PassThrough, Readable } = require('stream');
 
 const { logger, runWithRequestId } = require('../utils/logger');
 const { logRequest } = require('../middleware/http-logger');
-const { fromGateway, isValidApiKey } = require('../helpers/auth');
+const { AUTH_UNAVAILABLE, fromGateway, isValidApiKey, lookupFailed } = require('../helpers/auth');
 const { searchServiceReply } = require('../helpers/response');
 const { fromEdge } = require('../utils/caller-ip');
 const rotatingSecret = require('../utils/rotating-secret');
@@ -21,16 +21,12 @@ const routes = require('./routes');
 /** Matches `express.json({ limit: '10mb' })`, the ceiling the ingest routes were sized against. */
 const BODY_LIMIT = 10 * 1024 * 1024;
 
-/**
- * Null-body statuses. undici rejects any body for these, even '', and the host then serves an empty
- * 500, so dispatch() drops the body for every route.
- */
+// Null-body statuses. undici rejects any body for these, even '', and the host then serves an empty
+// 500, so dispatch() drops the body for every route.
 const NULL_BODY_STATUSES = new Set([204, 205, 304]);
 
-/**
- * Helmet's default header set, frozen at the values it emitted with `contentSecurityPolicy: false`.
- * CSP stays OFF: `src/controllers/nosql/link.js` serves HTML that was written for its absence.
- */
+// Helmet's default header set, frozen at the values it emitted with `contentSecurityPolicy: false`.
+// CSP stays OFF: `src/controllers/nosql/link.js` serves HTML that was written for its absence.
 const SECURITY_HEADERS = Object.freeze({
   'cross-origin-opener-policy': 'same-origin',
   'cross-origin-resource-policy': 'same-origin',
@@ -96,9 +92,7 @@ function routePath(pathname) {
   return target;
 }
 
-/**
- * @returns {object|null} the matched route with its `params`, or null for a 404.
- */
+/** The matched route with its `params`, or null for a 404. */
 function match(method, pathname) {
   const target = routePath(pathname);
 
@@ -309,6 +303,7 @@ function applyCors(origin, res) {
 }
 
 const EDGE_GATE_MODES = new Set(['log', 'enforce']);
+const KEY_LOOKUP_FAILED = 'key-lookup-failed';
 // Liveness probes skip the vault wait, so a cold start answers them at once.
 const SKIP_SECRET_WAIT = new Set(['/health', '/health/db']);
 
@@ -323,7 +318,14 @@ async function edgeGateReason(req, pathname) {
   const { headers } = req;
   if (fromEdge(headers) || headers['x-apim-subscription']) return null;
   if (headers['x-api-key'] === undefined) return 'no-edge';
-  return (await isValidApiKey(headers['x-api-key'])) ? null : 'bad-key';
+  return isValidApiKey(headers['x-api-key'])
+    .then((valid) => (valid ? null : 'bad-key'), lookupFailed('API key', () => KEY_LOOKUP_FAILED));
+}
+
+/** Enforce's refusal. A key the registry could not check is an outage: 503, so the caller retries. */
+function refuseAtGate(res, reason) {
+  if (reason === KEY_LOOKUP_FAILED) return res.status(503).json({ error: AUTH_UNAVAILABLE });
+  return res.status(403).json({ error: 'Forbidden. Use the public site address.' });
 }
 
 /** Guards are the existing `(req, res, next)` middleware, run unchanged. */
@@ -342,9 +344,7 @@ async function runGuards(guards, req, res) {
   res._done = null;
 }
 
-/**
- * The Functions HTTP handler. Returns an HttpResponseInit; a streamed answer's body is a Node readable.
- */
+/** The Functions HTTP handler. Returns an HttpResponseInit; a streamed answer's body is a Node readable. */
 async function dispatch(request, context) {
   const started = process.hrtime.bigint();
   const url = new URL(request.url);
@@ -376,7 +376,7 @@ async function dispatch(request, context) {
         if (!route) {
           res.status(404).json({ error: 'Endpoint not found.' });
         } else if (req.edgeGate && config.edgeGate === 'enforce') {
-          res.status(403).json({ error: 'Forbidden. Use the public site address.' });
+          refuseAtGate(res, req.edgeGate);
         } else {
           req.params = route.params;
           await runGuards(route.guards, req, res);

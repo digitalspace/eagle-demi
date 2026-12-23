@@ -124,7 +124,7 @@ resource vault 'Microsoft.KeyVault/vaults@2023-07-01' existing = {
   name: keyVaultName
 }
 
-// The secret is set by hand before deploy (deploy-infra.sh checks), so this scope exists.
+// The secret is set by hand before deploy (scripts/infra-preflight.sh checks), so this scope exists.
 resource apiKeySecret 'Microsoft.KeyVault/vaults/secrets@2023-07-01' existing = {
   parent: vault
   name: apiKeySecretName

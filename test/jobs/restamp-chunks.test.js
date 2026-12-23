@@ -142,7 +142,8 @@ test('the handler stamps the document as it reads it now, not as the message lef
     documentId: DOC_ID, projectId: PROJECT_ID, typeId: 'aaaaaaaaaaaaaaaaaaaaaaaa'
   }));
 
-  assert.deepStrictEqual(reads, [{ id: DOC_ID, projectId: PROJECT_ID }],
+  // Once for the walk, once to settle.
+  assert.deepStrictEqual(reads, Array(2).fill({ id: DOC_ID, projectId: PROJECT_ID }),
     'the project id is the container partition key — without it this is a cross-partition query');
   assert.strictEqual(patched.length, 1);
   assert.strictEqual(patched[0].document.typeId, 'ffffffffffffffffffffffff');
@@ -265,7 +266,7 @@ test('the empty-string partition survives the message and reaches the patch', as
   const reads = [];
   t.mock.method(documents, 'getById', async (access, id, projectId) => {
     reads.push({ id, projectId });
-    return storedDocument({ projectId: '' });
+    return storedDocument({ projectId: '', parentFieldsPendingAt: TOKEN });
   });
   t.mock.method(chunks, 'setParentFieldsForDocument', async () => patchResult());
   const patches = [];
@@ -276,7 +277,7 @@ test('the empty-string partition survives the message and reaches the patch', as
 
   await restamp.run(JSON.stringify({ documentId: DOC_ID, projectId: '' }));
 
-  assert.deepStrictEqual(reads, [{ id: DOC_ID, projectId: '' }],
+  assert.deepStrictEqual(reads, Array(2).fill({ id: DOC_ID, projectId: '' }),
     'the body said which partition to read; dropping it costs a fan-out per message');
   assert.strictEqual(patches.length, 1);
   assert.strictEqual(patches[0].partitionKey, '', 'the flag is cleared in the same partition');
@@ -333,7 +334,7 @@ test('a clear that failed for any other reason still fails the message', async (
   // Only 412 is an answer. Swallowing the rest would leave the flag raised with nothing retrying.
   t.afterEach(() => t.mock.restoreAll());
 
-  t.mock.method(documents, 'getById', async () => storedDocument());
+  t.mock.method(documents, 'getById', async () => storedDocument({ parentFieldsPendingAt: TOKEN }));
   t.mock.method(chunks, 'setParentFieldsForDocument', async () => patchResult());
   t.mock.method(documents, 'setParentFieldsPending', async () => {
     throw Object.assign(new Error('cosmos unavailable'), { code: 503 });
@@ -490,7 +491,7 @@ test('a null-partition document is read at its own partition, not cross-partitio
 
   await restamp.run(JSON.stringify({ documentId: DOC_ID, projectId: null }));
 
-  assert.deepStrictEqual(reads, [{ id: DOC_ID, projectId: null }],
+  assert.deepStrictEqual(reads, Array(2).fill({ id: DOC_ID, projectId: null }),
     'undefined here turns a point read into a drain of up to 50 pages');
 });
 
@@ -509,6 +510,61 @@ test('an object body is the same message', async (t) => {
   await restamp.run({ documentId: DOC_ID, projectId: PROJECT_ID });
 
   assert.deepStrictEqual(patched, [DOC_ID]);
+});
+
+test('a project message queues each flagged document of that project', async (t) => {
+  const PROJECT_MESSAGE = { scope: 'project', projectId: PROJECT_ID };
+  const DOCUMENT_MESSAGES = ['d1', 'd2', 'd3'].map(documentId => ({ documentId, projectId: PROJECT_ID }));
+  const bodies = sent => sent.map(body => JSON.parse(body));
+
+  t.beforeEach((tt) => {
+    withQueueName(tt, 'chunk-restamp');
+    process.env.AzureWebJobsStorage__accountName = 'demifcstore';
+    tt.after(() => { delete process.env.AzureWebJobsStorage__accountName; });
+    tt.mock.method(documents, 'listParentFieldsPending', async (_access, { projectId }) =>
+      DOCUMENT_MESSAGES.map(m => ({ id: m.documentId, projectId })));
+  });
+
+  await t.test('from the body the cascade sends', async (tt) => {
+    const { module: job, sent } = loadWithQueueStub(tt);
+
+    await job.enqueueProject({ projectId: PROJECT_ID });
+    assert.deepStrictEqual(bodies(sent), [PROJECT_MESSAGE]);
+    await job.run(sent[0]);
+
+    assert.deepStrictEqual(bodies(sent).slice(1), DOCUMENT_MESSAGES);
+  });
+
+  await t.test('a send that fails does not stop the others, and the project message retries', async (tt) => {
+    const { module: job, sent, options } = loadWithQueueStub(tt, {
+      send: async (body) => { if (body.includes('"d1"')) throw new Error('queue busy'); }
+    });
+
+    await job.run(PROJECT_MESSAGE, { attempt: 1, maxAttempts: 3 });
+
+    assert.deepStrictEqual(bodies(sent), [...DOCUMENT_MESSAGES, { ...PROJECT_MESSAGE, attempt: 2 }]);
+    assert.strictEqual(options.at(-1).visibilityTimeout, 30);
+  });
+
+  await t.test('on the last attempt it logs the line the alert matches and throws', async (tt) => {
+    const { module: job } = loadWithQueueStub(tt, { send: async () => { throw new Error('queue busy'); } });
+    const errors = [];
+    tt.mock.method(logger, 'error', (message) => { errors.push(message); });
+
+    await assert.rejects(job.run({ ...PROJECT_MESSAGE, attempt: 3 }, { attempt: 1, maxAttempts: 3 }), /queue busy/);
+
+    assert.match(errors[0], /^\[chunk restamp\] job failed project 207: 3 of 3 flagged documents/);
+  });
+
+  await t.test('without a project id it is refused before anything is listed', async (tt) => {
+    const { module: job } = loadWithQueueStub(tt);
+
+    for (const projectId of [undefined, null, '', ' ', []]) {
+      await assert.rejects(job.run({ scope: 'project', projectId }), /carries no projectId/);
+    }
+
+    assert.strictEqual(documents.listParentFieldsPending.mock.callCount(), 0, 'no project id lists the whole corpus');
+  });
 });
 
 test('a failure with attempts left re-queues the ids and does not throw', async (t) => {

@@ -157,8 +157,8 @@ async function listSyncPending() {
   });
 }
 
-/** Names and Eagle ids for an id set, to label search hits; `eagleId` is the `project._id` eagle-api accepts. */
-async function listByIds(access, ids) {
+/** Names and Eagle ids (eagle-api's `project._id`) for an id set; `withEacDecision` adds the EA decision, unredacted. */
+async function listByIds(access, ids, { withEacDecision = false } = {}) {
   const unique = Array.from(new Set((ids || []).map(String)));
   if (unique.length === 0) return [];
 
@@ -166,7 +166,7 @@ async function listByIds(access, ids) {
     access,
     partitionField: PARTITION_FIELD,
     criteria: [inList(PARTITION_FIELD, unique, '@pid')],
-    select: 'c.id, c.name, c.eagleId, c.vis'
+    select: `c.id, c.name, c.eagleId, c.vis${withEacDecision ? ', c.eacDecision' : ''}`
   });
 
   const { items } = await cosmos.query(CONTAINER, spec, {});

@@ -11,6 +11,7 @@ const path = require('node:path');
 const {
   parseArgs, mergeSection, summaryLine, run
 } = require('../../src/scripts/generate-project-summary');
+const { useConfig } = require('../helpers/use-config');
 
 const cite = (n, chunkId) => ({ n, chunkId, documentId: 'docB', pageNumber: n, documentName: 'B' });
 
@@ -128,6 +129,42 @@ test('--store', async (t) => {
   });
 });
 
+test('a live run when the API answers no stored record', async (t) => {
+  /** A project with no documents, so generation makes no model call. `calls` is what the run asked for. */
+  const nothingStored = (tt) => {
+    // `iaac`, the default, would reach the real federal registry.
+    useConfig(tt, { summaryEnabled: true, federalSource: 'off' });
+    const calls = [];
+    const answer = (name, value) => async () => { calls.push(name); return value; };
+    return {
+      calls,
+      project: answer('project', { id: '272', name: 'Example Mine' }),
+      documents: answer('documents', []),
+      organizations: answer('organizations', []),
+      chunkSearch: answer('chunk search', []),
+      summary: answer('summary', null),
+      save: answer('save', {})
+    };
+  };
+
+  await t.test('one section is refused before anything is generated', async (tt) => {
+    const sources = nothingStored(tt);
+
+    await assert.rejects(() => run({ project: '272', live: true, section: 'conditions', sources }),
+      /regenerate the whole record instead of one section/);
+    assert.deepStrictEqual(sources.calls, ['summary'], 'nothing generated, nothing written');
+  });
+
+  await t.test('a full run is stored', async (tt) => {
+    const sources = nothingStored(tt);
+
+    const { stored } = await run({ project: '272', live: true, sources });
+
+    assert.strictEqual(stored, true);
+    assert.strictEqual(sources.calls.at(-1), 'save');
+  });
+});
+
 test('mergeSection', async (t) => {
   await t.test('replaces only the named section', () => {
     const merged = mergeSection(STORED, FRESH, 'conditions');
@@ -163,8 +200,8 @@ test('mergeSection', async (t) => {
     assert.strictEqual(merged.facts.documentTotal, 2, 'facts are recomputed, never merged');
   });
 
-  await t.test('takes the fresh record whole when nothing is stored yet', () => {
-    assert.strictEqual(mergeSection(null, FRESH, 'conditions'), FRESH);
+  await t.test('refuses when the stored record went while the section was generated', () => {
+    assert.throws(() => mergeSection(null, FRESH, 'conditions'), /regenerate the whole record/);
   });
 
   await t.test('refuses to merge into a record built from a wider set of documents', () => {

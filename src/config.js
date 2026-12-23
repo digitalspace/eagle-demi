@@ -47,7 +47,7 @@ function secretFromEnv(name) {
   return '';
 }
 
-/** A comma list of registry principals. Unset takes `fallback`; set but empty is nobody. */
+/** A comma list (registry principals, clients, user ids). Unset takes `fallback`; set but empty is nobody. */
 function principalsFromEnv(name, fallback = '') {
   const raw = process.env[name];
   return (raw === undefined ? fallback : raw).split(',').map(s => s.trim()).filter(Boolean);
@@ -86,6 +86,8 @@ const config = {
   // Keyless (managed identity). Each environment has its own container, so no key prefix exists.
   azureStorageAccount:   process.env.AZURE_STORAGE_ACCOUNT || '',
   azureStorageContainer: process.env.AZURE_STORAGE_CONTAINER || '',
+  // Same account: one zero-byte record per key for the NRS sync (src/storage/store-sync.js).
+  storeSyncStateContainer: process.env.STORE_SYNC_STATE_CONTAINER || '',
 
   // Checked before any in-place rewrite of an original. Empty: the check refuses every object.
   backupAccount:   process.env.BACKUP_ACCOUNT || '',
@@ -138,7 +140,7 @@ const config = {
   // can hold, not by how slow the object store is.
   bulkFetchAhead:       intFromEnv('BULK_FETCH_AHEAD', 3),
   // Transfers at once. At 1 the worker is bound by one connection's throughput (about 6 MB/s,
-  // docs/bulk-download-performance.md); fetch-ahead then overlaps only the round trip.
+  // /demi/documents/bulk-download/ "Instance settings"); fetch-ahead then overlaps only the round trip.
   bulkFetchConcurrency: intFromEnv('BULK_FETCH_CONCURRENCY', 1),
   // Memory ceiling for those transfers, split evenly. An instance also holds one 64 MiB multipart
   // upload buffer (src/storage/minio.js).
@@ -162,7 +164,7 @@ const config = {
   // Empty is off: the re-stamp is skipped, not done inline, unless chunkRestampInline is set.
   chunkRestampQueue:    process.env.CHUNK_RESTAMP_QUEUE || '',
 
-  // Empty is off: the apply route answers 503; use docs/runbook-search-outage.md instead.
+  // Empty is off: the apply route answers 503; use /demi/runbooks/search-outage/ "4. Fix it" instead.
   searchDefinitionsQueue: process.env.SEARCH_DEFINITIONS_QUEUE || '',
   // Local `func start` only. Opt-in, not a fallback: a deployed walk would block eagle-api's
   // 10-second push. A skipped re-stamp flags the row for backfill-chunk-parent-fields.js.
@@ -170,8 +172,8 @@ const config = {
 
   logLevel:              process.env.LOG_LEVEL || 'info',
 
-  // Search summary (wiki ADR-006), keyless via managed identity. Off by default: every caller gets
-  // `{ summary: null }`.
+  // Search summary (/demi/decisions/adr-006-ai-summarization-over-bm25/), keyless via managed
+  // identity. Off by default: every caller gets `{ summary: null }`.
   summaryEnabled:    process.env.SUMMARY_ENABLED === 'true',
   foundryEndpoint:   process.env.FOUNDRY_ENDPOINT || '',
   foundryDeployment: process.env.FOUNDRY_DEPLOYMENT || '',
@@ -199,8 +201,7 @@ const config = {
   projectSummaryNationChunks: parseInt(process.env.PROJECT_SUMMARY_NATION_CHUNKS || '40', 10),
   // Per-document cap, so one roster-like document cannot fill the set and cite nations never
   // consulted on the project.
-  projectSummaryNationChunksPerDoc:
-    parseInt(process.env.PROJECT_SUMMARY_NATION_CHUNKS_PER_DOC || '4', 10),
+  projectSummaryNationChunksPerDoc: parseInt(process.env.PROJECT_SUMMARY_NATION_CHUNKS_PER_DOC || '4', 10),
 
   // Source for the `federal` section when DEMI holds no Decision Statement: `iaac` reads the public
   // registry (src/ai/federal-source.js), `off` is the kill switch.
@@ -252,6 +253,11 @@ const config = {
   environmentName:       process.env.ENVIRONMENT || 'dev',
   // Keycloak clients (azp) allowed at all. Empty admits every client; see the boot guard below.
   allowedClients:        (process.env.DEMI_ALLOWED_CLIENTS || '').split(',').map(s => s.trim()).filter(Boolean),
+  // Read by middleware/centre-auth.js. Local users pass centre sign-in only: test only, see the boot guard below.
+  centreEnabled:         process.env.DEMI_CENTRE_ENABLED === 'true',
+  centreClients:         principalsFromEnv('DEMI_CENTRE_CLIENTS'),
+  centreAudiences:       principalsFromEnv('DEMI_CENTRE_AUDIENCES'),
+  centreLocalUsers:      principalsFromEnv('DEMI_CENTRE_LOCAL_USERS').map(u => u.toLowerCase()),
   // Registry row ids for PUT /eagle/*. Unset means eagle-api through APIM; set but empty means
   // nobody, so blanking the setting closes the mirror.
   get eagleMirrorPrincipals() { return principalsFromEnv('DEMI_EAGLE_MIRROR_PRINCIPALS', 'apim:eagle-api'); },
@@ -267,7 +273,7 @@ const config = {
   linkAllowedHosts:      (process.env.LINK_ALLOWED_HOSTS || 'gov.bc.ca').split(',').map(s => s.trim()).filter(Boolean),
   linkBaseUrl:           process.env.LINK_BASE_URL || 'https://projects.eao.gov.bc.ca',
 
-  // Both empty: nothing is sent and no notification is claimed, so wiring it later still notifies.
+  // Either empty: nothing is sent or claimed; wired later, only Updates of the last 7 days are announced.
   notifyApiBase:         process.env.NOTIFY_API_BASE || '',
   notifyApiKey:          secretFromEnv('NOTIFY_API_KEY'),
   // On: an update email links eagle-public's reader page `/updates/<id>`. Only the React line has
@@ -393,36 +399,30 @@ config.sourceMinioAccess = secretFromEnv('SOURCE_MINIO_ACCESS_KEY');
 config.sourceMinioSecret = secretFromEnv('SOURCE_MINIO_SECRET_KEY');
 config.sourceMinioHost = process.env.SOURCE_MINIO_HOST || config.minioHost;
 config.sourceMinioPort = intFromEnv('SOURCE_MINIO_PORT', config.minioPort);
-config.sourceMinioSsl = process.env.SOURCE_MINIO_USE_SSL
-  ? process.env.SOURCE_MINIO_USE_SSL === 'true' : config.minioSsl;
+config.sourceMinioSsl = process.env.SOURCE_MINIO_USE_SSL ? process.env.SOURCE_MINIO_USE_SSL === 'true' : config.minioSsl;
 
 // Only dev and local may admit every client, so an unknown ENVIRONMENT name counts as deployed.
-if (config.environmentName !== 'dev' && config.environmentName !== 'local' &&
-    config.allowedClients.length === 0) {
-  throw new Error(
-    `DEMI_ALLOWED_CLIENTS must name at least one Keycloak client in ${config.environmentName}.`
-  );
+if (!['dev', 'local'].includes(config.environmentName) && config.allowedClients.length === 0) {
+  throw new Error(`DEMI_ALLOWED_CLIENTS must name at least one Keycloak client in ${config.environmentName}.`);
 }
+// Same deny-unless-known rule: a realm-local user passing as IDIR is a test aid only.
+if (!['dev', 'local', 'test'].includes(config.environmentName) && config.centreLocalUsers.length > 0) throw new Error(`DEMI_CENTRE_LOCAL_USERS must be empty in ${config.environmentName}.`);
 
 // A typo in EDGE_GATE would otherwise switch the gate off without a word.
-if (!EDGE_GATE_MODES.includes(config.edgeGate)) {
-  throw new Error(`EDGE_GATE must be empty, 'log' or 'enforce', got '${config.edgeGate}'.`);
-}
+if (!EDGE_GATE_MODES.includes(config.edgeGate)) throw new Error(`EDGE_GATE must be empty, 'log' or 'enforce', got '${config.edgeGate}'.`);
 
 // A typo would otherwise hide that source's works without a word.
 const badSource = config.worksReadSources.find(source => !['track', 'sheet', 'demi'].includes(source));
 if (badSource !== undefined) throw new Error(`WORKS_READ_SOURCES: '${badSource}' is not track, sheet or demi.`);
 
 // With Keycloak off every Bearer token is refused, so a deployed API would serve no signed-in user.
-if ((config.environmentName === 'test' || config.environmentName === 'prod') && !config.keycloakEnabled) {
-  throw new Error(`KEYCLOAK_ENABLED cannot be false in ${config.environmentName}.`);
-}
+if (['test', 'prod'].includes(config.environmentName) && !config.keycloakEnabled) throw new Error(`KEYCLOAK_ENABLED cannot be false in ${config.environmentName}.`);
 
-// Read once at load so an unresolved ADMIN_API_KEY makes the boot report; the value is discarded.
-secretFromEnv('ADMIN_API_KEY');
+// Getter secrets read once at load so an unresolved one makes the boot report; the values are discarded.
+for (const name of ['ADMIN_API_KEY', 'DEMI_CENTRE_KC_READ_CLIENT_SECRET', 'DEMI_CENTRE_KC_MANAGE_CLIENT_SECRET', 'DEMI_CENTRE_KC_SUBMIT_CLIENT_SECRET', 'CORE_CLIENT_SECRET']) secretFromEnv(name);
 
-// Read by src/utils/rotating-secret.js, which takes APIM_GATEWAY_SECRET per request.
-config.secretFromEnv = secretFromEnv;
+// For readers that take a setting per call: src/utils/rotating-secret.js and src/centre/settings.js.
+Object.assign(config, { secretFromEnv, principalsFromEnv, intFromEnv, envTrim });
 // Which settings came back as an unresolved reference. src/utils/logger.js reports the names.
 config.unresolvedSecrets = unresolvedSecrets;
 

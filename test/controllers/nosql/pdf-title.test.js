@@ -1,186 +1,23 @@
 'use strict';
 
-// The in-memory object store keeps versions and honours copy-source If-Match like the NRS bucket,
-// so "the original is still whole" is checked against real bytes.
-
 process.env.NODE_ENV = 'test';
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const crypto = require('crypto');
-const fs = require('fs');
-const path = require('path');
-const { Readable } = require('stream');
 
 const config = require('../../../src/config');
-const { useConfig } = require('../../helpers/use-config');
-const documents = require('../../../src/repositories/documents');
 const cosmos = require('../../../src/db/cosmos-nosql');
 const storage = require('../../../src/storage');
-const backupCheck = require('../../../src/helpers/backup-check');
 const controller = require('../../../src/controllers/nosql/pdf-title');
 const { logger } = require('../../../src/utils/logger');
 const audit = require('../../../src/utils/audit');
-const { makeRes } = require('../../../src/http/router');
 const { readForLevel } = require('../../../src/helpers/access-sql');
 const { classicTail, classicPdf } = require('../../helpers/pdf-build');
-
-const FIXTURES = path.join(__dirname, '..', '..', 'fixtures', 'pdf-title');
-const fixture = name => fs.readFileSync(path.join(FIXTURES, name));
-
-const KEY = 'etl/p1/report.pdf';
-const BACKUP = storage.backupKeyFor(KEY);
-const ORIGINAL = fixture('classic-info.original.pdf');
-const TITLED = fixture('classic-info.titled.pdf');
-const RETITLED = fixture('classic-info.retitled.pdf');
-const XMP_ORIGINAL = fixture('classic-xmp.original.pdf');
-const XMP_TITLED = fixture('classic-xmp.titled.pdf');
-/** The titles TITLED and RETITLED carry. */
-const FIRST = 'Site C Report, Final (2026) \u00e9';
-const SECOND = 'Site C Report';
-
-// Mongo ObjectIds, as the seed and the Eagle push write `id`. No `eaglePushedAt`: the seed never sets it.
-const ID = '5f1d7a3c9b2e4d6f8a0b1c2d';
-const ID2 = '5f1d7a3c9b2e4d6f8a0b1c2e';
-
-const DOC = {
-  id: ID,
-  projectId: 'p1',
-  s3Key: KEY,
-  displayName: FIRST,
-  mimeType: 'application/pdf',
-  fileExt: 'pdf',
-  fileSize: ORIGINAL.length,
-  read: readForLevel(4)
-};
-
-const sha256 = b => crypto.createHash('sha256').update(b).digest('hex');
-const md5Hex = b => crypto.createHash('md5').update(b).digest('hex');
-const md5B64 = b => crypto.createHash('md5').update(b).digest('base64');
-const clone = v => structuredClone(v);
-const past = () => new Date(Date.now() - 1000).toISOString();
-
-/** Rows by id, objects by key with versions, and every call worth asserting on. */
-function world(t, { rows = [DOC], objects = { [KEY]: ORIGINAL }, gate = { ok: true } } = {}) {
-  const db = new Map(rows.map((row, i) => [row.id, { ...clone(row), _etag: `e${i}` }]));
-  const store = new Map();
-  let version = 0;
-  const put = (key, bytes, contentType = 'application/pdf') =>
-    store.set(key, { bytes, etag: md5Hex(bytes), versionId: `v${++version}`, contentType });
-  for (const [key, bytes] of Object.entries(objects)) put(key, bytes);
-
-  const calls = { patches: [], removes: [], copies: [], uploads: [], gate: [], ranges: [] };
-
-  t.mock.method(documents, 'readForWrite', async (id) => (db.has(id) ? clone(db.get(id)) : null));
-  t.mock.method(cosmos, 'patch', async (container, id, pk, ops, condition, etag) => {
-    const row = db.get(id);
-    if (etag !== row._etag) throw Object.assign(new Error('precondition'), { code: 412 });
-    calls.patches.push(ops);
-    for (const op of ops) row[op.path.slice(1)] = clone(op.value);
-    row._etag = `${row._etag}+`;
-    return clone(row);
-  });
-  t.mock.method(cosmos, 'query', async (container, spec) => {
-    const all = [...db.values()].map(clone);
-    if (spec.query.includes('ARRAY_CONTAINS(@keys')) {
-      const keys = spec.parameters[0].value;
-      return { items: all.filter(r => keys.includes(r.s3Key)).map(r => ({ id: r.id, s3Key: r.s3Key })) };
-    }
-    if (spec.query.includes('lease.expiresAt <')) {
-      const now = spec.parameters[0].value;
-      return { items: all.filter(r => r.pdfTitle && r.pdfTitle.lease && r.pdfTitle.lease.expiresAt < now) };
-    }
-    return {
-      items: all.filter(r => r.s3Key && (r.read.includes('public') || (r.pdfTitle && r.pdfTitle.status === 'titled'))),
-      continuationToken: undefined
-    };
-  });
-
-  t.mock.method(storage, 'statObject', async (key) => {
-    const o = store.get(key);
-    return o ? { size: o.bytes.length, contentType: o.contentType, etag: o.etag, versionId: o.versionId } : null;
-  });
-  t.mock.method(storage, 'copyObject', async (src, dest, { ifSourceEtag }) => {
-    calls.copies.push({ src, dest, ifSourceEtag });
-    const o = store.get(src);
-    if (!o || o.etag !== ifSourceEtag) throw Object.assign(new Error('PreconditionFailed'), { code: 'PreconditionFailed' });
-    if (dest === storage.backupKeyFor(src) && store.has(dest)) throw Object.assign(new Error('exists'), { code: 'BACKUP_EXISTS' });
-    put(dest, o.bytes, o.contentType);
-    return { etag: store.get(dest).etag, versionId: store.get(dest).versionId };
-  });
-  t.mock.method(storage, 'removeObject', async (key, opts) => {
-    calls.removes.push({ key, versionId: opts && opts.versionId });
-    if (opts && opts.versionId && store.get(key) && store.get(key).versionId === opts.versionId) store.delete(key);
-  });
-  t.mock.method(storage, 'getObjectStream', async (key) => {
-    const bytes = store.get(key).bytes;
-    // Several chunks, so prefix, tail and scan are exercised across chunk edges.
-    return Readable.from([0, 100, 333, 700].map((at, i, all) => bytes.subarray(at, all[i + 1])).filter(b => b.length));
-  });
-  t.mock.method(storage, 'readRange', async (key, offset, length, { versionId } = {}) => {
-    calls.ranges.push({ key, offset, length, versionId });
-    const o = store.get(key);
-    if (!o || o.versionId !== versionId) throw new Error('NoSuchVersion');
-    return o.bytes.subarray(offset, offset + length);
-  });
-  t.mock.method(storage, 'getDownloadUrl', async (key) => `https://store.test/${key}?sig=get`);
-  t.mock.method(storage, 'getUploadUrl', async (key, opts) => {
-    calls.uploads.push({ key, ...opts });
-    return `https://store.test/${key}?sig=put`;
-  });
-  t.mock.method(backupCheck, 'assertBackedUp', async (key, stat) => {
-    calls.gate.push({ key, ...stat });
-    return typeof gate === 'function' ? gate(key, stat) : gate;
-  });
-
-  /** The worker's PUT, with the store's Content-MD5 check and, when sent, If-Match. */
-  function workerPut(key, bytes, headers) {
-    const current = store.get(key);
-    const ifMatch = String(headers['If-Match'] || '').replace(/"/g, '');
-    if (current && ifMatch && ifMatch !== current.etag) return 412;
-    if (headers['Content-MD5'] !== md5B64(bytes)) return 400;
-    put(key, bytes, headers['Content-Type']);
-    return 200;
-  }
-
-  const row = (id = ID) => db.get(id);
-  const closePutWindow = (id = ID) => { row(id).pdfTitle.inFlight.putExpiresAt = new Date(Date.now() - 60000).toISOString(); };
-  const expireLease = (id = ID) => { row(id).pdfTitle.lease.expiresAt = past(); };
-  return { db, store, calls, put, workerPut, row, closePutWindow, expireLease };
-}
-
-async function call(handler, { id = ID, body, query = {}, keyId = 'worker' } = {}) {
-  const res = makeRes('test');
-  await handler({ params: { id }, query, body, headers: {}, user: { keyId } }, res);
-  return { status: res.statusCode, body: res.body ? JSON.parse(res.body) : null };
-}
-
-const lease = (opts) => call(controller.lease, opts);
-const commit = (body, opts = {}) => call(controller.commit, { ...opts, body });
-const report = (body, opts = {}) => call(controller.report, { ...opts, body });
-const pending = async () => (await call(controller.listPending)).body.items;
-
-function commitBody(leaseId, bytes, { first = true, original = ORIGINAL } = {}) {
-  const body = { leaseId, newLength: bytes.length, newSha256: sha256(bytes), newMd5: md5B64(bytes) };
-  if (first) Object.assign(body, { originalLength: original.length, originalSha256: sha256(original) });
-  return body;
-}
-
-/** Lease, commit and PUT `bytes` as the worker would. */
-async function titleOnce(w, bytes, { id = ID, first = true, query = {}, original } = {}) {
-  const leased = await lease({ id, query });
-  assert.equal(leased.status, 201, JSON.stringify(leased.body));
-  const committed = await commit(commitBody(leased.body.leaseId, bytes, { first, original }), { id });
-  assert.equal(committed.status, 200, JSON.stringify(committed.body));
-  const putStatus = w.workerPut(w.row(id).s3Key, bytes, committed.body.headers);
-  return { leased, committed, putStatus, leaseId: leased.body.leaseId };
-}
-
-async function titled(w) {
-  const { leaseId } = await titleOnce(w, TITLED);
-  w.closePutWindow();
-  assert.equal((await report({ leaseId })).body.outcome, 'titled');
-}
+const {
+  KEY, BACKUP, ORIGINAL, TITLED, RETITLED, XMP_ORIGINAL, XMP_TITLED, FIRST, SECOND, ID, ID2, DOC,
+  sha256, md5Hex, md5B64, fixture, withAction, world, call, lease, commit, report, pending, commitBody, titleOnce, titled
+} = require('../../helpers/pdf-title-world');
 
 test('pdf title lease API', async (t) => {
   t.afterEach(() => t.mock.restoreAll());
@@ -199,7 +36,7 @@ test('pdf title lease API', async (t) => {
     assert.equal(leased.body.title, FIRST);
     assert.equal(leased.body.maxGrowth, controller.MAX_GROWTH);
     assert.deepEqual(w.calls.copies[0], { src: KEY, dest: BACKUP, ifSourceEtag: md5Hex(ORIGINAL) });
-    assert.deepEqual(w.calls.gate[0], { key: KEY, size: ORIGINAL.length, etag: md5Hex(ORIGINAL) });
+    assert.deepEqual(w.calls.gate[0], { key: KEY, size: ORIGINAL.length, etag: md5Hex(ORIGINAL), contentMd5: null });
 
     // Content-MD5 is signed into the link. No If-Match: the NRS store refuses it on old objects.
     assert.deepEqual(w.calls.uploads, [{ key: KEY, expirySeconds: 120, contentMd5: md5B64(TITLED) }]);
@@ -235,17 +72,6 @@ test('pdf title lease API', async (t) => {
 
     assert.deepEqual(await pending(), [], 'a current record is not listed again');
     assert.equal((await lease()).body.reason, 'current');
-  });
-
-  await t.test('every route refuses on a store without ETag and version semantics', async (t) => {
-    const w = world(t);
-    useConfig(t, { storageBackend: 'azure' });
-    for (const handler of [controller.listPending, controller.sweep, controller.lease, controller.commit, controller.report]) {
-      const res = await call(handler, { body: {} });
-      assert.equal(res.status, 503);
-      assert.equal(res.body.reason, 'backend-unsupported');
-    }
-    assert.equal(w.calls.copies.length, 0);
   });
 
   await t.test('refusal reasons, each with no backup taken', async (t) => {
@@ -609,10 +435,8 @@ test('pdf title lease API', async (t) => {
     await t.test('an increment that is not the titler\'s shape is undone and skipped', async (t) => {
       const w = world(t);
       const leased = await lease();
-      const text = TITLED.toString('latin1');
-      const at = text.lastIndexOf('/Producer');
-      assert.ok(at > ORIGINAL.length, 'the edit lands in the increment');
-      const hostile = Buffer.from(`${text.slice(0, at)}/AA      ${text.slice(at + 9)}`, 'latin1');
+      assert.ok(TITLED.lastIndexOf('/Producer') > ORIGINAL.length, 'the edit lands in the increment');
+      const hostile = withAction(TITLED);
       const committed = await commit(commitBody(leased.body.leaseId, hostile));
       const final = await refusedTwice(w, leased.body.leaseId, hostile, committed.body.headers);
       assert.deepEqual(final, { outcome: 'skipped', status: 'skipped', reason: 'tail-forbidden:AA' });
@@ -709,9 +533,7 @@ test('pdf title lease API', async (t) => {
       await titled(w);
       w.row().displayName = SECOND;
       const leased = await lease();
-      const text = RETITLED.toString('latin1');
-      const at = text.lastIndexOf('/Producer');
-      const hostile = Buffer.from(`${text.slice(0, at)}/AA      ${text.slice(at + 9)}`, 'latin1');
+      const hostile = withAction(RETITLED);
       const committed = await commit(commitBody(leased.body.leaseId, hostile, { first: false }));
       assert.equal(w.workerPut(KEY, hostile, committed.body.headers), 200);
       w.closePutWindow();
@@ -756,7 +578,7 @@ test('pdf title lease API', async (t) => {
     assert.equal(leased.body.originalLength, ORIGINAL.length);
     assert.equal(leased.body.originalSha256, sha256(ORIGINAL));
     // The gate asks after the archived original, not the titled object now stored.
-    assert.deepEqual(w.calls.gate.at(-1), { key: KEY, size: ORIGINAL.length, etag: md5Hex(ORIGINAL) });
+    assert.deepEqual(w.calls.gate.at(-1), { key: KEY, size: ORIGINAL.length, etag: md5Hex(ORIGINAL), contentMd5: null });
 
     w.closePutWindow();
     assert.equal((await report({ leaseId })).body.outcome, 'titled');

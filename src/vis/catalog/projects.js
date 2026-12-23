@@ -1,7 +1,7 @@
 'use strict';
 
 // Field visibility for a stored project: `defaultVis` is the base level, `maxVis` the most a dial
-// may raise it to; an uncatalogued field never leaves the API (docs/rbac-architecture.md §2).
+// may raise it to; an uncatalogued field never leaves the API (/demi/access/attribute-level-access/ "Catalog").
 
 const { LEGISLATIONS } = require('../../domain/project-legislation');
 
@@ -41,6 +41,8 @@ const catalog = {
   works: { defaultVis: 4, maxVis: 4 },
   eacSigned: { defaultVis: 4, maxVis: 4 },
   eacExpires: { defaultVis: 4, maxVis: 4 },
+  // Track's `region_env` name. Staff only: Eagle's `region` is the public one.
+  environmentalRegion: { defaultVis: 2, maxVis: 2 },
   // Derived by the merge from `legislationYearList` and a Track milestone date.
   legislationTransitions: { defaultVis: 4, maxVis: 4 },
   // Built from the anonymous view of this row (merge/assessments.js), so they hold only public data.
@@ -114,7 +116,7 @@ const catalog = {
   // Public only while the CAC is, which is what the predicate reads.
   cacEmail: { defaultVis: 2, maxVis: 4, when: 'cacPublished' },
 
-  // Not in eagle-public's request list, so restricting them costs nothing public (§2 item 3).
+  // Not in eagle-public's request list, so restricting them costs nothing public.
   complianceLead: { defaultVis: 2, maxVis: 4 },
   execProjectDirector: { defaultVis: 2, maxVis: 4 },
 
@@ -168,6 +170,9 @@ const catalog = {
   // Never public. `sources` is the raw upstream payload; only the dotted children above publish.
   // `vis` does not exist yet — catalogued so a dial map can never leak which fields are restricted.
   read: { defaultVis: 0, maxVis: 0 },
+  // Derived from `read` per response and never stored (vis/redact.js); maxVis 3 keeps it off
+  // anonymous responses whatever the dial.
+  readLevel: { defaultVis: 3, maxVis: 3 },
   // The pins ACL. Stored because `pinsPublished` reads it, and withheld like every other ACL.
   pinsRead: { defaultVis: 0, maxVis: 0 },
   sources: { defaultVis: 0, maxVis: 0 },

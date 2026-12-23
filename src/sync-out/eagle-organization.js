@@ -44,7 +44,7 @@ async function bodyFor(row, logFields) {
   return body;
 }
 
-/** PUT the row's fields; false when Eagle has no organization under the id. */
+/** PUT the row's fields: the saved organization, false when Eagle has none under the id. */
 async function put(s, eagleId, body, logFields) {
   const path = pathOf(eagleId);
   const res = await call(s, 'PUT', path, body, logFields);
@@ -56,7 +56,7 @@ async function put(s, eagleId, body, logFields) {
       { ...logFields, eagleId });
     return false;
   }
-  return true;
+  return res.body;
 }
 
 /** Organizations created in DEMI; one with no Eagle id only once SYNC_OUT_EAGLE_NATIVE_ENABLED is on. */
@@ -73,15 +73,15 @@ async function send(row, { update }) {
   const logFields = { rowId: row.id, eagleId: row.eagleId || null, kind: KIND };
   const body = await bodyFor(row, logFields);
   const published = isPublic(row.read);
+  const toRowLevel = (eagleId, fields, saved) => syncLevel(s, pathOf(eagleId), saved, published, fields);
 
-  if (row.eagleId && await put(s, String(row.eagleId), body, logFields)) {
-    await syncLevel(s, pathOf(row.eagleId), row, logFields);
+  const updated = row.eagleId && await put(s, String(row.eagleId), body, logFields);
+  if (updated) {
+    await toRowLevel(row.eagleId, logFields, updated);
     return { status: 'sent', eagleId: String(row.eagleId) };
   }
   if (!settings.eagle.nativeEnabled) return { status: 'held' };
 
-  // eagle-api's POST publishes every new organization, so a staff-only row is unpublished after it.
-  const unpublish = (eagleId, fields) => setPublished(s, pathOf(eagleId), false, fields);
   return createMinted(s, row, body, update, logFields, {
     kind: KIND,
     path: '/organization',
@@ -91,7 +91,9 @@ async function send(row, { update }) {
     // The mirror reads by id first, so a row already stored under the id would take every echo for good.
     heldByMirror: mirroredAsEagleRow,
     twinOf: mirroredAsEagleRow,
-    ...(published ? {} : { afterCreate: unpublish, onStray: unpublish })
+    afterCreate: toRowLevel,
+    // eagle-api's POST publishes every new organization, the stray one included.
+    ...(published ? {} : { onStray: (eagleId, fields) => setPublished(s, pathOf(eagleId), false, fields) })
   });
 }
 

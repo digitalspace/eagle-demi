@@ -10,7 +10,9 @@ process.env.NODE_ENV = 'test';
 const test = require('node:test');
 const assert = require('node:assert');
 
-const { deriveAcls } = require('../../src/helpers/acl-cascade');
+const cosmos = require('../../src/db/cosmos-nosql');
+const { logger } = require('../../src/utils/logger');
+const { deriveAcls, patchInPasses } = require('../../src/helpers/acl-cascade');
 
 // Spelled out, not built from readForLevel: an ACL derived from the same helper the code under
 // test uses would agree with any value that helper ever returns.
@@ -113,5 +115,53 @@ test('deriveAcls — an Eagle row with no ladder token is never opened to team',
 
   await t.test('a deleted row under a level-1 parent stays privileged-only', () => {
     assert.deepStrictEqual(deriveAcls([{ ...row, isDeleted: true }], ['team'])[0].read, ['sysadmin']);
+  });
+});
+
+// Races through the real repositories: domain/comment-acl-race.test.js. Here, what the loop hands its caller.
+test('patchInPasses — rows that do not land', async (t) => {
+  const setup = (t, refusals) => {
+    for (const level of ['warn', 'error']) t.mock.method(logger, level, () => {});
+    t.mock.method(cosmos, 'bulkVerified', async (_container, operations) => {
+      const skippedIds = operations.map(op => op.id).filter(id => refusals[id]-- > 0);
+      return { succeeded: operations.length - skippedIds.length, failed: 0, failedIds: [], skippedIds };
+    });
+  };
+  const passes = (readRows) => patchInPasses('updates', {
+    readRows, derive: row => ({ id: row.id, seen: row._etag }), patchOf: ({ id }) => ({ partitionKey: id, operations: [] })
+  });
+
+  await t.test('a row refused on every pass is failed, and keeps its last derived value in rows', async (t) => {
+    setup(t, { a: 3 });
+    let reads = 0;
+
+    const result = await passes(async () => { reads++; return [{ id: 'a', _etag: `a${reads}` }, { id: 'b', _etag: `b${reads}` }]; });
+
+    assert.deepStrictEqual({ ...result, rows: new Set(result.rows) }, {
+      succeeded: 1, failed: 1, failedIds: ['a'], rows: new Set([{ id: 'a', seen: 'a3' }, { id: 'b', seen: 'b1' }])
+    });
+  });
+
+  await t.test('a row gone on a later pass is neither failed nor in rows', async (t) => {
+    setup(t, { a: 1 });
+    const answers = [[{ id: 'a', _etag: 'a1' }, { id: 'b', _etag: 'b1' }], [{ id: 'b', _etag: 'b1' }]];
+
+    const result = await passes(async () => answers.shift());
+
+    assert.deepStrictEqual(result, { succeeded: 1, failed: 0, failedIds: [], rows: [{ id: 'b', seen: 'b1' }] });
+  });
+
+  await t.test('a later read that throws fails the rows it was for, and does not lose the ones that landed', async (t) => {
+    setup(t, { a: 1 });
+    let reads = 0;
+
+    const result = await passes(async () => {
+      if (++reads > 1) throw new Error('throttled');
+      return [{ id: 'a', _etag: 'a1' }, { id: 'b', _etag: 'b1' }];
+    });
+
+    assert.deepStrictEqual(result, {
+      succeeded: 1, failed: 1, failedIds: ['a'], rows: [{ id: 'a', seen: 'a1' }, { id: 'b', seen: 'b1' }]
+    });
   });
 });

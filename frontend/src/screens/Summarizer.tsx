@@ -54,7 +54,7 @@ function reasonText(reason: string): string {
 }
 
 /**
- * The AI Summary page. Step 5 of the search pipeline on a surface of its own — see wiki ADR-006.
+ * The AI Summary page. Step 5 of the search pipeline on a surface of its own — see /demi/decisions/adr-006-ai-summarization-over-bm25/.
  *
  * It briefly lived as a panel on deep-search, where it fired a model call on every debounced
  * keystroke of an ordinary keyword search. Here it runs only when someone asks a question.

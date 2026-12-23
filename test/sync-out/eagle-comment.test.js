@@ -233,7 +233,7 @@ test('sync-out of comments DEMI created or took over', async (t) => {
       held('sent', { documents: [DOCUMENT_ROW_ID], syncOut: { eagle: { sentVersion: 1 } } })
     ]);
     const sent = wireQueue(tt);
-    wireEagle(tt, { [`PUT /document/${DOCUMENT_EAGLE_ID}`]: {} });
+    wireEagle(tt, { [`PUT /document/${DOCUMENT_EAGLE_ID}`]: { body: { read: PUBLIC_ACL } } });
 
     const result = await syncOut.run({ kind: DOCUMENT, consumer: 'eagle', id: DOCUMENT_ROW_ID, projectId: PROJECT_ID });
 

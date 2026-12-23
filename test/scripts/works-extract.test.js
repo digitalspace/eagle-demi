@@ -10,6 +10,7 @@ const ExcelJS = require('exceljs');
 // The zip library exceljs reads and writes workbooks with.
 const JSZip = require(require.resolve('jszip', { paths: [require.resolve('exceljs')] }));
 const { readFolder, readInput } = require('../../scripts/works-import/cells');
+const { openSurrogates } = require('../../scripts/works-import/surrogates');
 const { fingerprintOf, openEnvelope, sealEnvelope, sign, sha256Hex } = require('../../src/utils/import-envelope');
 const {
   buildWorkbooks, STAFF_VALUES, NEVER_READ_VALUES, PROJECT_NAMES, REAL_IDS
@@ -248,6 +249,15 @@ test('a held lock refuses a second run and stays; this run releases its own lock
   fs.writeFileSync(`${map}.lock`, '1');
   await running;
   assert.equal(fs.readFileSync(`${map}.lock`, 'utf8'), '1', 'a lock now naming another run is left alone');
+});
+
+test('a refused lock leaves no signal handler behind', () => {
+  const map = newMap();
+  fs.writeFileSync(`${map}.lock`, '1');
+  const before = [process.listenerCount('SIGINT'), process.listenerCount('SIGTERM')];
+  assert.throws(() => openSurrogates(map, { create: true, readPassphrase: () => 'x' }), /holds the surrogate map/);
+  assert.deepEqual([process.listenerCount('SIGINT'), process.listenerCount('SIGTERM')], before);
+  assert.equal(fs.readFileSync(`${map}.lock`, 'utf8'), '1');
 });
 
 test('SIGTERM during a run removes the surrogate map lock', async () => {

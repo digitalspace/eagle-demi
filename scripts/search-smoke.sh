@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Post-deploy check that the deployed API still ANSWERS a search, not merely that it started.
-# Details: docs/ci-search-guards.md.
+# Details: docs site /demi/operations/ci-deploy-workflows/.
 
 usage() {
   cat <<'EOF'
@@ -41,7 +41,7 @@ esac
 BASE_URL="${1%/}"
 PROJECT_ID="${2:-5e31dc4462cdea0021d974b4}"
 
-RUNBOOK='docs/runbook-search-outage.md'
+RUNBOOK='docs site page /demi/runbooks/search-outage/'
 
 RESPONSE=$(mktemp)
 trap 'rm -f "$RESPONSE"' EXIT

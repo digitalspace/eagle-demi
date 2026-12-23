@@ -1,0 +1,12 @@
+[
+  { "code": "energy-electricity", "name": "Energy - Electricity" },
+  { "code": "energy-petroleum-natural-gas", "name": "Energy - Petroleum & Natural Gas" },
+  { "code": "food-processing", "name": "Food Processing" },
+  { "code": "industrial", "name": "Industrial" },
+  { "code": "mines", "name": "Mines" },
+  { "code": "other", "name": "Other" },
+  { "code": "tourist-destination-resort", "name": "Tourist Destination Resort" },
+  { "code": "transportation", "name": "Transportation" },
+  { "code": "waste-disposal", "name": "Waste Disposal" },
+  { "code": "water-management", "name": "Water Management" }
+]

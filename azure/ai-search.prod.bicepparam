@@ -1,9 +1,9 @@
 using 'modules/ai-search.bicep'
 
 // The phase-1 parameter set for `demi-search-prod`, committed so the values are not carried in
-// somebody's shell history. The prod deploy is a hand-run `az deployment group create` — there is no
-// CI path to production infrastructure and there is deliberately not going to be one — so an
-// operator who omits a parameter gets its default, and for `semanticSearch` the default is 'free'.
+// somebody's shell history. infra.yaml does not deploy this file; it is a hand-run
+// `az deployment group create`, so an operator who omits a parameter gets its default, and for
+// `semanticSearch` the default is 'free'.
 //
 //   az deployment group create -g rg-demi-prod \
 //     -f azure/modules/ai-search.bicep -p azure/ai-search.prod.bicepparam

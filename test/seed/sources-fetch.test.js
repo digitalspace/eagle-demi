@@ -268,7 +268,8 @@ const trackWork = (id, projectId, workTypeId, over = {}) => work(id, projectId, 
 
 /** Answers every works-pull route by URL and records the path, like `fakeTrack`. */
 function fakeTrackWorks({
-  works = [], phasesByWork = {}, eventsByPhase = {}, outcomesByConfiguration = {}, failEvents = () => false
+  works = [], phasesByWork = {}, eventsByPhase = {}, outcomesByConfiguration = {}, failEvents = () => false,
+  failStaff = () => false
 } = {}) {
   const paths = [];
   const get = async (url) => {
@@ -282,6 +283,9 @@ function fakeTrackWorks({
     if (events) return eventsByPhase[events[1]] || [];
     const outcomes = pathOnly.match(/^\/api\/v1\/outcome-configurations\/\?configuration_id=(\d+)$/);
     if (outcomes) return outcomesByConfiguration[outcomes[1]] || [];
+    const staff = pathOnly.match(/^\/api\/v1\/works\/(\d+)\/staff-roles\?is_active=true$/);
+    if (staff && failStaff(Number(staff[1]))) throw new Error('HTTP 403 Forbidden');
+    if (staff) return [{ id: 1, is_active: true, role: { name: 'Officer / Analyst' }, staff: { full_name: 'Staff One' } }];
     throw new Error(`unexpected call: ${url}`);
   };
   return { get, paths };
@@ -387,6 +391,50 @@ test('a project reached after the works budget is left out, so its stored works 
 
   assert.deepStrictEqual([...works.keys()], ['207']);
   assert.strictEqual(stats.budgetHit, true);
+});
+
+/** Runs the test with ENVIRONMENT set to {name}. */
+const inEnvironment = (t, name) => {
+  const config = require('../../src/config');
+  const held = config.environmentName;
+  config.environmentName = name;
+  t.after(() => { config.environmentName = held; });
+};
+const staffReads = (track) => track.paths.filter(p => p.includes('/staff-roles'));
+
+test('on test each mirrored work reads its active staff once and carries the rows', async (t) => {
+  inEnvironment(t, 'test');
+  const track = fakeTrackWorks({ works: [trackWork(11, 207, AMENDMENT), trackWork(12, 207, ASSESSMENT), trackWork(13, 207, 4)] });
+
+  const { nested } = await pullWorks(track);
+
+  assert.deepStrictEqual(staffReads(track),
+    ['/api/v1/works/11/staff-roles?is_active=true', '/api/v1/works/12/staff-roles?is_active=true']);
+  assert.deepStrictEqual(nested.get('207').map(w => w.staff_roles.length), [1, 1]);
+});
+
+test('on prod the works pull makes no staff request', async (t) => {
+  inEnvironment(t, 'prod');
+  const track = fakeTrackWorks({ works: [trackWork(11, 207, AMENDMENT)] });
+
+  const { nested } = await pullWorks(track);
+
+  assert.deepStrictEqual(staffReads(track), []);
+  assert.strictEqual('staff_roles' in nested.get('207')[0], false);
+});
+
+test('a failed staff read keeps the work, marks its staff unread and is counted', async (t) => {
+  inEnvironment(t, 'test');
+  const track = fakeTrackWorks({ works: [trackWork(11, 207, AMENDMENT), trackWork(12, 207, AMENDMENT)], failStaff: id => id === 11 });
+  const info = t.mock.method(require('../../src/utils/logger').logger, 'info', () => {});
+
+  const { works, nested, stats } = await pullWorks(track);
+
+  assert.deepStrictEqual(works.get('207').map(w => w.trackWorkId), [11, 12]);
+  assert.deepStrictEqual(nested.get('207').map(w => w.staff_roles && w.staff_roles.length), [null, 1]);
+  assert.strictEqual(stats.staffFailures, 1);
+  assert.strictEqual(stats.failures, 0);
+  assert.match(info.mock.calls.map(c => c.arguments[0]).find(line => line.startsWith('[seed] works pull')), / staffFailures=1$/);
 });
 
 test('with the flag on the assessment phases are read once for both passes', async () => {

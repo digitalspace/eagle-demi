@@ -34,6 +34,18 @@ param syncProjectsSchedule string = ''
 @description('SYNC_TEAMS_SCHEDULE of the API. Gates the Track teams alert the same way.')
 param syncTeamsSchedule string = ''
 
+@description('CORE_SYNC_SCHEDULE of the API. Gates the CORE sync alert the same way.')
+param coreSyncSchedule string = ''
+
+@description('BACKUP_SWEEP_SCHEDULE of the API. Gates the backup sweep alert the same way.')
+param backupSweepSchedule string = ''
+
+@description('STORE_SYNC_SCHEDULE of the API. Gates the store sync alert the same way.')
+param storeSyncSchedule string = ''
+
+@description('Deploy the store sync alert. Turn it on in an environment only after that environment has logged its first `[store-sync] pass=full` summary line, because the absence half fires whenever none was logged in its window.')
+param deployStoreSyncAlert bool = false
+
 @description('Who to tell when ingestion approaches the daily cap. Also reused by audit-logs.bicep, which cannot own the action group itself: main.bicep deploys this module first, so a shared group has to live on this side of the dependency.')
 param contactEmails array = [
   'Daniel.T.Truong@gov.bc.ca'
@@ -203,7 +215,7 @@ resource bulkDownloadPoisonAlert 'Microsoft.Insights/scheduledQueryRules@2022-06
   kind: 'LogAlert'
   properties: {
     displayName: 'DEMI bulk download job failed'
-    description: 'A bulk download job failed after its retries. The requester sees status `failed`; the job row holds the error. See the Bulk-Download wiki page for the poison-queue runbook.'
+    description: 'A bulk download job failed after its retries. The requester sees status `failed`; the job row holds the error. Runbook: docs site page /demi/documents/bulk-download-operations/, "Poison-queue runbook".'
     severity: 2
     enabled: true
     scopes: [ workspace.id ]
@@ -348,7 +360,7 @@ resource searchFailuresAlert 'Microsoft.Insights/scheduledQueryRules@2022-06-15'
   kind: 'LogAlert'
   properties: {
     displayName: 'DEMI search is failing'
-    description: 'Three or more search errors in five minutes, from either of two branches: `[search] … failed` and `[search/summary] … failed`, where the caller got a 502 or an empty summary, and `[ai-search] … retried without it`, where the live index could not answer a field, so the page was SERVED as a 200 with `meta.degraded` and is missing a column. Check the index against the deployed build first: GET /health/search-schema names a missing field. Runbook: docs/runbook-search-outage.md in the eagle-demi repo.'
+    description: 'Three or more search errors in five minutes, from either of two branches: `[search] … failed` and `[search/summary] … failed`, where the caller got a 502 or an empty summary, and `[ai-search] … retried without it`, where the live index could not answer a field, so the page was SERVED as a 200 with `meta.degraded` and is missing a column. Check the index against the deployed build first: GET /health/search-schema names a missing field. Runbook: docs site page /demi/runbooks/search-outage/.'
     severity: 1
     enabled: true
     scopes: [ workspace.id ]
@@ -386,7 +398,7 @@ resource search5xxRatioAlert 'Microsoft.Insights/scheduledQueryRules@2022-06-15'
   kind: 'LogAlert'
   properties: {
     displayName: 'DEMI search 5xx rate over 20%'
-    description: 'More than a fifth of the search requests in the last five minutes answered 5xx, over at least five requests. Same runbook as demi-search-failures: docs/runbook-search-outage.md in the eagle-demi repo.'
+    description: 'More than a fifth of the search requests in the last five minutes answered 5xx, over at least five requests. Same runbook as demi-search-failures: docs site page /demi/runbooks/search-outage/.'
     severity: 1
     enabled: true
     scopes: [ workspace.id ]
@@ -479,6 +491,133 @@ let span = 26h;
 let teams = AppTraces | where TimeGenerated > ago(span) and Message startswith "[track-teams]";
 let absent = teams | where Message contains "[track-teams] mode=live" | summarize n = count() | where n == 0 | project problem = "no live teams line";
 let failing = teams | extend failures = toint(extract("failures=([0-9]+)", 1, Message)) | where failures > 0 or Message contains "nightly run failed" | summarize n = count() | where n > 0 | project problem = strcat(n, " failed teams line(s)");
+union absent, failing
+'''
+          timeAggregation: 'Count'
+          operator: 'GreaterThan'
+          threshold: 0
+          failingPeriods: {
+            numberOfEvaluationPeriods: 1
+            minFailingPeriodsToAlert: 1
+          }
+        }
+      ]
+    }
+    autoMitigate: true
+    actions: {
+      actionGroups: [ alertGroup.id ]
+    }
+  }
+}
+
+// Same shape as trackTeamsAlert. It asks for `result=written` because a switched-off live run also
+// logs `mode=live`, with no failures.
+resource coreSyncAlert 'Microsoft.Insights/scheduledQueryRules@2022-06-15' = if (!empty(coreSyncSchedule)) {
+  name: 'demi-sync-core-${environmentName}'
+  location: location
+  tags: tags
+  kind: 'LogAlert'
+  properties: {
+    displayName: 'DEMI CORE mines sync stalled or failing'
+    description: 'In the last 26 hours the CORE sync wrote no `[sync-in] source=core mode=live result=written` line, or a line with failures above 0. Mine and permit rows from CORE are not being refreshed and expire after 7 days without a good run. Check the syncCore function on the demi-api function app, then run `node src/scripts/sync-source.js core` (dry run) by hand for the error.'
+    severity: 2
+    enabled: true
+    scopes: [ workspace.id ]
+    evaluationFrequency: 'PT1H'
+    windowSize: 'P2D'
+    criteria: {
+      allOf: [
+        {
+          query: '''
+let span = 26h;
+let core = AppTraces | where TimeGenerated > ago(span) and Message startswith "[sync-in] source=core ";
+let absent = core | where Message startswith "[sync-in] source=core mode=live result=written " | summarize n = count() | where n == 0 | project problem = "no live CORE write";
+let failing = core | extend failures = toint(extract("failures=([0-9]+)", 1, Message)) | where failures > 0 | summarize n = count() | where n > 0 | project problem = strcat(n, " failed CORE line(s)");
+union absent, failing
+'''
+          timeAggregation: 'Count'
+          operator: 'GreaterThan'
+          threshold: 0
+          failingPeriods: {
+            numberOfEvaluationPeriods: 1
+            minFailingPeriodsToAlert: 1
+          }
+        }
+      ]
+    }
+    autoMitigate: true
+    actions: {
+      actionGroups: [ alertGroup.id ]
+    }
+  }
+}
+
+// Same shape as trackProjectsPollAlert. Every sweep run, recent or full, writes one summary line,
+// so 3 hours of silence is about 36 missed 5-minute runs.
+resource backupSweepAlert 'Microsoft.Insights/scheduledQueryRules@2022-06-15' = if (!empty(backupSweepSchedule)) {
+  name: 'demi-backup-sweep-${environmentName}'
+  location: location
+  tags: tags
+  kind: 'LogAlert'
+  properties: {
+    displayName: 'DEMI backup sweep stalled or failing'
+    description: 'In the last 3 hours the backup sweep wrote no `[backup-sweep]` summary line, or a summary line with failed above 0. Originals are not reaching the backup account, and PDF title leases for new documents are refused with no-backup. Check the backupSweep and backupSweepFull functions on the demi-api function app for the error.'
+    severity: 2
+    enabled: true
+    scopes: [ workspace.id ]
+    evaluationFrequency: 'PT15M'
+    windowSize: 'PT4H'
+    criteria: {
+      allOf: [
+        {
+          query: '''
+let span = 3h;
+let sweep = AppTraces | where TimeGenerated > ago(span) and Message startswith "[backup-sweep]" | extend failures = toint(extract("failed=([0-9]+)", 1, Message)) | where isnotnull(failures);
+let absent = sweep | summarize n = count() | where n == 0 | project problem = "no backup sweep summary line";
+let failing = sweep | where failures > 0 | summarize n = count() | where n > 0 | project problem = strcat(n, " sweep run(s) with failed copies");
+union absent, failing
+'''
+          timeAggregation: 'Count'
+          operator: 'GreaterThan'
+          threshold: 0
+          failingPeriods: {
+            numberOfEvaluationPeriods: 1
+            minFailingPeriodsToAlert: 1
+          }
+        }
+      ]
+    }
+    autoMitigate: true
+    actions: {
+      actionGroups: [ alertGroup.id ]
+    }
+  }
+}
+
+// Absence watches the daily pass=full line, the only pass that compares every key, so its window is
+// 26 hours and a stalled 5-minute pass alone never fires it. Failed or conflict counts: any pass, last 2 hours.
+resource storeSyncAlert 'Microsoft.Insights/scheduledQueryRules@2022-06-15' = if (deployStoreSyncAlert && !empty(storeSyncSchedule)) {
+  name: 'demi-store-sync-${environmentName}'
+  location: location
+  tags: tags
+  kind: 'LogAlert'
+  properties: {
+    displayName: 'DEMI store sync stalled, failing or in conflict'
+    description: 'In the last 26 hours the store sync wrote no `[store-sync] pass=full` summary line, or in the last 2 hours a `[store-sync]` summary line had failed or conflict above 0. A conflict means a key changed on both NRS and the documents account since the last sync and was left alone; it is never resolved automatically. Check the storeSync and storeSyncFull functions on the demi-api function app for the keys and the error.'
+    severity: 2
+    enabled: true
+    scopes: [ workspace.id ]
+    evaluationFrequency: 'PT1H'
+    windowSize: 'P2D'
+    criteria: {
+      allOf: [
+        {
+          query: '''
+let span = 26h;
+let recent = 2h;
+let sync = AppTraces | where TimeGenerated > ago(span) and Message startswith "[store-sync]";
+let absent = sync | where Message contains "pass=full" | summarize n = count() | where n == 0 | project problem = "no full store sync summary line";
+let failing = sync | where TimeGenerated > ago(recent) | extend failures = toint(extract("failed=([0-9]+)", 1, Message)), conflicts = toint(extract("conflict=([0-9]+)", 1, Message)) | where failures > 0 or conflicts > 0 | summarize n = count() | where n > 0 | project problem = strcat(n, " store sync pass(es) with failed or conflicting keys");
 union absent, failing
 '''
           timeAggregation: 'Count'

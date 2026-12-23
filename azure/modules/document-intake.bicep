@@ -1,14 +1,5 @@
-// Document intake staging account, scanned by Microsoft Defender for Storage on upload.
-//
-// The browser uploads to `incoming` with a user-delegation SAS. Defender scans each blob and writes the
-// result as a blob index tag. `intakeScanSweep` in the API app reads that tag every 5 minutes, then
-// moves the file on or copies it to `quarantine`. The ABAC condition on the API identity means a blob
-// in `incoming` cannot be read until Defender has tagged it clean.
-//
-// No Event Grid topic: policy Deny-PublicPaaSEndpoints refuses a public custom topic, and Defender
-// cannot deliver scan results to one without public network access.
-//
-// The only DEMI account with Defender on. Every other module opts out (see document-storage.bicep).
+// Intake staging account, scanned by Defender on upload. No Event Grid topic: policy refuses a
+// public one and Defender cannot deliver to a private one, so intakeScanSweep polls the result tag.
 
 @description('Location for the intake resources')
 param location string = resourceGroup().location
@@ -32,6 +23,9 @@ param capGBPerMonth int
 @description('Browser origins allowed to PUT to the blob endpoint, host names without scheme')
 param allowedOrigins array = []
 
+@description('Further browser origins allowed to PUT, full origins with scheme, e.g. http://localhost:4200')
+param extraOrigins array = []
+
 @description('Resource id of the subnet for the private endpoint. Empty disables it.')
 param peSubnetId string = ''
 
@@ -40,6 +34,11 @@ param logsWorkspaceId string
 
 @description('Resource id of demi-alerts-<env>')
 param actionGroupId string
+
+@description('Id of the custom role eagle-demi-intake-tag-read-<env>, which holds only blobs/tags/read. scripts/bootstrap-infra.sh creates it.')
+@minLength(36)
+@maxLength(36)
+param tagReaderRoleId string
 
 @description('Days to retain soft-deleted blobs')
 @minValue(1)
@@ -56,11 +55,12 @@ var intakeContainers = {
 var incomingContainer = intakeContainers.incoming
 var quarantineContainer = intakeContainers.quarantine
 var deadletterContainer = intakeContainers.deadletter
-var scanResultTag = 'Malware scanning scan result'
+// Defender's own casing; the API condition matches the key case-sensitively.
+var scanResultTag = 'Malware Scanning scan result'
 var privateEndpointName = 'demi-intake-pe-${environmentName}'
+var corsOrigins = concat(map(allowedOrigins, h => 'https://${h}'), extraOrigins)
 
 var blobDataContributorRoleId = 'ba92f5b4-2d11-453d-a403-e96b0029c9fe'
-var blobDataOwnerRoleId = 'b7e6dc6d-f1e8-4753-8033-0f276bb0955b'
 var blobDelegatorRoleId = 'db58b8e5-c6ad-4a2a-8342-4190687cbf4a'
 
 resource intakeStorage 'Microsoft.Storage/storageAccounts@2023-05-01' = {
@@ -101,9 +101,9 @@ resource blobService 'Microsoft.Storage/storageAccounts/blobServices@2023-05-01'
       days: retentionDays
     }
     cors: {
-      corsRules: empty(allowedOrigins) ? [] : [
+      corsRules: empty(corsOrigins) ? [] : [
         {
-          allowedOrigins: map(allowedOrigins, h => 'https://${h}')
+          allowedOrigins: corsOrigins
           allowedMethods: [ 'PUT', 'OPTIONS' ]
           allowedHeaders: [ 'content-type', 'x-ms-blob-type', 'x-ms-version', 'x-ms-client-request-id', 'x-ms-blob-content-type' ]
           exposedHeaders: [ 'x-ms-request-id', 'etag' ]
@@ -139,8 +139,9 @@ resource defenderForStorage 'Microsoft.Security/defenderForStorageSettings@2025-
           excludeBlobsLargerThan: 2147483648
         }
       }
-      // The sweep and the ABAC condition below read this tag.
-      blobScanResultsOptions: 'blobIndexTags'
+      // The sweep and the ABAC condition below read this tag. Cased as the service returns it, so
+      // what-if shows no difference.
+      blobScanResultsOptions: 'BlobIndexTags'
     }
     sensitiveDataDiscovery: {
       isEnabled: false
@@ -153,31 +154,23 @@ resource defenderForStorage 'Microsoft.Security/defenderForStorageSettings@2025-
 var blobsAction = 'Microsoft.Storage/storageAccounts/blobServices/containers/blobs'
 var containerNameAttr = '@Resource[Microsoft.Storage/storageAccounts/blobServices/containers:name]'
 
-// A condition may only name actions its role grants. Data Contributor has no blobs/tags/write, so naming it
-// fails the deploy ("Action pattern .../blobs/tags/write is not referenced in role ba92f5b4-..."). Keep two
-// vars: tagHeaderDeny for Contributor grants, tagWriteDeny (adds Set Blob Tags) for Owner grants.
-
-// Denies a write or create that carries tag headers. With Contributor this is every way to set a tag.
-var tagHeaderDeny = join([
+// The quarantine copy is the only write demi-intake-<env> makes; reads and deletes are not limited here.
+var intakeCondition = join([
   '('
-  ' !(ActionMatches{\'${blobsAction}/write\'} AND SubOperationMatches{\'Blob.Write.WithTagHeaders\'})'
-  ' AND'
-  ' !(ActionMatches{\'${blobsAction}/add/action\'} AND SubOperationMatches{\'Blob.Write.WithTagHeaders\'})'
-  ')'
-], '\n')
-
-// Owner also grants Set Blob Tags (blobs/tags/write), so its deny adds that action.
-var tagWriteDeny = join([
-  '('
-  tagHeaderDeny
-  ' AND'
-  ' !(ActionMatches{\'${blobsAction}/tags/write\'})'
+  ' ('
+  '  !(ActionMatches{\'${blobsAction}/write\'})'
+  '  AND'
+  '  !(ActionMatches{\'${blobsAction}/add/action\'})'
+  ' )'
+  ' OR'
+  ' ('
+  '  ${containerNameAttr} StringEquals \'${quarantineContainer}\''
+  ' )'
   ')'
 ], '\n')
 
 // Reads scan-result tags and moves rejected files to quarantine. It can never write a tag, so a wrong
-// sweep decision cannot mark a file clean. The API identity cannot write outside `incoming` or read an
-// unscanned blob.
+// sweep decision cannot mark a file clean.
 resource intakeIdentity 'Microsoft.ManagedIdentity/userAssignedIdentities@2023-01-31' = {
   name: 'demi-intake-${environmentName}'
   location: location
@@ -191,22 +184,19 @@ resource intakeBlobContributor 'Microsoft.Authorization/roleAssignments@2022-04-
     roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', blobDataContributorRoleId)
     principalId: intakeIdentity.properties.principalId
     principalType: 'ServicePrincipal'
-    condition: tagHeaderDeny
+    condition: intakeCondition
     conditionVersion: '2.0'
   }
 }
 
-// Data Contributor lacks blobs/tags/read, which the sweep needs. Owner adds it, on `incoming` only
-// (containers[0]); tagWriteDeny takes back the tag writes Owner would also grant.
+// Data Contributor lacks blobs/tags/read, which the sweep needs; this role adds only that, on `incoming`.
 resource intakeTagReader 'Microsoft.Authorization/roleAssignments@2022-04-01' = {
   scope: containers[0]
-  name: guid(containers[0].id, intakeIdentity.id, blobDataOwnerRoleId)
+  name: guid(containers[0].id, intakeIdentity.id, tagReaderRoleId)
   properties: {
-    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', blobDataOwnerRoleId)
+    roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', tagReaderRoleId)
     principalId: intakeIdentity.properties.principalId
     principalType: 'ServicePrincipal'
-    condition: tagWriteDeny
-    conditionVersion: '2.0'
   }
 }
 
@@ -221,10 +211,8 @@ resource intakeBlobDelegator 'Microsoft.Authorization/roleAssignments@2022-04-01
   }
 }
 
-// Three clauses, all must hold for the API identity:
-// 1. a blob read (not a list) is allowed only in `incoming` and only once Defender tagged it clean;
-// 2. writes and deletes are allowed only in `incoming`;
-// 3. no write may set the scan-result tag, or an upload SAS with tag rights could pre-mark a file clean.
+// Blob reads (not lists) only in `incoming` once Defender tagged the blob clean; writes and deletes only in
+// `incoming`. No tag clause: neither API role grants blobs/tags/write, which a write with x-ms-tags needs.
 var apiCondition = join([
   '('
   ' ('
@@ -249,14 +237,6 @@ var apiCondition = join([
   ' OR'
   ' ('
   '  ${containerNameAttr} StringEquals \'${incomingContainer}\''
-  ' )'
-  ')'
-  'AND'
-  '('
-  tagHeaderDeny
-  ' OR'
-  ' ('
-  '  @Request[${blobsAction}/tags&$keys$&] ForAllOfAllValues:StringNotEquals {\'${scanResultTag}\'}'
   ' )'
   ')'
 ], '\n')
@@ -308,8 +288,9 @@ resource privateEndpoint 'Microsoft.Network/privateEndpoints@2023-09-01' = if (!
 }
 
 // ── Scan cap alerts ─────────────────────────────────────────────────────────────────────────────
-// A log alert reads at most two days, so the sweep logs the month-to-date total from Cosmos and the
-// cap it applies; the rule reads the newest line. Warning at 75%, error at 100%: scanning has stopped.
+
+// A log alert reads at most two days, so the sweep logs the month-to-date total and cap; the rule reads
+// the newest line. Error at 100%: scanning has stopped.
 var capAlerts = [
   { percent: 75, severity: 2 }
   { percent: 100, severity: 1 }
@@ -349,9 +330,8 @@ resource capAlert 'Microsoft.Insights/scheduledQueryRules@2022-06-15' = [for a i
   }
 }]
 
-// The sweep logs the month-to-date line every 5 minutes. None for 2 hours means the sweep is dead,
-// so no scan result is read, pending uploads are never timed out and the cap alerts above go silent.
-// Not gated: it fires if the API code deploy lags this module by more than 2 hours.
+// No month-to-date line for 2 hours means the sweep is dead and the cap alerts go silent. Not gated: it
+// also fires when the API code deploy lags this module by more than 2 hours.
 resource sweepSilentAlert 'Microsoft.Insights/scheduledQueryRules@2022-06-15' = {
   name: 'demi-intake-sweep-silent-${environmentName}'
   location: location

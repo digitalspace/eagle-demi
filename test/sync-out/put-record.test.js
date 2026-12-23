@@ -13,13 +13,13 @@ const { API, wireEagle } = require('../helpers/sync-out-eagle');
 
 const S = { apiBase: API, issuer: config.keycloakIssuer, clientId: 'demi-sync-out', clientSecret: 'unused' };
 
-test('putRecord logs the PUT with the caller log fields', async (t) => {
+test('putRecord answers the saved record and logs the PUT with the caller log fields', async (t) => {
   eagle.clearToken();
-  const calls = wireEagle(t, { 'PUT /update/e1': { status: 200 } });
+  const calls = wireEagle(t, { 'PUT /update/e1': { body: { _id: 'e1' } } });
   const logged = [];
   t.mock.method(logger, 'info', (message, meta) => { logged.push({ message, meta }); });
 
-  assert.strictEqual(await putRecord(S, '/update/e1', { a: 1 }, { id: 'r1', kind: 'update' }), true);
+  assert.deepStrictEqual(await putRecord(S, '/update/e1', { a: 1 }, { id: 'r1', kind: 'update' }), { _id: 'e1' });
 
   assert.deepStrictEqual(calls, [{ key: 'PUT /update/e1', body: { a: 1 } }]);
   const line = logged.find(l => l.message.includes('PUT /update/e1'));

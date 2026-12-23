@@ -439,7 +439,7 @@ test('with WORKS_WRITE on, the nightly writes each pulled work as a document', a
 
   await sync(['--live'], { fetchJson: get, kc, credentials: fakeCredentials(), projects });
 
-  assert.deepStrictEqual(works.saved.map(doc => [doc.id, doc.projectId]), [['track-12', '1']]);
+  assert.deepStrictEqual(works.saved.map(doc => [doc.id, doc.projectId]), [['track-12', '1'], ['track-staff', '1']]);
 });
 
 test('with TRACK_WORKS_SYNC off, a mirrored work costs Track no milestone or outcome read', async (t) => {

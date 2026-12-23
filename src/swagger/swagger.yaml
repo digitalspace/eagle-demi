@@ -5,10 +5,10 @@ info:
     Central authoritative storage and spatial search engine for projects, documents, and
     administrative region boundaries.
 
-    NOT THE CONTRACT. This file is hand-maintained, covers 113 of the 124 paths in src/http/routes.js
-    (149 of its 164 operations), and has drifted from what the API actually serves. Undocumented here:
-    /search/summary, /boundaries, /admin/api-keys and more. GET /s/{code} is a
-    browser redirect rather than an API call and is documented in the wiki. The routes in
+    NOT THE CONTRACT. This file is hand-maintained, covers 136 of the 147 paths in src/http/routes.js
+    (178 of its 193 operations), and has drifted from what the API actually serves. Undocumented here:
+    /search/summary, /boundaries, /admin/api-keys and more. GET /s/{code} is a browser redirect
+    rather than an API call and is on docs site page /demi/documents/short-links/. The routes in
     src/http/routes.js are authoritative; read them, or the endpoint itself, before relying on
     anything here.
   version: 1.0.0
@@ -532,7 +532,7 @@ paths:
         body and no parameters.
 
         Returns counts, never rows, and nothing is cached. Background and the fix for a failure:
-        `docs/runbook-search-outage.md`, "Fields null on every row".
+        docs site page `/demi/runbooks/search-outage/`, "Fields null on every row".
       responses:
         '200':
           description: >-
@@ -718,6 +718,1480 @@ paths:
           description: Unknown field, malformed list, or a credential the registry would refuse.
         '401':
           description: Unauthorized.
+
+  # centre: served only when DEMI_CENTRE_ENABLED is true; otherwise each path answers 404.
+  /api/eao-analytics:
+    post:
+      summary: Record the caller's login to a staff app
+      description: >-
+        Same body and status contract as centre-api's POST /api/eao-analytics. Keeps one row per
+        user and app, overwritten on each call. Needs a Keycloak token from a client in
+        DEMI_CENTRE_CLIENTS, with audience demi-api or one in DEMI_CENTRE_AUDIENCES, and an IDIR
+        login. The row is keyed on the token's sub.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [user_auth_guid, app_name]
+              properties:
+                user_auth_guid:
+                  type: string
+                  description: The caller's preferred_username or sub. Any other user is a 403.
+                app_name:
+                  type: string
+                  description: A name from src/centre/catalog.js, such as epic_track.
+      responses:
+        '201':
+          description: The stored row.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CentreAppLogin'
+        '400':
+          description: Unknown app_name, or user_auth_guid missing.
+        '401':
+          description: No valid token, a client not in DEMI_CENTRE_CLIENTS, or an audience not accepted.
+        '403':
+          description: Not an IDIR login, no sub in the token, or user_auth_guid names another user.
+        '503':
+          description: DEMI_CENTRE_CLIENTS is empty.
+    get:
+      summary: Every user's last login per staff app
+      description: Cross-partition read of all login rows. sysadmin only.
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      responses:
+        '200':
+          description: All rows.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/CentreAppLogin'
+        '401':
+          description: Unauthorized.
+        '403':
+          description: The caller lacks sysadmin.
+
+  /api/centre/applications:
+    get:
+      summary: Staff apps for the launchpad
+      description: >-
+        The caller's launchpad tiles, with their own last login, saved order and bookmarks. Any IDIR
+        login from an allowed client; no realm role needed. With the Keycloak read client set, the
+        tiles are the active apps where the caller's highest-level subgroup of the app has a display
+        name, plus the public apps. A level on the app's own group does not count. Without the read
+        client, every active app is listed with access "unknown".
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: The caller's tiles.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    name:
+                      type: string
+                    title:
+                      type: string
+                    description:
+                      type: string
+                    launchUrl:
+                      type: string
+                      nullable: true
+                      description: Null when no URL is known for this environment.
+                    isPublic:
+                      type: boolean
+                    accessLevel:
+                      type: string
+                      nullable: true
+                      description: Display name of the caller's highest-level subgroup of the app; null when none.
+                    access:
+                      type: string
+                      enum: [granted, public, unknown]
+                      description: unknown only while the Keycloak read client is not set.
+                    lastAccessed:
+                      type: string
+                      format: date-time
+                      nullable: true
+                    sortOrder:
+                      type: integer
+                      nullable: true
+                      description: Place in the caller's saved order; null for an app they never moved.
+                    bookmarks:
+                      type: array
+                      maxItems: 3
+                      items:
+                        type: object
+                        properties:
+                          label:
+                            type: string
+                            maxLength: 100
+                          url:
+                            type: string
+                            maxLength: 2048
+                    userManagementUrl:
+                      type: string
+                      nullable: true
+                      description: The app's own user management page for this environment; null when none is known.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Not an IDIR login, or no sub in the token.
+        '500':
+          description: The login or launchpad store could not be read. Body `{error}`.
+        '502':
+          description: Keycloak could not be read. Body `{error}`.
+
+  /api/centre/me:
+    get:
+      summary: The signed-in staff user and what the shell may show
+      description: >-
+        Name and email from the token. From realm roles: ops for sysadmin, staff or demi-admin;
+        eagle-admin for sysadmin. From the epic-centre client roles in the token
+        (resource_access.epic-centre.roles; none for a service token): ai-search (ai_search_user),
+        ssl-view (view_ssl_info or edit_app_url), ssl-edit (edit_app_url). With the Keycloak read
+        client set, also from the caller's groups: access-admin for any app admin group, dst-admin for
+        CENTRE/SUPER_USER. userTypes are the caller's user types from their groups. The front end uses
+        them to choose what to show; what a caller may read or change is decided by this API from the
+        token on every call.
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: The caller.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  username:
+                    type: string
+                    description: Lower-cased preferred_username.
+                  name:
+                    type: string
+                    nullable: true
+                  email:
+                    type: string
+                    nullable: true
+                  capabilities:
+                    type: array
+                    items:
+                      type: string
+                      enum: [ops, eagle-admin, access-admin, dst-admin, ai-search, ssl-view, ssl-edit]
+                  adminApps:
+                    type: array
+                    description: >-
+                      Names of the apps the caller administers; every app with an admin group for the
+                      DST admin. Empty while the Keycloak read client is not set.
+                    items:
+                      type: string
+                  userTypes:
+                    type: array
+                    description: >-
+                      Every user type whose Keycloak group the caller holds, in table order (ce,
+                      eao-exec, partner-agency, eao-staff); [other-idir] when none matches or the
+                      Keycloak read client is not set. The front end uses them to choose what to show;
+                      what a caller may read or change is decided by this API from the token on every
+                      call. Treat ids as open strings: new types may be added.
+                    items:
+                      type: string
+                  searchLevel:
+                    type: string
+                    enum: [admin, staff, idir, public]
+                    description: >-
+                      The caller's read level, always present: admin for sysadmin or demi-admin,
+                      staff for staff or compliance, idir for an IDIR login with no such role,
+                      public otherwise. It sets which records and fields this API answers the
+                      caller; the front end uses it only to choose what to show.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Not an IDIR login, or no sub in the token.
+        '500':
+          description: A fault while reading the caller's groups that is not a Keycloak error. Body `{error}`.
+        '502':
+          description: Keycloak could not be read. Body `{error}`.
+
+  /api/centre/launchpad/order:
+    put:
+      summary: Save the caller's launchpad tile order
+      description: >-
+        Replaces the caller's saved order, keyed on the token's sub. Any IDIR login from an allowed
+        client.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [order]
+              additionalProperties: false
+              properties:
+                order:
+                  type: array
+                  uniqueItems: true
+                  description: Active app names from src/centre/catalog.js, each at most once.
+                  items:
+                    type: string
+      responses:
+        '200':
+          description: The saved order.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  order:
+                    type: array
+                    items:
+                      type: string
+        '400':
+          description: Another key in the body, an unknown app name, or a name listed twice. Body `{error}`.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Not an IDIR login, or no sub in the token.
+        '500':
+          description: The launchpad store could not be written. Body `{error}`.
+
+  /api/centre/launchpad/bookmarks/{app}:
+    put:
+      summary: Save the caller's bookmarks for one app
+      description: >-
+        Replaces the caller's bookmarks for the app, keyed on the token's sub. An empty list clears
+        them. Any IDIR login from an allowed client.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: app
+          in: path
+          required: true
+          description: An active app name from src/centre/catalog.js.
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [bookmarks]
+              additionalProperties: false
+              properties:
+                bookmarks:
+                  type: array
+                  maxItems: 3
+                  items:
+                    type: object
+                    required: [label, url]
+                    additionalProperties: false
+                    properties:
+                      label:
+                        type: string
+                        minLength: 1
+                        maxLength: 100
+                      url:
+                        type: string
+                        maxLength: 2048
+                        description: An absolute http or https address.
+      responses:
+        '200':
+          description: The saved bookmarks, labels trimmed.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  bookmarks:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        label:
+                          type: string
+                        url:
+                          type: string
+        '400':
+          description: More than 3 bookmarks, a blank or long label, or a url that is not http or https. Body `{error}`.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Not an IDIR login, or no sub in the token.
+        '404':
+          description: Not an active app name.
+        '500':
+          description: The launchpad store could not be written. Body `{error}`.
+
+  /api/centre/search-view:
+    get:
+      summary: The caller's search columns and default saved search
+      description: >-
+        Reads the caller's search view, keyed on the token's sub. A caller who never saved one gets
+        empty columns and a null default. Any IDIR login from an allowed client.
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: The search view.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  columns:
+                    type: object
+                    description: Keyed by search group id; only groups the caller saved appear.
+                    additionalProperties:
+                      $ref: '#/components/schemas/CentreSearchColumns'
+                  defaultSearch:
+                    type: string
+                    nullable: true
+                    description: Slug of the saved search the page opens with no query in the address.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Not an IDIR login, or no sub in the token.
+        '500':
+          description: The search view could not be read. Body `{error}`.
+
+  /api/centre/search-view/columns/{group}:
+    put:
+      summary: Save the caller's columns for one search group
+      description: >-
+        Replaces the caller's column order and shown columns for one search group, keyed on the
+        token's sub. Other groups and the default search are left as they are. Audited as
+        `centre.search.columns` with the group and key counts. Any IDIR login from an allowed
+        client.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: group
+          in: path
+          required: true
+          description: A search group id.
+          schema:
+            type: string
+            enum: [projects, notifications, documents, updates, comment-periods, organizations, contacts]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CentreSearchColumns'
+      responses:
+        '200':
+          description: The saved columns.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CentreSearchColumns'
+        '400':
+          description: >-
+            Another key in the body, a list over 40 keys, a repeated or malformed key, or a `shown`
+            key missing from `order`. Body `{error}`.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Not an IDIR login, or no sub in the token.
+        '404':
+          description: Not a search group id.
+        '500':
+          description: The search view could not be written. Body `{error}`.
+
+  /api/centre/search-view/default:
+    put:
+      summary: Set or clear the caller's default saved search
+      description: >-
+        Sets the saved search the page opens when the address holds no query, keyed on the token's
+        sub. `null` clears it. Audited as `centre.search.default` with the slug. Any IDIR login from
+        an allowed client.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [defaultSearch]
+              additionalProperties: false
+              properties:
+                defaultSearch:
+                  type: string
+                  nullable: true
+                  description: Slug of one of the caller's saved searches, or null.
+      responses:
+        '200':
+          description: The stored default.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  defaultSearch:
+                    type: string
+                    nullable: true
+        '400':
+          description: No `defaultSearch` key, or another key in the body. Body `{error}`.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Not an IDIR login, or no sub in the token.
+        '404':
+          description: The caller has no saved search with that slug.
+        '500':
+          description: The search view could not be written. Body `{error}`.
+
+  /api/centre/searches:
+    get:
+      summary: The caller's saved searches
+      description: >-
+        Lists the caller's saved searches, keyed on the token's sub. Separate from
+        `/api/me/queries`. Any IDIR login from an allowed client.
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Every saved search of the caller.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/CentreSavedSearch'
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Not an IDIR login, or no sub in the token.
+        '500':
+          description: The saved searches could not be read. Body `{error}`.
+    put:
+      summary: Save a search by name
+      description: >-
+        Upsert by name: the name is slugified to `a-z0-9-` and that slug is the key. A new slug
+        creates a row, unpinned; at most 50 per user, counted only for a new slug. An existing slug
+        keeps its `pinned` flag and only `name`, `params` and `savedAt` change. Audited as
+        `centre.search.save` with the slug and the length of `params`, never the query itself. Any
+        IDIR login from an allowed client.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, params]
+              additionalProperties: false
+              properties:
+                name:
+                  type: string
+                  minLength: 1
+                  maxLength: 80
+                  description: Trimmed; must hold at least one letter or digit.
+                params:
+                  type: string
+                  maxLength: 2000
+                  pattern: '^[A-Za-z0-9_.%&=+,:*-]*$'
+                  description: The search query string, no leading `?`.
+      responses:
+        '200':
+          description: The saved search, and whether it replaced one with the same slug.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/CentreSavedSearch'
+                  - type: object
+                    properties:
+                      replaced:
+                        type: boolean
+        '400':
+          description: >-
+            Another key in the body, a body over 64 KB, a name that is empty, over 80 characters or
+            has no letter or digit, a bad `params`, or 50 searches already saved. Body `{error}`.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Not an IDIR login, or no sub in the token.
+        '409':
+          description: Another save of the same name created the row first.
+        '500':
+          description: The saved search could not be written. Body `{error}`.
+
+  /api/centre/searches/{slug}:
+    put:
+      summary: Rename, pin or unpin a saved search
+      description: >-
+        A name that gives the same slug changes `name` in place. A name with a new slug moves the
+        search to that slug, keeping `params` and `pinned`, and moves the default with it. Audited
+        as `centre.search.update` with both slugs and flags only. Any IDIR login from an allowed
+        client.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              minProperties: 1
+              additionalProperties: false
+              properties:
+                name:
+                  type: string
+                  minLength: 1
+                  maxLength: 80
+                pinned:
+                  type: boolean
+      responses:
+        '200':
+          description: The search as stored.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CentreSavedSearch'
+        '400':
+          description: >-
+            Neither `name` nor `pinned`, another key, a bad name, or a `pinned` that is not a
+            boolean. Body `{error}`.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Not an IDIR login, or no sub in the token.
+        '404':
+          description: The caller has no saved search with that slug.
+        '409':
+          description: Another of the caller's saved searches already has the new name's slug.
+        '500':
+          description: The saved search could not be written. Body `{error}`.
+    delete:
+      summary: Delete a saved search
+      description: >-
+        Deletes the caller's saved search and clears the default if it named it. Audited as
+        `centre.search.delete` with the slug. Any IDIR login from an allowed client.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The deleted slug.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  slug:
+                    type: string
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Not an IDIR login, or no sub in the token.
+        '404':
+          description: The caller has no saved search with that slug.
+        '500':
+          description: The saved search could not be deleted. Body `{error}`.
+
+  /api/centre/exports:
+    post:
+      summary: Audit one CSV export
+      description: >-
+        The client builds the CSV itself and calls this first; a failed call stops the download.
+        Writes audit action `centre.search.export` with the four numbers and names in the body,
+        never keywords or ids. Any IDIR login from an allowed client.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [kind, rows, columns, scope]
+              additionalProperties: false
+              properties:
+                kind:
+                  type: string
+                  enum: [projects, notifications, documents, updates, comment-periods, organizations, contacts, passages]
+                rows:
+                  type: integer
+                  minimum: 0
+                columns:
+                  type: integer
+                  minimum: 0
+                scope:
+                  type: string
+                  enum: [all, selected]
+      responses:
+        '200':
+          description: The export was audited.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  recorded:
+                    type: boolean
+                    enum: [true]
+        '400':
+          description: >-
+            A key missing or extra, an unknown `kind`, `rows` or `columns` not a whole number of 0
+            or more, or another `scope`. Body `{error}`.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Not an IDIR login, or no sub in the token.
+
+  /api/centre/request-catalog:
+    get:
+      summary: Apps the caller can ask to join, with the state of each
+      description: >-
+        Every app that takes access requests, with the caller's status: accessed when they hold a
+        subgroup of the app with a level, pending when a request is open, else not_requested. Needs
+        the Keycloak read client.
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: The catalog.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    name:
+                      type: string
+                    title:
+                      type: string
+                    description:
+                      type: string
+                    status:
+                      type: string
+                      enum: [accessed, pending, not_requested]
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Not an IDIR login, or no sub in the token.
+        '500':
+          description: The request store could not be read. Body `{error}`.
+        '502':
+          description: Keycloak could not be read. Body `{error}`.
+        '503':
+          description: The Keycloak read client is not set.
+
+  /api/centre/applications/{app}/access-requests:
+    post:
+      summary: Ask for access to one app
+      description: >-
+        Opens a pending request for the caller, keyed on the token's sub, and mails the requester,
+        the DST address and the app's admins when mail is on. A second call while one is pending
+        returns that request and sends no mail. A caller who already holds a level in the app gets
+        409, pending request or not. The body is ignored.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: app
+          in: path
+          required: true
+          description: An app name from the request catalog.
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The request already pending.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CentreAccessRequest'
+        '201':
+          description: The new pending request.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CentreAccessRequest'
+        '400':
+          description: The app does not take access requests. Body `{error}`.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Not an IDIR login, or no sub in the token.
+        '409':
+          description: The caller already holds a level in this app. No request is saved and no mail is sent. Body `{error}`.
+        '500':
+          description: >-
+            The request store failed. Body `{error}`. A Keycloak failure never fails the request: the
+            already-has-access check is skipped, the name and address fall back to the token, and the
+            admins' copy of the mail is skipped.
+        '503':
+          description: The Keycloak read client is not set.
+
+  /api/centre/application-urls:
+    get:
+      summary: Active application URLs
+      description: >-
+        Every active URL in the service inventory. Needs the epic-centre client role view_ssl_info
+        or edit_app_url (capability ssl-view), read from the token.
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: The active URLs.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/CentreApplicationUrl'
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Not an IDIR login, no sub in the token, or no ssl-view.
+        '500':
+          description: The inventory could not be read. Body `{error}`.
+    post:
+      summary: Add an application URL
+      description: >-
+        Adds an active URL and, for https, its certificate row (one per host and port). The
+        environment is stored upper-cased. When the app already has URLs, the first stored spelling
+        of the app name is kept. Needs the epic-centre client role edit_app_url (capability
+        ssl-edit).
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [appName, environment, url]
+              properties:
+                appName:
+                  type: string
+                  maxLength: 100
+                environment:
+                  type: string
+                  maxLength: 50
+                  description: Such as DEV, TEST or PROD.
+                url:
+                  type: string
+                  maxLength: 500
+                  description: An absolute http or https address.
+      responses:
+        '201':
+          description: The new URL.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CentreApplicationUrl'
+        '400':
+          description: A field is missing or too long, or the url is not http or https. Body `{error}`.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Not an IDIR login, no sub in the token, or no ssl-edit.
+        '409':
+          description: >-
+            The app and environment already have an active URL, or a row changed during the write.
+            Body `{error}`.
+        '500':
+          description: The inventory could not be written. Body `{error}`.
+
+  /api/centre/application-urls/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: The URL row id, such as url:<uuid>; URL-encode the colon.
+        schema:
+          type: string
+    put:
+      summary: Change an application URL
+      description: >-
+        Replaces the address of an active URL and links it to the certificate of the new host and
+        port. Nothing else is editable. Needs capability ssl-edit.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [url]
+              properties:
+                url:
+                  type: string
+                  maxLength: 500
+                  description: An absolute http or https address.
+      responses:
+        '200':
+          description: The changed URL.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CentreApplicationUrl'
+        '400':
+          description: The url is missing, too long, or not http or https. Body `{error}`.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Not an IDIR login, no sub in the token, or no ssl-edit.
+        '404':
+          description: No active URL with this id.
+        '409':
+          description: The row changed during the write; reload and try again. Body `{error}`.
+        '500':
+          description: The inventory could not be written. Body `{error}`.
+    delete:
+      summary: Deactivate an application URL
+      description: >-
+        Soft delete: the row stays with isActive false and frees its app and environment for a new
+        URL. Needs capability ssl-edit.
+      security:
+        - BearerAuth: []
+      responses:
+        '204':
+          description: Deactivated.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Not an IDIR login, no sub in the token, or no ssl-edit.
+        '404':
+          description: No active URL with this id.
+        '409':
+          description: The row changed during the write; reload and try again. Body `{error}`.
+        '500':
+          description: The inventory could not be written. Body `{error}`.
+
+  /api/centre/ssl-certificates:
+    get:
+      summary: Certificates in use
+      description: >-
+        Every certificate some active URL uses, with its status computed at read time. Needs
+        capability ssl-view.
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: The certificates.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/CentreSslCertificate'
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Not an IDIR login, no sub in the token, or no ssl-view.
+        '500':
+          description: The inventory could not be read. Body `{error}`.
+
+  /api/centre/ssl-certificates/{id}:
+    patch:
+      summary: Set a certificate's renewal fields
+      description: >-
+        Changes only the fields sent; a blank or null text field is stored as null. Needs
+        capability ssl-edit.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The certificate id, cert:<host>:<port>; URL-encode the colons.
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                ticketReference:
+                  type: string
+                  nullable: true
+                  maxLength: 50
+                renewalStatus:
+                  type: string
+                  enum: [NONE, TICKET_CREATED, ORDERED, PLANNED]
+                renewalComments:
+                  type: string
+                  nullable: true
+                  maxLength: 2000
+      responses:
+        '200':
+          description: The changed certificate.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CentreSslCertificate'
+        '400':
+          description: >-
+            The body is not an object, a text field is not text or null, a field is too long, or
+            renewalStatus is not in the list. Body `{error}`.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Not an IDIR login, no sub in the token, or no ssl-edit.
+        '404':
+          description: No certificate with this id is used by an active URL.
+        '409':
+          description: The row changed during the write; reload and try again. Body `{error}`.
+        '500':
+          description: The inventory could not be written. Body `{error}`.
+
+  /api/centre/ssl-certificates/{id}/check:
+    post:
+      summary: Check a certificate now
+      description: >-
+        Opens a TLS connection to the host and port and records expiry, issuer or the error. Sends
+        no mail. At most 10 checks a minute per caller on each server instance. The body is
+        ignored. Needs capability ssl-edit.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The certificate id, cert:<host>:<port>; URL-encode the colons.
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The certificate after the check. A failed handshake is a 200 with checkError set.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CentreSslCertificate'
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Not an IDIR login, no sub in the token, or no ssl-edit.
+        '404':
+          description: No certificate with this id is used by an active URL.
+        '409':
+          description: The row changed during the write; reload and try again. Body `{error}`.
+        '429':
+          description: More than 10 checks in the last minute. Has a Retry-After header. Body `{error}`.
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait.
+        '500':
+          description: The check could not be recorded. Body `{error}`.
+
+  /api/centre/users:
+    get:
+      summary: Find IDIR users and their access
+      description: >-
+        Users with an IDIR username that match the search, each with their level in the apps the
+        caller administers (every app with a Keycloak group for the DST admin). Needs an app admin
+        group. At most 30 searches a minute per caller on each server instance. Needs the Keycloak
+        read client.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: search
+          in: query
+          description: Matches username, name or email; empty or missing matches everyone. At most 2000 matches are read.
+          schema:
+            type: string
+            maxLength: 100
+      responses:
+        '200':
+          description: The matching users.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/CentreUser'
+        '400':
+          description: Another query parameter, or search is repeated or over 100 characters. Body `{error}`.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Not an IDIR login, no sub in the token, or the caller administers no app.
+        '429':
+          description: More than 30 searches in the last minute. Has a Retry-After header. Body `{error}`.
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds to wait.
+        '500':
+          description: A fault that is not a Keycloak error. Body `{error}`.
+        '502':
+          description: Keycloak could not be read. Body `{error}`.
+        '503':
+          description: The Keycloak read client is not set, or the sign-in could not be checked. Body `{error}`.
+
+  /api/centre/users/{userId}:
+    parameters:
+      - name: userId
+        in: path
+        required: true
+        description: The user's Keycloak id, the same value as their token's sub.
+        schema:
+          type: string
+          format: uuid
+    get:
+      summary: One user and their access
+      description: >-
+        The caller may read themselves, with their level in every app. An app admin may read any user
+        who can sign in here, with the levels in the apps the admin administers (every app with a
+        Keycloak group for the DST admin). Needs the Keycloak read client.
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: The user.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CentreUser'
+        '401':
+          description: Unauthorized.
+        '403':
+          description: >-
+            Not an IDIR login, no sub in the token, or another user's id from a caller who
+            administers no app.
+        '404':
+          description: The id is not a Keycloak id, or names no user who can sign in here. Body `{error}`.
+        '500':
+          description: A fault that is not a Keycloak error. Body `{error}`.
+        '502':
+          description: Keycloak could not be read. Body `{error}`.
+        '503':
+          description: The Keycloak read client is not set, or the sign-in could not be checked. Body `{error}`.
+    patch:
+      summary: Turn a user's account on or off
+      description: >-
+        Sets the Keycloak enabled flag and nothing else. DST admin only, never on their own account,
+        and another DST admin's account cannot be turned off. Needs the Keycloak read and manage
+        clients.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [enabled]
+              additionalProperties: false
+              properties:
+                enabled:
+                  type: boolean
+      responses:
+        '204':
+          description: Changed.
+        '400':
+          description: The body is not exactly one boolean, enabled. Body `{error}`.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: >-
+            Not an IDIR login, no sub in the token, the caller's own id, a caller who is not a DST
+            admin, or turning off another DST admin.
+        '404':
+          description: The id is not a Keycloak id, or names no user who can sign in here. Body `{error}`.
+        '500':
+          description: A fault that is not a Keycloak error. Body `{error}`.
+        '502':
+          description: Keycloak could not be read or written. Body `{error}`.
+        '503':
+          description: >-
+            The Keycloak read or manage client is not set, or the sign-in could not be checked. Body
+            `{error}`.
+
+  /api/centre/users/{userId}/access:
+    put:
+      summary: Set a user's level in one app
+      description: >-
+        Leaves the user in exactly the named subgroup of the app's Keycloak group. With
+        accessRequestId it also approves that pending request and mails the user when mail is on. An
+        epic_submit grant also adds the user as EPIC.submit staff when that is set up; a failure
+        there does not fail the grant. Needs admin of the app; the DST admin may grant every app but
+        epic_compliance. Needs the Keycloak read and manage clients.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: userId
+          in: path
+          required: true
+          description: The user's Keycloak id, the same value as their token's sub.
+          schema:
+            type: string
+            format: uuid
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [appName, groupName]
+              additionalProperties: false
+              properties:
+                appName:
+                  type: string
+                  description: An app name from src/centre/catalog.js that has a Keycloak group.
+                groupName:
+                  type: string
+                  minLength: 1
+                  description: A groupName from the app's access-levels list.
+                accessRequestId:
+                  type: string
+                  maxLength: 200
+                  pattern: '^[\w:-]+$'
+                  description: A pending request by this user for this app.
+      responses:
+        '204':
+          description: The user has the level.
+        '400':
+          description: >-
+            The user id is not a Keycloak id, another key in the body, an unknown app or level, a
+            malformed request id, or a request for another user. Body `{error}`.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: >-
+            Not an IDIR login, no sub in the token, a caller who may not grant this app, a level the
+            access-levels list leaves out, or a change that takes another user's DST admin level away.
+        '404':
+          description: >-
+            The realm has no group for the app, the user cannot sign in here or does not exist, or
+            the app has no request with this id, which a decided request's pending id also gives.
+            Body `{error}`.
+        '409':
+          description: >-
+            The id names a decided request, another admin decided it at the same time, or another
+            change to the user's access ran at the same time. Body `{error}`.
+        '500':
+          description: The request store failed, or another fault that is not a Keycloak error. Body `{error}`.
+        '502':
+          description: >-
+            Keycloak could not be read or written. Body `{error}`. A write that fails part way can
+            leave the user with less access than before; a request being approved goes back to
+            pending.
+        '503':
+          description: >-
+            The Keycloak read or manage client is not set, or the sign-in could not be checked. Body
+            `{error}`.
+
+  /api/centre/users/{userId}/access/{appName}:
+    delete:
+      summary: Remove a user's access to one app
+      description: >-
+        Removes the user from every subgroup of the app's Keycloak group; a user with none gets the
+        same 204. An epic_track revoke also removes the user's staff work in EPIC.submit when that is
+        set up; a failure there does not fail the revoke. Needs admin of the app, or the DST admin.
+        Needs the Keycloak read and manage clients.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: userId
+          in: path
+          required: true
+          description: The user's Keycloak id, the same value as their token's sub.
+          schema:
+            type: string
+            format: uuid
+        - name: appName
+          in: path
+          required: true
+          description: An app name from src/centre/catalog.js that has a Keycloak group.
+          schema:
+            type: string
+      responses:
+        '204':
+          description: The user has no level in the app.
+        '400':
+          description: The user id is not a Keycloak id, or the app is unknown. Body `{error}`.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: >-
+            Not an IDIR login, no sub in the token, a caller who does not administer the app, the
+            caller's own epic_centre access, or another DST admin's epic_centre access.
+        '404':
+          description: The user cannot sign in here or does not exist. Body `{error}`.
+        '500':
+          description: A fault that is not a Keycloak error. Body `{error}`.
+        '502':
+          description: >-
+            Keycloak could not be read or written. Body `{error}`. Some of the user's groups in the
+            app may already be removed.
+        '503':
+          description: >-
+            The Keycloak read or manage client is not set, or the sign-in could not be checked. Body
+            `{error}`.
+
+  /api/centre/access-requests:
+    get:
+      summary: Access requests for the caller's apps
+      description: >-
+        Requests for the apps the caller administers (every app for the DST admin), newest first.
+        Needs an app admin group and the Keycloak read client.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: status
+          in: query
+          description: Only requests with this status.
+          schema:
+            type: string
+            enum: [PENDING, APPROVED, REJECTED]
+        - name: userId
+          in: query
+          description: Only requests by this user, named by Keycloak id.
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: The requests.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/CentreManagedAccessRequest'
+        '400':
+          description: Another query parameter, an unknown status, or a user id that is not a Keycloak id. Body `{error}`.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Not an IDIR login, no sub in the token, or the caller administers no app.
+        '500':
+          description: The request store could not be read. Body `{error}`.
+        '502':
+          description: Keycloak could not be read. Body `{error}`.
+        '503':
+          description: The Keycloak read client is not set, or the sign-in could not be checked. Body `{error}`.
+
+  /api/centre/access-requests/{id}/reject:
+    post:
+      summary: Reject a pending access request
+      description: >-
+        Marks the request rejected and mails the requester when mail is on. The rejected request has
+        a new id. Needs admin of the request's app, or the DST admin. The body is ignored. Needs the
+        Keycloak read client.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The request id, pending:<app>:<sub>; URL-encode the colons.
+          schema:
+            type: string
+            maxLength: 200
+            pattern: '^[\w:-]+$'
+      responses:
+        '200':
+          description: The rejected request.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CentreManagedAccessRequest'
+        '400':
+          description: The request id is malformed. Body `{error}`.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Not an IDIR login, no sub in the token, or the caller administers no app.
+        '404':
+          description: >-
+            No request with this id in an app the caller administers. A decided request's pending id
+            gives this too. Body `{error}`.
+        '409':
+          description: The id names a decided request, or another admin decided it at the same time. Body `{error}`.
+        '500':
+          description: The request store failed. Body `{error}`.
+        '502':
+          description: >-
+            The caller's groups could not be read from Keycloak. Body `{error}`. A failed read of the
+            requester only skips the mail.
+        '503':
+          description: The Keycloak read client is not set, or the sign-in could not be checked. Body `{error}`.
+
+  /api/centre/access-log:
+    get:
+      summary: Access changes in the caller's apps
+      description: >-
+        Grants, approvals, rejections and revokes from the audit log, newest first, for the apps the
+        caller administers. The DST admin sees every app plus account enable and disable rows. Rows
+        reach the log usually within a few minutes of the change. Reading the log writes no audit row.
+        Answered `Cache-Control: private, no-store`. Needs an app admin group, the Keycloak read
+        client and an audit workspace.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: days
+          in: query
+          description: The window. Default 30.
+          schema:
+            type: string
+            enum: ['30', '90', '365']
+        - name: app
+          in: query
+          description: Only rows for this app. Must be an app the caller administers.
+          schema:
+            type: string
+        - name: action
+          in: query
+          description: >-
+            Only rows of this kind. approve is a grant that approved a request; grant is one that did
+            not; account is enable or disable. account for a caller who is not the DST admin gives no rows.
+          schema:
+            type: string
+            enum: [approve, grant, reject, revoke, account]
+        - name: q
+          in: query
+          description: >-
+            Text found, ignoring case, in the admin's or the user's stored name or email, or the
+            username. Trimmed; 2 to 80 characters, no control or format characters (such as
+            zero-width or direction marks) and no line or paragraph separators.
+          schema:
+            type: string
+            minLength: 2
+            maxLength: 80
+        - name: cursor
+          in: query
+          description: The nextCursor of the previous page, sent back unchanged. Ids are lower case.
+          schema:
+            type: string
+        - name: limit
+          in: query
+          description: Rows per page. Default 50.
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+      responses:
+        '200':
+          description: One page of rows.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [scope, rows, nextCursor]
+                properties:
+                  scope:
+                    type: object
+                    required: [apps, accounts]
+                    properties:
+                      apps:
+                        type: array
+                        description: The apps whose rows the caller may read.
+                        items:
+                          type: string
+                      accounts:
+                        type: boolean
+                        description: True when the caller may read account rows (the DST admin).
+                  rows:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/CentreAccessLogRow'
+                  nextCursor:
+                    type: string
+                    nullable: true
+                    description: Send as cursor for the next page; null on the last page.
+        '400':
+          description: >-
+            Another query parameter, a repeated one, or a value outside its rule: an unknown app or
+            action, a bad window, limit, q or cursor. Body `{error}`.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: >-
+            Not an IDIR login, no sub in the token, the caller administers no app, or app names one
+            the caller does not administer.
+        '500':
+          description: The audit log could not be read. Body `{error}`.
+        '502':
+          description: The caller's groups could not be read from Keycloak. Body `{error}`.
+        '503':
+          description: >-
+            No audit workspace is set, the Keycloak read client is not set, or the sign-in could not be
+            checked. Body `{error}`.
+
+  /api/centre/applications/{app}/access-levels:
+    get:
+      summary: Levels an admin can grant in one app
+      description: >-
+        The subgroups of the app's Keycloak group that have a display name and are not hidden, lowest
+        level first. Needs admin of the app, or the DST admin. Needs the Keycloak read client.
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: app
+          in: path
+          required: true
+          description: An app name from src/centre/catalog.js that has a Keycloak group.
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The levels.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    groupName:
+                      type: string
+                      description: The value the grant takes.
+                    displayName:
+                      type: string
+                    level:
+                      type: integer
+                      nullable: true
+                      description: Null when the group has no whole-number level; sorted as 0.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Not an IDIR login, no sub in the token, or the caller does not administer the app.
+        '404':
+          description: An unknown app, or one with no Keycloak group. Body `{error}`.
+        '500':
+          description: A fault that is not a Keycloak error. Body `{error}`.
+        '502':
+          description: Keycloak could not be read. Body `{error}`.
+        '503':
+          description: The Keycloak read client is not set, or the sign-in could not be checked. Body `{error}`.
 
   # projects/counts: native list contract
   /api/counts:
@@ -970,7 +2444,11 @@ paths:
           explode: true
       responses:
         '200':
-          description: A list of projects.
+          description: >-
+            A list of projects. Signed-in callers at IDIR level or narrower also get `readLevel`
+            on each row, derived from its read list: `public`, `idir`, `staff`, `team`, or
+            `sealed` for a sealed row. The by-id read carries it too. Anonymous callers never get
+            it.
           headers:
             x-total-count:
               description: Total rows, when `count=true`.
@@ -1232,7 +2710,10 @@ paths:
       responses:
         '200':
           description: >-
-            One page of rows. A field the caller may not see is left out of the row.
+            One page of rows. A field the caller may not see is left out of the row. Signed-in
+            callers at IDIR level or narrower also get `readLevel` on each row, derived from its
+            read list: `public`, `idir`, `staff`, `team`, or `sealed` for a sealed row. Anonymous
+            callers never get it.
           headers:
             x-total-count:
               description: Matching projects plus matching notifications, when `count=true`.
@@ -1365,7 +2846,7 @@ paths:
         A body that changes `centroid`, the phase (`currentPhaseName`, `phaseHistory`) or a Track
         field (`name`, `description`, `projectType`, `projectSubType`, `proponentName`,
         `projectState`, `abbreviation`, `address`, `isActive`, `eaCertificate`, `eacSigned`,
-        `eacExpires`) stamps it in `staffEditedAt`; Track syncs and Eagle pushes then keep the saved
+        `eacExpires`, `environmentalRegion`) stamps it in `staffEditedAt`; Track syncs and Eagle pushes then keep the saved
         value on every project, taken over or not. The phase fields are compared by List id, so
         refs sent back with the same ids stamp nothing. Nothing is stamped for an empty value sent for a
         field the project has no value in, a `description` that differs only by newlines sent
@@ -1529,9 +3010,10 @@ paths:
       summary: Get a project's stored AI summary
       description: >-
         The per-project summary generated offline and stored, not computed on request — nothing
-        here calls a model. Privileged only, like `/api/search/summary`, and gated on the PROJECT:
-        a caller who gets 404 from `GET /api/projects/{id}` gets 404 here. Returns
-        `{"summary": null, "reason": "disabled"}` while `SUMMARY_ENABLED` is off.
+        here calls a model. Privileged only, like `/api/search/summary`, and gated on the project
+        and on every DEMI document the record names: a caller who gets 404 from
+        `GET /api/projects/{id}`, or who cannot read one of those documents in this project, gets
+        404 here. Returns `{"summary": null, "reason": "disabled"}` while `SUMMARY_ENABLED` is off.
       security:
         - ApiKeyAuth: []
         - BearerAuth: []
@@ -1551,16 +3033,20 @@ paths:
           description: Unauthorized.
         '404':
           description: >-
-            Project not found, or `{"error": "no_summary"}` when the project has no stored record —
-            which includes a record whose `sourceAccess` is not `public`, since one written before
-            the generator filtered its sources may cite documents this caller cannot read.
+            Project not found, or `{"error": "no_summary"}` when the project has no stored record or
+            the record is withheld. A record is withheld when its `sourceAccess` is not `public`, or
+            when it names a DEMI document this caller cannot read in this project, for example one
+            closed, deleted or moved since the record was generated. In the second case the record is
+            returned again once the caller can read every document it names. To replace a withheld
+            record, regenerate the whole summary: the generator refuses a one-`--section` run that
+            gets this 404, and stores nothing.
     put:
       summary: Store a project's AI summary
       description: >-
         The generator's write (`npm run ai:project-summary -- --project <id> --live`). The stored
         `id` and `projectId` come from the resolved project, not from the body. `sourceAccess` must
-        be `public`: the record is read back under the project's ACL alone, so it may only cite
-        documents an anonymous caller could read.
+        be `public`: the record may only cite documents an anonymous caller could read when it was
+        generated. The GET checks the project and each named DEMI document again.
       security:
         - ApiKeyAuth: []
         - BearerAuth: []
@@ -1864,8 +3350,14 @@ paths:
         `test`; unset reads as `dev`. Elsewhere every caller gets the router's 404. The edge read
         allowlist does not include this path, so it also answers 404 on the public host. Needs the
         same roles as `works-staff`: a call with no token gets 401, and IDIR-only and other
-        non-staff callers get 403 before any works are read. Contacts, notes and investments never
-        appear.
+        non-staff callers get 403 before any works are read. A Track work carries its team and the
+        staff on it, with name, role, username and email, as the nightly Track pull stored them. A
+        sheet work carries the team and staff of the Track work it replaces. Phone numbers, the project's staff contacts, notes and investments never appear. Every row
+        of a project carries the same `activityGroup`, `projectEpd` and `projectLead`. The group
+        reads the project's EA decision only as far as the caller may see it, and the decision
+        itself never appears. A project its decision ended is `did-not-proceed` or
+        `no-longer-regulated`. A project paused before its decision is `active`, as long as the
+        caller may see that it has no decision yet.
       security:
         - ApiKeyAuth: []
         - BearerAuth: []
@@ -1892,6 +3384,20 @@ paths:
                           type: string
                           nullable: true
                           description: The project's Eagle id, the `project._id` eagle-api accepts; null when it has none.
+                        activityGroup:
+                          type: string
+                          enum: [active, steady-state, did-not-proceed, no-longer-regulated]
+                          description: >-
+                            The same on every row of a project. `active` when one of its shown works is
+                            running; else, by the EA decision the caller may read, `did-not-proceed` for a
+                            project that did not go ahead (withdrawn, application withdrawn, terminated,
+                            assessment terminated, certificate refused or expired) or `no-longer-regulated`
+                            for one the EAO does not regulate (regulatory transfer, project designated
+                            non-reviewable, not designated reviewable); else `active` when the project has no decision
+                            yet (none, or `In Progress`) and one of its shown works is paused (a Track work
+                            Track marks inactive while its state is still in progress or suspended, or a work
+                            in state `inactive`); else `steady-state`. A stored decision the caller may not
+                            read never counts as no decision.
                         workId:
                           type: string
                         source:
@@ -2200,6 +3706,77 @@ paths:
                                 description: >-
                                   `submission` is Track event type 8 and never a sheet milestone. Track types and
                                   sheet codes with no kind of their own, such as Track types 33 and 37, are `other`.
+                        team:
+                          type: string
+                          nullable: true
+                          description: >-
+                            The Track work's EAO team; on a sheet work, the team of the Track work it
+                            replaces. Null when no such work has stored staff.
+                        staff:
+                          type: array
+                          description: >-
+                            The people on the Track work, or on the Track work a sheet work replaces, one
+                            entry per person and role. Empty when no such work has stored staff.
+                          items:
+                            type: object
+                            required: [name, role, username, email]
+                            properties:
+                              name:
+                                type: string
+                                nullable: true
+                              role:
+                                type: string
+                                nullable: true
+                                description: "`Work Lead`, `Responsible EPD` or the Track role name on the work."
+                              username:
+                                type: string
+                                nullable: true
+                                description: The Keycloak username (`<guid>@idir`); null when Track has none for the person.
+                              email:
+                                type: string
+                                nullable: true
+                                description: Lowercased.
+                        projectEpd:
+                          type: object
+                          nullable: true
+                          description: >-
+                            The project's EPD, the same on every row of the project: the `Responsible EPD`
+                            of the shown work with the latest start date that has one (a work with no start
+                            date last, ties by work id). Staff are read as in `staff`. Null when no shown
+                            work has one.
+                          required: [name, username, email]
+                          properties:
+                            name:
+                              type: string
+                              nullable: true
+                            username:
+                              type: string
+                              nullable: true
+                            email:
+                              type: string
+                              nullable: true
+                        projectLead:
+                          type: object
+                          nullable: true
+                          description: >-
+                            The project's Lead, the same on every row of the project: the `Work Lead` of the
+                            first shown work that has one, taking ongoing works first (running or paused,
+                            latest start first), then upcoming works (start date after today, nearest
+                            first), then works decided in the last 90 days up to today (latest decision
+                            first); ties by work id. A paused work counts in none of these unless the
+                            project is `active`. Null when no such work has one, as for most
+                            `steady-state` projects.
+                          required: [name, username, email]
+                          properties:
+                            name:
+                              type: string
+                              nullable: true
+                            username:
+                              type: string
+                              nullable: true
+                            email:
+                              type: string
+                              nullable: true
         '401':
           description: No token, or the credential is rejected.
         '403':
@@ -2211,12 +3788,13 @@ paths:
 
   /api/projects/{id}/mines:
     get:
-      summary: List a project's NRPTI mines
+      summary: List a project's NRPTI and CORE mines
       description: >-
-        Mines from NRPTI (BC Mine Information) linked to the project by its EPIC id, as the
-        NRPTI sync stored them. Anonymous callers get public rows and fields only; `source` is
-        staff only. Only on environments whose `ENRICHMENT_SOURCES` lists `nrpti`; elsewhere the
-        route answers 404.
+        Mines linked to the project, as the NRPTI and CORE syncs stored them. Mines Digital Services
+        runs both systems. A mine held by both is two rows, told apart by `source.system` (`nrpti` or
+        `core`). CORE rows go to staff callers only. Other callers get public rows and fields only;
+        `source` and `permits` are staff only. Only rows of a source `ENRICHMENT_SOURCES` lists are
+        returned; where it lists neither `nrpti` nor `core` the route answers 404.
       parameters:
         - $ref: '#/components/parameters/ProjectIdOrEagleId'
         - $ref: '#/components/parameters/MirrorPageSize'
@@ -2235,12 +3813,25 @@ paths:
                 type: array
                 items:
                   type: object
+                  properties:
+                    permits:
+                      type: array
+                      description: CORE rows only. Staff only.
+                      items:
+                        type: object
+                        properties:
+                          permitNo: { type: string, nullable: true }
+                          status: { type: string, nullable: true, description: '`open` or `closed`.' }
+                          firstIssuedAt: { type: string, nullable: true }
+                          authorizationEndDate: { type: string, nullable: true }
+                          permittee: { type: string, nullable: true }
+                          bcRegistrationNumber: { type: string, nullable: true }
         '400':
           description: An unknown parameter, or an anonymous caller asked for more than 100 rows.
         '401':
           description: A Bearer token was presented and rejected. No token gets the public view.
         '404':
-          description: NRPTI is not enabled here, or the project is not found or not readable by the caller.
+          description: Neither NRPTI nor CORE is enabled here, or the project is not found or not readable by the caller.
 
   /api/projects/{id}/regulatory-records:
     get:
@@ -2280,15 +3871,18 @@ paths:
     put:
       summary: Set a project's ladder level
       description: >-
-        Move a project on the row plane (docs/rbac-architecture.md §1, "Widening is an act").
+        Move a project on the row plane (docs site page /demi/access/access-checks-and-credentials/,
+        "Change a record's level").
         Nothing else raises a record's level — no job, no push, no merge. Every move is audited as
         `record.widen` or `record.narrow`, and the change cascades to the project's documents.
         Pulling a project back from level 4 needs the `sysadmin` role and is audited as
-        `record.takedown`; narrowing the row alone does not finish a takedown, see
-        `docs/takedown-runbook.md`. A narrow is held across Eagle pushes and re-seeds
-        (`levelHeldAt`) until a widen here reaches level 4 or Eagle's level. A move does not take a
-        project over from Eagle. On a project created in DEMI or taken over, sync-out queues the
-        move for Eagle.
+        `record.takedown`; narrowing the row alone does not finish a takedown, see docs site page
+        `/demi/runbooks/takedown/`. A narrow is held across Eagle pushes and re-seeds
+        (`levelHeldAt`) until a widen here reaches level 4 or Eagle's level. A move on a project
+        mirrored from Eagle takes the project over, a move to the same level included. As with
+        `PUT /api/projects/{id}`, an `eagle-<eagleId>` copy that sits beside its Track project, or a
+        project with no stored Eagle record, is never taken over. Sync-out queues the move for
+        Eagle on every project created in DEMI or taken over.
       security:
         - ApiKeyAuth: []
         - BearerAuth: []
@@ -2885,7 +4479,9 @@ paths:
           description: >-
             Sort key, `-` prefix for descending. Default is index rank with `q`, newest
             `datePosted` first on another index-paged list, and by id on one project's plain list
-            or an `ids` read. `sortOrder` is the staff-set document order mirrored from Eagle;
+            or an `ids` read. Rows with the same `datePosted` come in upload order, in the same
+            direction as the sort; rows with no upload time (Eagle-era) come after them descending
+            and before them ascending. `sortOrder` is the staff-set document order mirrored from Eagle;
             rows with the same value come newest `datePosted` first, then by `displayName`.
             `type`, `milestone`, `projectPhase` and `documentAuthorType` sort by the List label.
             `documentAuthor` sorts without regard to case. `isPublished` and `isFeatured` sort false
@@ -3056,7 +4652,11 @@ paths:
             maxLength: 200
       responses:
         '200':
-          description: One page of documents.
+          description: >-
+            One page of documents. Signed-in callers at IDIR level or narrower also get
+            `readLevel` on each row, derived from its read list: `public`, `idir`, `staff`,
+            `team`, or `sealed` for a sealed row. The by-id read carries it too. Anonymous callers
+            never get it.
           headers:
             x-total-count:
               description: Rows matching the query, sent when `count=true`.
@@ -3140,7 +4740,9 @@ paths:
         A type, milestone, phase or author type filter the passage index cannot answer yet for
         this scope is answered through the documents that match it instead. When more documents
         match than that can hold, each passage is checked against its parent document, so a page
-        can come back shorter than `pageSize` before the last page; page on `x-total-count`.
+        can come back shorter than `pageSize` before the last page; page on `x-total-count`,
+        except that for a caller without a privileged role it can be 0 while a later page still
+        holds passages (see the header).
       parameters:
         - name: q
           in: query
@@ -3226,7 +4828,11 @@ paths:
               description: >-
                 Matching passages whose parent document the caller may read, sent when
                 `count=true`. An upper bound when a page drops passages, never below the rows
-                already returned.
+                already returned. For a caller with none of `sysadmin`, `demi-admin`,
+                `demi-service-read` or `demi-service-write` (an anonymous caller has none), it is 0
+                when neither the page asked for nor the first page holds a passage the caller can
+                read, so 0 does not prove that a later page is empty. When only the first page
+                holds one, it is that page's total.
               schema:
                 type: integer
           content:
@@ -3701,6 +5307,12 @@ paths:
                       description: The upload asked to be published once its scan clears.
                     createdAt: { type: string, format: date-time }
                     scannedAt: { type: string, format: date-time, nullable: true }
+                    documentSource: { type: string, nullable: true, example: PROJECT }
+                    datePosted: { type: string, format: date-time, nullable: true }
+                    type: { type: string, nullable: true, description: The document type label. }
+                    milestone: { type: string, nullable: true, description: The milestone label. }
+                    legislation: { type: integer, nullable: true, example: 2002 }
+                    documentAuthor: { type: string, nullable: true }
         '400':
           description: '`projectId` is missing, or an unknown query parameter was sent.'
         '401':
@@ -3746,6 +5358,56 @@ paths:
         '503':
           description: Document intake is not enabled in this environment.
 
+  /api/intake/uploads/{id}/abandon:
+    post:
+      summary: Report an upload that did not finish
+      description: >-
+        Marks a pending upload `rejected` with reason `no-upload` at once, as the sweep does when the
+        upload link expires unused. Only when no file arrived: an uploaded file is left to the scan.
+        This route moves and deletes no file; one that arrives later through the still-valid link is
+        moved to quarantine by the next sweep. No request body.
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: The `documentId` the upload answered.
+          schema:
+            type: string
+      responses:
+        '200':
+          description: The upload is now rejected.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  documentId: { type: string }
+                  scanStatus: { type: string, enum: [rejected] }
+                  scanRejectReason: { type: string, enum: [no-upload] }
+        '401':
+          description: Unauthorized.
+        '403':
+          description: The credential has no write role.
+        '404':
+          description: >-
+            No intake upload with this id, its parent is not visible to this caller, or the caller
+            could not read the document once released.
+        '409':
+          description: >-
+            The upload is no longer pending, or its file has arrived and the scan decides.
+            Answers the current `scanStatus`.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  scanStatus: { type: string, enum: [pending, clean, rejected] }
+        '503':
+          description: Document intake is not enabled in this environment.
+
   /api/documents/{id}:
     get:
       summary: Get document by ID
@@ -3770,7 +5432,8 @@ paths:
       summary: Update document
       description: >-
         Modify document metadata or parent project reference. Features or unfeatures the document
-        with `isFeatured`; visibility moves through `PUT /api/documents/{id}/level`.
+        with `isFeatured`; visibility moves through `PUT /api/documents/{id}/level`. A document
+        Eagle sent becomes DEMI's on the edit (`sourceSystem: demi`), and sync-out sends it to Eagle.
       security:
         - ApiKeyAuth: []
         - BearerAuth: []
@@ -3810,11 +5473,12 @@ paths:
     delete:
       summary: Delete document
       description: >-
-        Flags a document DEMI owns as deleted and narrows it to staff (level 2). The row, its
-        chunks and its stored file stay, and sync-out narrows Eagle's copy. Reads answer 404 for it
-        after. A document Eagle owns is deleted through eagle-api, never here. With `purge=true` a
+        Flags the document as deleted and narrows it to staff (level 2); a staff delete never
+        purges. The row, its chunks and its stored file stay. A document Eagle sent becomes DEMI's,
+        and sync-out narrows Eagle's copy. Reads answer 404 for it after. With `purge=true` a
         sysadmin removes the row, its chunks and its search entries on any document instead
-        (incident response, see `docs/takedown-runbook.md`); the stored file still stays.
+        (incident response, see docs site page `/demi/runbooks/takedown/`, "2. Purge the search
+        index"); the stored file still stays.
       security:
         - ApiKeyAuth: []
         - BearerAuth: []
@@ -3844,8 +5508,7 @@ paths:
           description: Document not found, or already deleted (without `purge`).
         '409':
           description: >-
-            Without `purge`: the document is held in Eagle (`Document <id> is held in Eagle; delete
-            it through eagle-api.`), or it changed three times while the flag was retried.
+            Without `purge`: the document changed three times while the flag was retried.
         '500':
           description: The row is flagged, but its chunks were not all narrowed to staff.
         '503':
@@ -3911,8 +5574,6 @@ paths:
           description: Unauthorized.
         '403':
           description: Not the PDF title worker principal.
-        '503':
-          description: The object store has no ETag and version semantics (`backend-unsupported`).
 
   /api/documents/pdf-title/sweep:
     post:
@@ -4059,8 +5720,8 @@ paths:
         '503':
           description: >-
             The backup copy failed and the lease was released (`backup-failed`; once failures in
-            a row reach the limit the answer is 409), the lease could not be completed
-            (`lease-failed`), or an unsupported store (`backend-unsupported`).
+            a row reach the limit the answer is 409), or the lease could not be completed
+            (`lease-failed`).
 
   /api/documents/{id}/pdf-title/commit:
     post:
@@ -4070,10 +5731,11 @@ paths:
         PUT lifetime plus 60 s left. The API reads the backup itself: it must start with `%PDF-`
         and, for a file already titled or restored, hash to the recorded value. On first titling
         it records `originalLength` and `originalSha256` once. Returns a 120-second PUT link for
-        exactly the leased key with Content-MD5 signed in, and the headers the PUT must carry.
-        The PUT carries no If-Match, because the store refuses it on older objects even when the
-        ETag matches. The report checks the stored object (size, ETag, hashes, tail) before it is
-        titled, and copies the backup back otherwise.
+        exactly the leased key, and the headers the PUT must carry: Content-Type, Content-MD5
+        (the store refuses other bytes), and `x-ms-blob-type: BlockBlob` on Azure Blob storage.
+        The PUT carries no If-Match, because the NRS store refuses it on older objects even when
+        the ETag matches. The report checks the stored object (size, Content-MD5 or ETag, hashes,
+        tail) before it is titled, and copies the backup back otherwise.
       security:
         - ApiKeyAuth: []
         - BearerAuth: []
@@ -4115,7 +5777,7 @@ paths:
                   putExpiresAt: { type: string, format: date-time }
                   headers:
                     type: object
-                    description: Content-Type and Content-MD5; send both.
+                    description: Content-Type, Content-MD5, and any header the store needs; send all as given.
                     additionalProperties: { type: string }
         '400':
           description: Body fails validation.
@@ -4153,7 +5815,7 @@ paths:
         way, and only once the PUT link is dead: until `putExpiresAt` plus 30 s every report answers
         409 `put-window-open`, nothing is released or recorded, and the backup is kept. A write
         that fails a check inside that window is copied back from the backup at once. A new
-        object is verified by size, ETag, Content-Type, whole sha256, original-prefix
+        object is verified by size, Content-MD5 or ETag, Content-Type, whole sha256, original-prefix
         sha256, and an increment that holds only what the titler writes (Info dictionary with only
         /Title changed, to the lease's title; an XMP metadata stream under a new number, strict
         XML whose dc:title is the lease's title and whose other text is inert, with the Catalog
@@ -4221,8 +5883,10 @@ paths:
         A short-lived presigned URL for the stored file. Unauthenticated callers get the public
         tier rather than a 401, exactly as `GET /api/documents/{id}` does — the row's `read[]` is
         the gate and it runs inside the controller, so an unpublished document is a 404 to a caller
-        who may not see it, and a document deleted in Eagle is a 404 to every caller. A download
-        of a document the public cannot see is audited as
+        who may not see it, and a document deleted in Eagle is a 404 to every caller. Under a project
+        notification the caller cannot read, a document whose `read[]` holds `public` still opens
+        here, though `GET /api/documents/{id}` answers 404; any other document there is a 404 unless
+        a credential grants it. A download of a document the public cannot see is audited as
         `document.download`; every download is an analytics event.
 
         THREE MODES, same visibility check. By default the URL is returned as JSON. With
@@ -4490,13 +6154,23 @@ paths:
     put:
       summary: Set a document's ladder level
       description: >-
-        Move a document on the row plane (docs/rbac-architecture.md §1, "Widening is an act").
-        A document may not out-rank its project, so a widen past the project's own level is
-        refused. Every move is audited as `record.widen` or `record.narrow`. Pulling a document
+        Move a document on the row plane (docs site page
+        /demi/access/access-checks-and-credentials/, "Change a record's level").
+        A widen past the project's own level is stored as the document's own level (`ownRead`)
+        and takes effect on the document and its search entry when the project opens. The extracted
+        text follows on its own: full-text search, passages and summaries find it once the re-stamp
+        queue and one search indexer run have finished, with no second request. A
+        project notification parent does not cap; while
+        the caller cannot read the notification, every read hides the document, except
+        `GET /api/documents/{id}/download` of a public one. At level 2 or below,
+        eagle-admin's unpublish or reject reason leaves a read with no ladder token as it is, and its
+        audit row records the stored level. A document Eagle sent becomes DEMI's on the move, and
+        level 4 sets `eaoStatus` `Published`, any other level `Rejected`. Every move is audited as
+        `record.widen` or `record.narrow`. Pulling a document
         back from level 4 is audited as `record.takedown`. `sysadmin` may always do it; `staff`
         may do it here with a non-empty `reason`, but not through `PUT /api/documents/{id}/published`.
-        Narrowing the row alone does not finish an incident takedown, see
-        `docs/takedown-runbook.md`. A narrow is
+        Narrowing the row alone does not finish an incident takedown, see docs site page
+        `/demi/runbooks/takedown/`. A narrow is
         held across Eagle pushes and re-seeds (`levelHeldAt`) until a widen here reaches level 4.
       security:
         - ApiKeyAuth: []
@@ -4553,8 +6227,9 @@ paths:
           description: Document not found, or deleted (before or during the move).
         '409':
           description: >-
-            The document would out-rank its parent: its project, or the project notification
-            it was uploaded under.
+            A widen of a document whose parent (project or project notification) does not exist, or
+            the document kept changing while the move was applied. In the second case nothing was
+            written: read the document again and retry.
 
   /api/documents/{id}/chunks:
     post:
@@ -4602,7 +6277,9 @@ paths:
           required: false
           description: >-
             `true` lets a sysadmin's ingest through the repeated-failure guard (see 409). Use it
-            once the cause of the earlier failures is fixed. Ignored for any other role.
+            once the cause of the earlier failures is fixed. It also lets markdown that yields no
+            chunks replace the stored ones, for a document that truly has no text (see 200).
+            Ignored for any other role.
           schema:
             type: string
             enum: ['true']
@@ -4622,13 +6299,15 @@ paths:
                   type: string
                   description: >-
                     Sent INSTEAD of `markdown` when the extraction failed. The document is marked
-                    extracted with zero chunks and the message is kept, so `--retry-failed` can find
-                    it.
+                    extracted and the message is kept, so `--retry-failed` can find it. A document
+                    that still holds chunks keeps them, its page fields and its `extraction` record.
+                    Only a document with no chunks is set to `contentPageCount: 0`.
                 extraction:
                   type: object
                   description: >-
                     Optional provenance describing how the text was produced — which path the host
-                    routed the document down. Recorded for failures too.
+                    routed the document down. Recorded for failures too, unless the document still
+                    holds chunks.
           application/x-ndjson:
             schema:
               type: string
@@ -4637,8 +6316,11 @@ paths:
         '200':
           description: >-
             `{id, chunks}`, where `chunks` is how many were written, plus `extraction` when
-            provenance was sent and `streamed: true` on the NDJSON path. `recordedError: true`
-            instead when an `error` was reported.
+            provenance was sent and `streamed: true` on the NDJSON path. `{id, chunks: 0,
+            recordedError: true}` instead when an `error` was reported, or when the markdown
+            yields no chunks without a sysadmin `?force=true`. In that case no chunk is written or
+            deleted, and the stored error starts with `chunk ingest refused: extraction produced
+            no chunks`. Neither case counts toward the 409 guard.
         '400':
           description: >-
             Neither `markdown` nor `error`, or a malformed NDJSON stream — the offending line is
@@ -4735,7 +6417,7 @@ paths:
         Deprecated alias for `PUT /api/documents/{id}/level`: `{ "isPublished": true }` is level 4
         and `{ "isPublished": false }` is level 2. It runs the same guards, so unpublishing a
         public document needs the `sysadmin` role and is audited as `record.takedown` — see
-        `docs/takedown-runbook.md`. Use the level route.
+        docs site page `/demi/runbooks/takedown/`. Use the level route.
       security:
         - ApiKeyAuth: []
         - BearerAuth: []
@@ -4774,7 +6456,9 @@ paths:
         '404':
           description: Document not found.
         '409':
-          description: The document's project is not published.
+          description: >-
+            Publish of a document whose parent does not exist, or the document kept changing while
+            the request was applied. In the second case nothing was written: read it again and retry.
 
   /api/bulk-downloads:
     post:
@@ -4786,8 +6470,9 @@ paths:
         zip parts from the presigned URLs it returns once the status is `ready`, or stop it with
         `DELETE /api/bulk-downloads/{id}`.
 
-        Ids the caller may not see are dropped by the read ACL, and so are documents with no
-        stored file, so `documentCount` is what will actually be zipped and may be lower than the
+        Ids the caller may not see are dropped by the read ACL, public documents under a project
+        notification the caller cannot read included (one such id alone is a 404). Documents with no
+        stored file are dropped too, so `documentCount` is what will actually be zipped and may be lower than the
         number asked for. Caps REFUSE rather than truncate: 100 documents anonymously, 2500
         authenticated, and 20 GiB in total. The zip is split into ~2 GiB numbered parts rather than
         refused. Three jobs may be in flight per requester and 20 may be started in 24 hours.
@@ -4901,7 +6586,8 @@ paths:
       summary: Seal a record
       description: >-
         Write a document into the sealed compartment — level 0
-        (docs/rbac-architecture.md §1, "Level 0"). The row is an ordinary document in the ordinary
+        (docs site page /demi/access/attribute-level-access/, "Level 0: sealed
+        compartment"). The row is an ordinary document in the ordinary
         container carrying `read: ['compliance']`, and only these routes read it — every other
         route excludes level 0 from every caller, the privileged ones, `systemAccess()` and the
         `compliance` holder alike. Requires the `compliance` role; every other role, `sysadmin`
@@ -5537,7 +7223,8 @@ paths:
       description: |-
         Writes the Track project row under the same merge rules as the nightly sync. Works,
         phases and events arrive as their own records, so this writes no work document. A
-        project DEMI does not hold is created at level 1. A field staff saved in DEMI is kept.
+        project DEMI does not hold is created at level 2: EAO staff see it, the public does not.
+        A field staff saved in DEMI is kept.
         Only the `apim:track` principal may call this route, and it works whether or not
         `WORKS_WRITE` is on.
       security:
@@ -6340,7 +8027,10 @@ paths:
             enum: ['true']
       responses:
         '200':
-          description: One page of rows.
+          description: >-
+            One page of rows. Signed-in callers at IDIR level or narrower also get `readLevel` on
+            each row, derived from its read list: `public`, `idir`, `staff`, `team`, or `sealed`
+            for a sealed row. The by-id read carries it too. Anonymous callers never get it.
           headers:
             x-total-count:
               description: Rows matching the query. Only with `count=true`.
@@ -7174,7 +8864,10 @@ paths:
           explode: true
       responses:
         '200':
-          description: One page of rows.
+          description: >-
+            One page of rows. Signed-in callers at IDIR level or narrower also get `readLevel` on
+            each row, derived from its read list: `public`, `idir`, `staff`, `team`, or `sealed`
+            for a sealed row. The by-id read carries it too. Anonymous callers never get it.
           headers:
             x-total-count:
               description: Matching rows, when `count=true`.
@@ -7406,7 +9099,10 @@ paths:
             type: string
       responses:
         '200':
-          description: One page of rows.
+          description: >-
+            One page of rows. Signed-in callers at IDIR level or narrower also get `readLevel` on
+            each row, derived from its read list: `public`, `idir`, `staff`, `team`, or `sealed`
+            for a sealed row. The by-id read carries it too. Anonymous callers never get it.
           headers:
             x-total-count:
               description: Rows matching the query, sent when `count=true`.
@@ -7979,7 +9675,10 @@ paths:
             enum: ['true', 'false']
       responses:
         '200':
-          description: One page of rows.
+          description: >-
+            One page of rows. Signed-in callers at IDIR level or narrower also get `readLevel` on
+            each row, derived from its read list: `public`, `idir`, `staff`, `team`, or `sealed`
+            for a sealed row. The by-id read carries it too. Anonymous callers never get it.
           headers:
             x-total-count:
               description: Rows matching the query, sent when `count=true`.
@@ -8298,7 +9997,10 @@ paths:
             type: string
       responses:
         '200':
-          description: One page of rows.
+          description: >-
+            One page of rows. Signed-in callers at IDIR level or narrower also get `readLevel` on
+            each row, derived from its read list: `public`, `idir`, `staff`, `team`, or `sealed`
+            for a sealed row. The by-id read carries it too. Anonymous callers never get it.
           headers:
             x-total-count:
               description: Rows matching the query, sent when `count=true`.
@@ -8698,6 +10400,8 @@ paths:
                 $ref: '#/components/schemas/MyData'
         '401':
           description: Unauthorized.
+        '403':
+          description: The caller has no session role, or the token has no `sub`.
 
   /api/me/lassos:
     put:
@@ -8739,6 +10443,8 @@ paths:
             the user already holds 50 saved areas. The body says which.
         '401':
           description: Unauthorized.
+        '403':
+          description: The caller has no session role, or the token has no `sub`.
 
   /api/me/lassos/{slug}:
     delete:
@@ -8757,6 +10463,8 @@ paths:
           description: Saved area deleted.
         '401':
           description: Unauthorized.
+        '403':
+          description: The caller has no session role, or the token has no `sub`.
         '404':
           description: The caller has no saved area with that slug.
 
@@ -8800,6 +10508,8 @@ paths:
             which.
         '401':
           description: Unauthorized.
+        '403':
+          description: The caller has no session role, or the token has no `sub`.
 
   /api/me/queries/{slug}:
     delete:
@@ -8818,6 +10528,8 @@ paths:
           description: Saved query deleted.
         '401':
           description: Unauthorized.
+        '403':
+          description: The caller has no session role, or the token has no `sub`.
         '404':
           description: The caller has no saved query with that slug.
 
@@ -8847,6 +10559,69 @@ paths:
           description: '`landing` is not a known screen key, `perPage` is not 6, 12 or 24, or an unknown field was sent.'
         '401':
           description: Unauthorized.
+        '403':
+          description: The caller has no session role, or the token has no `sub`.
+
+  /api/me/workplans-view:
+    get:
+      summary: Read the calling user's Workplans view state
+      description: |-
+        Which Acts the person has minimized and which project rows they have open on the Workplans
+        screen, as `{minimizedActs, openProjects}`. A person with nothing stored gets two empty
+        arrays. The state belongs to the signed-in person, taken from the token's
+        `sub`, and never to the request. Routed only when `ENVIRONMENT` is `dev` or
+        `test`; unset reads as `dev`. Elsewhere every caller gets the router's 404. The edge read
+        allowlist does not include this path, so the public host refuses it.
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: The stored view state, or two empty arrays when nothing is stored.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkplansView'
+        '401':
+          description: Unauthorized.
+        '403':
+          description: The caller has no session role, or the token has no `sub`.
+        '404':
+          description: Not on `dev` or `test`.
+    put:
+      summary: Save the calling user's Workplans view state
+      description: |-
+        Whole-object write of `{minimizedActs, openProjects}`; the last write wins. Both lists are
+        required and no other field is accepted. The body is at most 64 KiB. `minimizedActs` is
+        stored without duplicates. `openProjects` takes at most 1000 project ids and is stored
+        without duplicates and sorted. Routed only when `ENVIRONMENT` is `dev` or `test`; unset
+        reads as `dev`. Elsewhere every caller gets the router's 404. The edge read allowlist does
+        not include this path, so the public host refuses it.
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WorkplansView'
+      responses:
+        '200':
+          description: The stored view state.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkplansView'
+        '400':
+          description: >-
+            The body is over 64 KiB, a list is missing or is not an array, `minimizedActs` holds
+            something other than the integers 1996, 2002 or 2018, `openProjects` holds more than
+            1000 entries or a string that is not a project id, or an unknown field was sent.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: The caller has no session role, or the token has no `sub`.
+        '404':
+          description: Not on `dev` or `test`.
 
   /api/credentials:
     post:
@@ -9456,8 +11231,9 @@ paths:
 
         The service identity needs Search Service Contributor at the service scope for the
         duration, which it does not hold permanently; a run outside a grant window fails on the
-        first PUT with a 403. `docs/runbook-search-outage.md` has the grant recipe and the devbox
-        fallback for when this app itself is down.
+        first PUT with a 403. The grant recipe is on docs site page `/demi/operations/data-plane/`,
+        "Reach the data plane". The devbox fallback for when this app itself is down is on
+        `/demi/runbooks/search-outage/`, "4. Fix it".
       security:
         - ApiKeyAuth: []
         - BearerAuth: []
@@ -9610,6 +11386,1150 @@ paths:
         '404':
           description: No such job, or the id is not a job id.
 
+  /api/map/projects:
+    get:
+      summary: Project points for the staff map
+      description: >-
+        Signed-in staff only (`authMiddleware`). One GeoJSON Feature per project the caller may read
+        whose `isActive` is true and that has a centroid. An `eagle-<id>` row is left out when its
+        Track project is listed. Every property is derived from the caller's redacted view, so
+        `regionCode` is null for a caller who may not read `environmentalRegion` (level 3 and up).
+        No query parameters. More than 5,000 matching projects answers 500 rather than a partial list.
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      responses:
+        '200':
+          description: The points. `Cache-Control` is `private, max-age=60`.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  type: { type: string, enum: [FeatureCollection] }
+                  features:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        type: { type: string, enum: [Feature] }
+                        id:
+                          type: string
+                          description: Project id, as `GET /api/projects/{id}` takes it.
+                        geometry:
+                          type: object
+                          description: The project's centroid, a GeoJSON Point `[longitude, latitude]`.
+                        properties:
+                          type: object
+                          properties:
+                            name: { type: string, nullable: true }
+                            typeCode:
+                              type: string
+                              nullable: true
+                              description: A `projectTypes` code from `GET /api/map/reference`; either spelling of a type gives one code.
+                            regionCode:
+                              type: string
+                              nullable: true
+                              description: A `regions` code from `GET /api/map/reference`; null for an unlisted region name.
+                            certificateNumber:
+                              type: string
+                              nullable: true
+                              description: The certificate field when it holds a number such as `M23-01`.
+                            certificateStatus:
+                              type: string
+                              nullable: true
+                              description: Any other non-blank certificate text, such as `Certificate refused`.
+                            hasActiveWork:
+                              type: boolean
+                              description: A work is in progress in Track, whether or not Track marks it active.
+        '400':
+          description: A query parameter was sent.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Forbidden. The caller holds no staff or admin role.
+        '500':
+          description: The project read failed, or more than 5,000 projects matched.
+
+  /api/map/reference:
+    get:
+      summary: Filter options for the staff map
+      description: >-
+        Signed-in staff only (`authMiddleware`). The project type and environmental region codes the
+        points in `GET /api/map/projects` carry, each with its display name. No query parameters.
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      responses:
+        '200':
+          description: The options. `Cache-Control` is `private, max-age=60`.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  projectTypes:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        code: { type: string }
+                        name: { type: string }
+                  regions:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        code: { type: string }
+                        name: { type: string }
+        '400':
+          description: A query parameter was sent.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Forbidden. The caller holds no staff or admin role.
+
+  /api/map/layers:
+    get:
+      summary: Hosted map layers and their tile links
+      description: >-
+        Routed on `dev` and `test`, and elsewhere only when the map store is configured (`MAP_STORAGE_ACCOUNT` set);
+        otherwise every caller gets the router's 404.
+        Signed-in staff (`authMiddleware`). One entry per layer in `ENRICHMENT_SOURCES` with a committed
+        version the caller may read. `pip-consultation-areas` is listed only for a person who holds a map
+        group (`MAP/CONSULTATION`, `MAP/ADMIN`, `CENTRE/SUPER_USER`) or the `sysadmin` role, and who signed in
+        with IDIR. It is left out, not marked, for any other person and for every API key, API Management
+        subscription and service account. A project-scoped key or a caller above level 2 gets an empty
+        list. A staff caller gets a read-only archive link valid for 60 minutes; read the manifest again
+        before `expiresAt`. Each call that hands out a link writes one `map.tiles.grant` audit event. No
+        query parameters.
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      responses:
+        '200':
+          description: The manifest. `Cache-Control` is `private, no-store`.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  layers:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        layer: { type: string, enum: [eao-project-features, pip-consultation-areas] }
+                        version: { type: string, description: The load id of the current version. }
+                        status:
+                          type: string
+                          enum: [ready, empty, rebuilding]
+                          description: >-
+                            `empty`: the version holds no row the archive may show. `rebuilding`: the
+                            archive holds a project now hidden from the caller, so no link until it is rebuilt.
+                        url: { type: string, nullable: true, description: Read-only PMTiles link; only when `ready`. }
+                        expiresAt: { type: string, format: date-time, nullable: true }
+                        bounds: { type: array, nullable: true, items: { type: number } }
+                        minZoom: { type: integer, nullable: true }
+                        maxZoom: { type: integer, nullable: true }
+                        sourceLayers: { type: array, items: { type: string } }
+                        sourceUpdatedAt: { type: string, format: date-time, nullable: true }
+                        loadedAt: { type: string, format: date-time, nullable: true }
+                        style:
+                          type: object
+                          nullable: true
+                          description: >-
+                            The layer's stored line style, set by `PUT /api/admin/map/layers/{key}/style`:
+                            `{ paint: { line-color, line-width }, minZoom }`, each paint value a MapLibre
+                            `match` on `["get", "label"]`. Only `pip-consultation-areas` has one. It names
+                            features, so it is null whenever `url` is null (`empty`, `rebuilding`), and when
+                            none is stored.
+        '400':
+          description: A query parameter was sent.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Forbidden. The caller holds no staff or admin role.
+        '404':
+          description: Not routed in this environment.
+
+  /api/map/features/{layer}/{id}:
+    get:
+      summary: One hosted map feature
+      description: >-
+        Routed on `dev` and `test`, and elsewhere only when the map store is configured (`MAP_STORAGE_ACCOUNT` set).
+        Signed-in staff (`authMiddleware`). The row's
+        `read[]` and its project's live access both apply, then the field redactor. A consultation area
+        needs a map group or the `sysadmin` role, and an IDIR sign-in, as in `GET /api/map/layers`; keys and
+        service accounts get 404. A read that returns `contacts` writes one `map.contacts.read` audit
+        event. No query parameters.
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: layer
+          in: path
+          required: true
+          schema: { type: string, enum: [eao-project-features, pip-consultation-areas] }
+        - name: id
+          in: path
+          required: true
+          description: The feature's source id, the archive's feature `id` property.
+          schema: { type: string }
+      responses:
+        '200':
+          description: The feature, redacted for the caller. `Cache-Control` is `private, no-store`.
+          content:
+            application/json:
+              schema: { type: object }
+        '400':
+          description: A query parameter was sent.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Forbidden. The caller holds no staff or admin role.
+        '404':
+          description: >-
+            Unknown or unlisted layer, no such feature, a row the caller cannot read, a consultation area
+            the caller may not read (same text as an unknown id), or not routed in this environment.
+
+  /api/map/whats-here:
+    post:
+      summary: Features at a selection
+      description: >-
+        Routed on `dev` and `test`, and elsewhere only when the map store is configured (`MAP_STORAGE_ACCOUNT` set).
+        Signed-in staff (`authMiddleware`); a
+        project-scoped key or a caller above level 2 gets 403 before any read. A read sent as POST because
+        the body holds geometry; it writes nothing. Each target answers on its own, so one failure never
+        fails the others. Matches carry no geometry and no contacts; the detail is
+        `GET /api/map/features/{layer}/{id}`. `pip-consultation-areas` needs a map group or the `sysadmin`
+        role, and an IDIR sign-in, as in `GET /api/map/layers`. For anyone else it is left out as a target,
+        and an area sent as a selection is listed in `unavailableSelections`. No query parameters.
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [selections]
+              properties:
+                selections:
+                  type: array
+                  minItems: 1
+                  maxItems: 200
+                  description: >-
+                    Each is exactly `{layer, id}` (a hosted feature by source id), exactly `{importId,
+                    featureIndex}` (a feature of one of the caller's own ready imports, by the `featureIndex`
+                    property its archive carries) or exactly `{geometry}` (a Polygon lasso, one ring, 3 to 500
+                    vertices, `[lon, lat]`, not crossing or touching itself). Every edge of a lasso is cut into
+                    pieces of at most 10 km, and the result must stay within 4,096 positions. Before the
+                    search, every polygon from any selection gets counter-clockwise outer rings and clockwise
+                    holes, and a multi-part selection is searched part by part. Imports are selections only,
+                    never targets.
+                  items: { type: object }
+                layers:
+                  type: array
+                  description: Hosted layer keys to search.
+                  items: { type: string, enum: [eao-project-features, pip-consultation-areas] }
+                catalogue:
+                  type: array
+                  maxItems: 50
+                  description: >-
+                    BC Geographic Warehouse `SCHEMA.OBJECT` names to search. All selections go to the warehouse as
+                    one combined filter per pack of up to 4,096 positions; at most 4 packs per layer are checked.
+                  items: { type: string }
+      responses:
+        '200':
+          description: Matches per target. `Cache-Control` is `private, no-store`.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  layers:
+                    type: array
+                    description: A hosted target the caller may not use is left out, not marked.
+                    items:
+                      type: object
+                      properties:
+                        layer: { type: string }
+                        status: { type: string, enum: [ok, too-many, timeout, error] }
+                        features: { type: array, items: { type: object } }
+                  catalogue:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        objectName: { type: string }
+                        status:
+                          type: string
+                          enum: [ok, too-many, timeout, error]
+                          description: '`too-many`: more than 100 matched; `features` still holds the first 100.'
+                        matched:
+                          type: integer
+                          description: Features touching the selections. Left out on `timeout` and `error`.
+                        exact:
+                          type: boolean
+                          description: >-
+                            False when `matched` is only a lower bound: not every pack was checked, or several were
+                            and one listed fewer features than it matched or one without a stable id. Left out on
+                            `timeout` and `error`.
+                        complete:
+                          type: boolean
+                          description: >-
+                            False when packs past the fourth, or past the time budget, went unchecked. Left out on
+                            `timeout` and `error`.
+                        features:
+                          type: array
+                          maxItems: 100
+                          items:
+                            type: object
+                            properties:
+                              id: { type: string, nullable: true, description: '`SCHEMA.OBJECT.<key>`; null for a feature with no stable id.' }
+                              name:
+                                type: string
+                                nullable: true
+                                description: >-
+                                  Built from the layer's style labels as in `POST /api/map/catalogue/identify`; null
+                                  when the style gives none.
+                              properties: { type: object }
+                  unavailableSelections:
+                    type: array
+                    description: >-
+                      Indexes of `{layer, id}` selections that are missing, on a layer the caller may not
+                      use, or hidden from the caller, and of `{importId, featureIndex}` selections whose import
+                      is missing, not ready or another user's, or holds no such feature. All look the same.
+                    items: { type: integer }
+        '400':
+          description: >-
+            A query parameter was sent, or the body is invalid (more than 200 selections, more than 50 catalogue
+            targets, no target, an unknown
+            key, a lasso that crosses itself or passes 4,096 positions once cut to 10 km), or a `{layer, id}`
+            selection names a feature whose stored geometry the database marked invalid
+            (`selection <n>: the feature's geometry cannot be used for selection.`).
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Forbidden. Not a staff caller, a project-scoped key, or a caller above level 2.
+        '404':
+          description: Not routed in this environment.
+
+  /api/map/catalogue/{objectName}/min-zoom:
+    get:
+      summary: Lowest zoom a BC Geographic Warehouse layer draws at
+      description: >-
+        Routed on `dev` and `test`, and elsewhere only when the map store is configured (`MAP_STORAGE_ACCOUNT` set).
+        Signed-in staff (`authMiddleware`). The browser
+        cannot ask the warehouse itself, which sends no CORS headers. No query parameters.
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: objectName
+          in: path
+          required: true
+          description: A warehouse `SCHEMA.OBJECT` name.
+          schema: { type: string }
+      responses:
+        '200':
+          description: '`{ minZoom }`. `Cache-Control` is `private, max-age=604800`.'
+        '400':
+          description: A query parameter was sent, or the object name is invalid.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Forbidden. The caller holds no staff or admin role.
+        '404':
+          description: The warehouse has no such layer, or not routed in this environment.
+        '502':
+          description: The warehouse did not answer.
+        '504':
+          description: The warehouse timed out.
+
+  /api/map/catalogue/{objectName}/nearest:
+    get:
+      summary: Bounds of the warehouse feature nearest a point
+      description: >-
+        Routed on `dev` and `test`, and elsewhere only when the map store is configured (`MAP_STORAGE_ACCOUNT` set).
+        Signed-in staff (`authMiddleware`).
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: objectName
+          in: path
+          required: true
+          schema: { type: string }
+        - name: lon
+          in: query
+          required: true
+          schema: { type: number, minimum: -180, maximum: 180 }
+        - name: lat
+          in: query
+          required: true
+          schema: { type: number, minimum: -90, maximum: 90 }
+      responses:
+        '200':
+          description: '`{ bounds }`. `Cache-Control` is `private, max-age=86400`.'
+        '400':
+          description: An unknown parameter, `lon` or `lat` missing or out of range, or an invalid object name.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Forbidden. The caller holds no staff or admin role.
+        '404':
+          description: No feature near the point, the warehouse has no such layer, or not routed in this environment.
+        '502':
+          description: The warehouse did not answer.
+        '504':
+          description: The warehouse timed out.
+
+  /api/map/catalogue/{objectName}/features/{featureId}/bounds:
+    get:
+      summary: Bounds of one warehouse feature
+      description: >-
+        Routed on `dev` and `test`, and elsewhere only when the map store is configured (`MAP_STORAGE_ACCOUNT` set).
+        Signed-in staff (`authMiddleware`). No query
+        parameters.
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: objectName
+          in: path
+          required: true
+          schema: { type: string }
+        - name: featureId
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: '`{ bounds }`. `Cache-Control` is `private, max-age=86400`.'
+        '400':
+          description: A query parameter was sent, or an invalid object name or feature id.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Forbidden. The caller holds no staff or admin role.
+        '404':
+          description: No such feature, the warehouse has no such layer, or not routed in this environment.
+        '502':
+          description: The warehouse did not answer.
+        '504':
+          description: The warehouse timed out.
+
+  /api/map/catalogue/{objectName}/wms:
+    get:
+      summary: One WMS tile of a BC Geographic Warehouse layer
+      description: >-
+        Routed on `dev` and `test`, and elsewhere only when the map store is configured (`MAP_STORAGE_ACCOUNT` set).
+        Signed-in staff (`authMiddleware`). The warehouse sends no CORS headers, so the browser draws catalogue
+        layers through this route. Answers one 512 by 512 px transparent PNG in EPSG:3857, the warehouse's bytes
+        unchanged. Every GetMap parameter is built by the server; the caller sends only the box and, to highlight
+        one feature, its id and a colour. With `featureId` the tile shows only that feature, in a server-built
+        style that also ignores the layer's own scale limits.
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: objectName
+          in: path
+          required: true
+          description: A warehouse `SCHEMA.OBJECT` name.
+          schema: { type: string }
+        - name: bbox
+          in: query
+          required: true
+          description: '`minx,miny,maxx,maxy` in EPSG:3857 metres, inside the projection bounds, min below max.'
+          schema: { type: string }
+        - name: featureId
+          in: query
+          required: false
+          description: >-
+            Draw only this feature: the object name, a dot, then 1 to 100 letters, digits, `_` or `-`, as
+            `id` from `POST /api/map/catalogue/identify` gives it.
+          schema: { type: string }
+        - name: color
+          in: query
+          required: false
+          description: >-
+            Highlight colour `#rrggbb`; needs `featureId`. Default `#FCBA19`, drawn with a navy `#013366` casing.
+          schema: { type: string, pattern: '^#[0-9a-fA-F]{6}$' }
+      responses:
+        '200':
+          description: The tile. `Cache-Control` is `private, max-age=86400`.
+          content:
+            image/png:
+              schema: { type: string, format: binary }
+        '400':
+          description: >-
+            An unknown parameter (`SLD_BODY`, `SLD` and `STYLES` included), `bbox` missing or invalid, a bad
+            `featureId` or `color`, `color` without `featureId`, or an invalid object name.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Forbidden. The caller holds no staff or admin role.
+        '404':
+          description: The warehouse has no such layer, or not routed in this environment.
+        '502':
+          description: The warehouse failed, answered something other than a PNG, or sent more than 2 MB.
+        '504':
+          description: The warehouse did not answer within 8 seconds.
+
+  /api/map/catalogue/identify:
+    post:
+      summary: Warehouse features under a click
+      description: >-
+        Routed on `dev` and `test`, and elsewhere only when the map store is configured (`MAP_STORAGE_ACCOUNT` set).
+        Signed-in staff (`authMiddleware`). A read sent
+        as POST because the body holds the layer list and box; it writes nothing. One result per layer, so
+        a slow layer does not fail the others.
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [objectNames, bbox]
+              properties:
+                objectNames:
+                  type: array
+                  minItems: 1
+                  maxItems: 50
+                  items: { type: string, description: A warehouse `SCHEMA.OBJECT` name. }
+                bbox:
+                  type: array
+                  minItems: 4
+                  maxItems: 4
+                  description: '`[west, south, east, north]` in degrees, at most 2 degrees each way.'
+                  items: { type: number }
+      responses:
+        '200':
+          description: One result per layer. `Cache-Control` is `private, no-store`.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  results:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        objectName: { type: string }
+                        status: { type: string, enum: [ok, timeout, error] }
+                        feature:
+                          type: object
+                          nullable: true
+                          description: The layer's first feature touching the box, or null.
+                          properties:
+                            id:
+                              type: string
+                              nullable: true
+                              description: '`SCHEMA.OBJECT.<key>`, as `featureId` on the wms and bounds routes takes it.'
+                            name:
+                              type: string
+                              nullable: true
+                              description: >-
+                                The values of the columns the layer's published style labels features with, joined by
+                                a space. Null when the style labels nothing, its style is over 512 KB or cannot be
+                                read in time, or the columns are empty.
+                            properties: { type: object }
+                            geometry: { type: object, nullable: true, description: Null when the feature was too large to carry. }
+                            bounds: { type: array, nullable: true, items: { type: number } }
+        '400':
+          description: An unknown body key, a bad layer list, or a box that is invalid or too wide.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Forbidden. The caller holds no staff or admin role.
+        '404':
+          description: Not routed in this environment.
+
+  /api/projects/{id}/map-features:
+    get:
+      summary: One project's map footprints and components
+      description: >-
+        Routed on `dev` and `test`, and elsewhere only when the map store is configured (`MAP_STORAGE_ACCOUNT` set).
+        Signed-in staff (`authMiddleware`). Every feature of the current version's `eao-project-features`
+        rows for the project, with no cap and no paging, each with its bbox; geometry only with
+        `geometry=true`. Rows of a project the caller cannot read are never returned. Features come
+        newest `dateReceived` first, those without one last, then by `label`, then by `sourceId`.
+        `complete` is false only when the read stopped at its bound of 20,000 stored rows; the list then
+        misses features, or parts of a feature's geometry, past that bound. With no current version of the
+        layer the answer is an empty list with `complete` true.
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: DEMI project id, or an Eagle ObjectId as `GET /api/projects/{id}` takes it.
+          schema: { type: string }
+        - name: geometry
+          in: query
+          required: false
+          schema: { type: string, enum: ['true', 'false'] }
+      responses:
+        '200':
+          description: '`{ projectId, complete, features }`, redacted for the caller. `Cache-Control` is `private, no-store`.'
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  projectId: { type: string }
+                  complete: { type: boolean, description: 'False when the read stopped at 20,000 stored rows and the list is cut.' }
+                  features: { type: array, items: { type: object } }
+        '400':
+          description: An unknown parameter, or `geometry` other than `true` or `false`.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Forbidden. The caller holds no staff or admin role.
+        '404':
+          description: >-
+            `ENRICHMENT_SOURCES` does not list `eao-project-features`, the project is missing or not
+            readable, or not routed in this environment.
+
+  /api/map/projects/{id}/works:
+    get:
+      summary: One project's Track works for the staff map
+      description: >-
+        Routed on `dev` and `test`, and elsewhere only when the map store is configured (`MAP_STORAGE_ACCOUNT` set).
+        Signed-in staff (`authMiddleware`); a project-scoped key or a caller above level 2 gets 403. Every
+        work Track's works summary lists for the project, of every work type, read live from Track and held
+        in memory for 5 minutes; nothing is stored. In-progress works come first, newest start first, then
+        the rest, newest decision first. No query parameters.
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: DEMI project id, or an Eagle ObjectId as `GET /api/projects/{id}` takes it.
+          schema: { type: string }
+      responses:
+        '200':
+          description: The works. `Cache-Control` is `private, no-store`.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  projectId: { type: string, description: The DEMI project id. }
+                  trackProjectId:
+                    oneOf:
+                      - { type: integer }
+                      - { type: string }
+                    description: The Track project id as the project record holds it.
+                  works:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { type: integer, nullable: true, description: Track work id. }
+                        title:
+                          type: string
+                          nullable: true
+                          description: Work type name and Track's simple title joined by ` - `, else Track's title.
+                        state: { type: string, nullable: true, description: 'Track work state, such as `IN_PROGRESS`.' }
+                        phaseName: { type: string, nullable: true, description: Name of the current work phase. }
+                        startDate: { type: string, nullable: true, description: Track timestamp as Track sends it. }
+                        decisionDate: { type: string, nullable: true, description: Track timestamp as Track sends it. }
+                        description:
+                          type: string
+                          nullable: true
+                          description: >-
+                            Track's report description, else its EPIC description; one equal to the project
+                            description is left out.
+                        decision:
+                          type: string
+                          nullable: true
+                          description: Track's decision, such as `Amendment Granted`; only when the work has a decision date.
+        '400':
+          description: A query parameter was sent.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Forbidden. No staff or admin role, a project-scoped key, or a caller above level 2.
+        '404':
+          description: >-
+            The project is missing or not readable, has no Track project id, or not routed in this environment.
+        '502':
+          description: Track or its token service failed.
+        '503':
+          description: The Track feed is not configured (`TRACK_API_BASE`, `TRACK_CLIENT_ID` or `TRACK_CLIENT_SECRET` unset).
+        '504':
+          description: Track or its token service did not answer in time (15 s for Track, 5 s for the token).
+
+  /api/map/imports:
+    get:
+      summary: The caller's imported map layers
+      description: >-
+        Routed on `dev` and `test`, and elsewhere only when the map store is configured (`MAP_STORAGE_ACCOUNT` set).
+        Signed-in staff users (`authMiddleware`); a
+        project-scoped key, a caller above level 2 or a token with no `sub` gets 403. Lists only the
+        caller's own imports, newest first. A `ready` import carries read-only links to its PMTiles
+        archive (one tile layer `import`, each feature with a `featureIndex` property) and to its
+        FlatGeobuf features, valid for 60 minutes; read the list again before `expiresAt`. Feature
+        attributes are the uploader's text: render them as text, never as markup. No query parameters.
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      responses:
+        '200':
+          description: '`{ imports }`. `Cache-Control` is `private, no-store`.'
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  imports:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/MapImport'
+        '400':
+          description: A query parameter was sent.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Forbidden. Not a staff user, a project-scoped key, a caller above level 2, or no `sub`.
+        '404':
+          description: Not routed in this environment.
+    post:
+      summary: Start a map import
+      description: >-
+        Routed on `dev` and `test`, and elsewhere only when the map store is configured (`MAP_STORAGE_ACCOUNT` set).
+        Same callers as the list. Creates an import in
+        `scanning` with a server-made id and returns a 15-minute write-only link the browser PUTs the file
+        to (`x-ms-blob-type: BlockBlob`). The file is virus scanned before anything reads it, then built on
+        its own; poll the list for the result. At most 100 imports per user. The display name must not
+        match, ignoring case, another of the caller's imports that is `scanning`, `building` or `ready`.
+        Writes one `map.import.create` audit event.
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [fileName, size, sensitive]
+              properties:
+                fileName:
+                  type: string
+                  pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,199}\.(geojson|json|kml|gpkg|zip)$'
+                  description: The extension picks the reader; `.zip` holds one Shapefile set with its `.prj`.
+                size: { type: integer, minimum: 1, maximum: 52428800 }
+                name: { type: string, minLength: 1, maxLength: 120, description: 'Display name, trimmed; defaults to `fileName`.' }
+                description:
+                  type: string
+                  nullable: true
+                  maxLength: 1000
+                  description: Trimmed; blank or null stores none.
+                sensitive: { type: boolean, description: Whether the layer holds sensitive information. }
+      responses:
+        '201':
+          description: '`{ id, uploadUrl, expiresAt }`. `Cache-Control` is `private, no-store`.'
+        '400':
+          description: The body is invalid (`sensitive` missing or not a boolean included), or a query parameter was sent.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Forbidden. Not a staff user, a project-scoped key, a caller above level 2, or no `sub`.
+        '404':
+          description: Not routed in this environment.
+        '409':
+          description: The caller already has 100 imports, or the display name is in use.
+        '503':
+          description: '`MAP_STORAGE_ACCOUNT` or `MAP_IMPORT_QUEUE` is not set.'
+
+  /api/map/imports/{id}:
+    put:
+      summary: Edit a map import's name, description or sensitive flag
+      description: >-
+        Routed on `dev` and `test`, and elsewhere only when the map store is configured (`MAP_STORAGE_ACCOUNT` set).
+        Same callers as the list; only the owner's
+        imports. Sets only the fields sent; the name rule is the one `POST` applies, this import aside.
+        Writes one `map.import.update` audit event.
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              minProperties: 1
+              properties:
+                name: { type: string, minLength: 1, maxLength: 120, description: Trimmed. }
+                description:
+                  type: string
+                  nullable: true
+                  maxLength: 1000
+                  description: Trimmed; blank or null clears it.
+                sensitive: { type: boolean }
+      responses:
+        '200':
+          description: The import. `Cache-Control` is `private, no-store`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MapImport'
+        '400':
+          description: >-
+            The body is empty, holds a key other than `name`, `description` and `sensitive`, or one of them is
+            invalid; or a query parameter was sent.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Forbidden. Not a staff user, a project-scoped key, a caller above level 2, or no `sub`.
+        '404':
+          description: No such import of the caller's (another user's import looks the same), or not routed in this environment.
+        '409':
+          description: Another of the caller's imports holds the name.
+    delete:
+      summary: Delete a map import
+      description: >-
+        Routed on `dev` and `test`, and elsewhere only when the map store is configured (`MAP_STORAGE_ACCOUNT` set).
+        Same callers as the list; only the owner's
+        imports. Removes the uploaded file, the built archive and features, and drops the import from the
+        list at once. Anything written later (a late upload, a build still running) is removed by the
+        settle timer. Writes one `map.import.delete` audit event.
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      responses:
+        '204':
+          description: Deleted. `Cache-Control` is `private, no-store`.
+        '400':
+          description: A query parameter was sent.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Forbidden. Not a staff user, a project-scoped key, a caller above level 2, or no `sub`.
+        '404':
+          description: No such import of the caller's (another user's import looks the same), or not routed in this environment.
+        '503':
+          description: '`MAP_STORAGE_ACCOUNT` is not set.'
+
+  /api/map/state:
+    get:
+      summary: The caller's saved map state
+      description: >-
+        Routed on `dev` and `test`, and elsewhere only when the map store is configured (`MAP_STORAGE_ACCOUNT` set).
+        Same callers as `GET /api/map/imports`. Only
+        the caller's own state, keyed by the token `sub`. Before the first save it answers empty lists,
+        `updatedAt` null and no `ETag`. No query parameters.
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      responses:
+        '200':
+          description: The state. `ETag` holds its revision once saved. `Cache-Control` is `private, no-store`.
+          headers:
+            ETag: { schema: { type: string } }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MapState'
+        '400':
+          description: A query parameter was sent.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Forbidden. Not a staff user, a project-scoped key, a caller above level 2, or no `sub`.
+        '404':
+          description: Not routed in this environment.
+    put:
+      summary: Save the caller's map state
+      description: >-
+        Routed on `dev` and `test`, and elsewhere only when the map store is configured (`MAP_STORAGE_ACCOUNT` set).
+        Same callers as the read. Replaces the whole
+        state. The first save sends no `If-Match`; every later save sends `If-Match` with the `ETag` from
+        the last read or save. At most 50 applied layers, 200 favourites and 50 folders, and 1,310,720
+        bytes of JSON in all. Writes one `map.state.update` audit event.
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: If-Match
+          in: header
+          required: false
+          description: The `ETag` last read. Required once a state is saved.
+          schema: { type: string }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MapStateBody'
+      responses:
+        '200':
+          description: Saved over the revision named in `If-Match`. New `ETag`. `Cache-Control` is `private, no-store`.
+          headers:
+            ETag: { schema: { type: string } }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MapState'
+        '201':
+          description: The first save. `ETag` holds its revision.
+          headers:
+            ETag: { schema: { type: string } }
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MapState'
+        '400':
+          description: The body is invalid, or a query parameter was sent.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Forbidden. Not a staff user, a project-scoped key, a caller above level 2, or no `sub`.
+        '404':
+          description: Not routed in this environment.
+        '412':
+          description: The state changed since the `If-Match` revision; read it again.
+        '428':
+          description: A state is already saved and no `If-Match` was sent.
+
+  /api/admin/map/layers/{key}/deliveries:
+    post:
+      summary: Start a map layer delivery
+      description: >-
+        Routed on `dev` and `test`, and elsewhere only when the map store is configured (`MAP_STORAGE_ACCOUNT` set).
+        Map admins only (`MAP/ADMIN`,
+        `CENTRE/SUPER_USER` or `sysadmin`); the handler checks this itself. Creates a load in `scanning`
+        and returns a 15-minute write-only link the browser PUTs the GeoPackage to (`x-ms-blob-type:
+        BlockBlob`). The upload is virus scanned and settled on a timer. Writes one `map.delivery.create`
+        audit event.
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: key
+          in: path
+          required: true
+          schema: { type: string, enum: [eao-project-features, pip-consultation-areas] }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [fileName, size]
+              properties:
+                fileName: { type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,199}\.gpkg$' }
+                size: { type: integer, minimum: 1, maximum: 2147483648 }
+                allowShrink: { type: boolean, description: "Let this load commit with under 90 percent of the current version's rows; without it such a load is refused." }
+      responses:
+        '201':
+          description: '`{ loadId, uploadUrl, expiresAt }`. `Cache-Control` is `private, no-store`.'
+        '400':
+          description: The body is invalid.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Forbidden. Not a map admin.
+        '404':
+          description: Unknown layer, a layer missing from `ENRICHMENT_SOURCES` (no load is created), or not routed in this environment.
+        '503':
+          description: '`MAP_STORAGE_ACCOUNT` is not set.'
+
+  /api/admin/map/layers/{key}/rebuild:
+    post:
+      summary: Rebuild a map layer from a kept delivery
+      description: >-
+        Routed on `dev` and `test`, and elsewhere only when the map store is configured (`MAP_STORAGE_ACCOUNT` set).
+        Map admins only; the handler checks this itself.
+        Starts a new load built from the kept delivery of `loadId`, by default the current version. A
+        rollback is a rebuild from an older load. Writes one `map.layer.rebuild` audit event.
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: key
+          in: path
+          required: true
+          schema: { type: string, enum: [eao-project-features, pip-consultation-areas] }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                loadId: { type: string, pattern: '^[A-Za-z0-9-]{1,64}$' }
+                allowShrink: { type: boolean, default: false }
+      responses:
+        '202':
+          description: '`{ loadId, rebuildOf }`. `Cache-Control` is `private, no-store`.'
+        '400':
+          description: The body is invalid.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Forbidden. Not a map admin.
+        '404':
+          description: Unknown or unlisted layer, a load that is unknown or of another layer, or not routed in this environment.
+        '409':
+          description: A load of the layer is `scanning`, `building` or `committing`, the layer has no current version, or the load has no kept delivery.
+        '503':
+          description: '`MAP_STORAGE_ACCOUNT` is not set.'
+
+  /api/admin/map/layers/{key}/style:
+    put:
+      summary: Store the line style of the consultation areas layer
+      description: >-
+        Routed on `dev` and `test`, and elsewhere only when the map store is configured (`MAP_STORAGE_ACCOUNT` set).
+        Map admins only; the handler checks this itself.
+        Only `pip-consultation-areas` takes a style. A style names features, and a layer tied to projects
+        could name one hidden from the caller.
+        Stores the colour and width each feature draws in, as two MapLibre `match` expressions on the same
+        feature field. The stored matches read `label`, the field the tiles carry, whatever field was sent.
+        The style replaces any stored before and survives later loads. `GET /api/map/layers` returns it
+        to callers entitled to the layer. Writes one `map.layer.style` audit event holding the class
+        count only; error texts and logs never repeat the style.
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: key
+          in: path
+          required: true
+          schema: { type: string, enum: [pip-consultation-areas] }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [paint, minZoom]
+              description: At most 262144 bytes.
+              properties:
+                paint:
+                  type: object
+                  additionalProperties: false
+                  required: [line-color, line-width]
+                  properties:
+                    line-color:
+                      type: array
+                      description: >-
+                        `["match", ["get", <field>], <label>, <colour>, ..., <fallback colour>]`: 1 to 400 unique
+                        text labels of up to 200 characters, colours `#rgb` or `#rrggbb`.
+                    line-width:
+                      type: array
+                      description: The same form on the same field, widths from 0 to 20.
+                minZoom: { type: number, minimum: 0, maximum: 24 }
+            example:
+              paint:
+                line-color: [match, [get, cnsltn_area_name], Sample Area 1, '#ff7f7f', Sample Area 2, '#005ce6', '#000000']
+                line-width: [match, [get, cnsltn_area_name], Sample Area 1, 1.5, Sample Area 2, 2, 1]
+              minZoom: 6
+      responses:
+        '200':
+          description: '`{ layer, classes }`, `classes` being the number of labels in `line-color`. `Cache-Control` is `private, no-store`.'
+        '400':
+          description: The body is not a style of this form.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Forbidden. Not a map admin.
+        '404':
+          description: A layer that takes no style, an unlisted layer, a layer with no load yet, or not routed in this environment.
+        '409':
+          description: A load of the layer is committing, or the layer changed while saving. Try again.
+
+  /api/admin/map/loads:
+    get:
+      summary: List map loads
+      description: >-
+        Routed on `dev` and `test`, and elsewhere only when the map store is configured (`MAP_STORAGE_ACCOUNT` set).
+        Map admins only; the handler checks this itself.
+        Newest first.
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: layer
+          in: query
+          required: false
+          schema: { type: string, enum: [eao-project-features, pip-consultation-areas] }
+        - name: pageSize
+          in: query
+          required: false
+          schema: { type: integer, minimum: 1, maximum: 100, default: 50 }
+        - name: continuationToken
+          in: query
+          required: false
+          schema: { type: string }
+      responses:
+        '200':
+          description: '`{ items, continuationToken }`. `Cache-Control` is `private, no-store`.'
+        '400':
+          description: An unknown parameter, an unknown layer, or `pageSize` out of range.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Forbidden. Not a map admin.
+        '404':
+          description: Not routed in this environment.
+
+  /api/admin/map/loads/{id}:
+    get:
+      summary: One map load with its build report
+      description: >-
+        Routed on `dev` and `test`, and elsewhere only when the map store is configured (`MAP_STORAGE_ACCOUNT` set).
+        Map admins only; the handler checks this itself.
+        The load record with its report summary (warnings capped at 1,000).
+      security:
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: The load. `Cache-Control` is `private, no-store`.
+        '401':
+          description: Unauthorized.
+        '403':
+          description: Forbidden. Not a map admin.
+        '404':
+          description: A bad or unknown load id, or not routed in this environment.
+
 components:
   securitySchemes:
     ApiKeyAuth:
@@ -9663,6 +12583,9 @@ components:
 
         When `SSO_AUDIENCE` is set, a token whose `aud` does not match it fails verification with
         401. Test and prod set it to `demi-api`. Empty means the claim is not checked.
+
+        A signing-key set that cannot be fetched answers 503, so the caller retries; a token whose
+        `kid` is not in the set is 401.
 
   parameters:
     TrackProjectPid:
@@ -9985,6 +12908,170 @@ components:
                     description: Must equal the `id` in the path, where there is one.
 
   schemas:
+    MapStateBody:
+      type: object
+      additionalProperties: false
+      required: [applied, favourites, folders]
+      properties:
+        applied: { $ref: '#/components/schemas/MapStateApplied' }
+        favourites: { $ref: '#/components/schemas/MapStateFavourites' }
+        folders: { $ref: '#/components/schemas/MapStateFolders' }
+    MapState:
+      type: object
+      additionalProperties: false
+      required: [applied, favourites, folders, updatedAt]
+      properties:
+        applied: { $ref: '#/components/schemas/MapStateApplied' }
+        favourites: { $ref: '#/components/schemas/MapStateFavourites' }
+        folders: { $ref: '#/components/schemas/MapStateFolders' }
+        updatedAt: { type: string, format: date-time, nullable: true }
+    MapStateApplied:
+      type: array
+      maxItems: 50
+      description: Switched-on layers in draw order, each layer once.
+      items:
+        type: object
+        additionalProperties: false
+        required: [layer, opacity]
+        properties:
+          layer: { $ref: '#/components/schemas/MapLayerRef' }
+          opacity: { type: number, minimum: 0, maximum: 1 }
+          title: { $ref: '#/components/schemas/MapStateLayerTitle' }
+          packageId: { $ref: '#/components/schemas/MapStateLayerPackageId' }
+          description: { $ref: '#/components/schemas/MapStateLayerDescription' }
+          lastUpdated: { $ref: '#/components/schemas/MapStateLayerLastUpdated' }
+    MapStateLayerTitle:
+      type: string
+      maxLength: 200
+      description: Optional catalogue title saved with the layer, so the list draws without a catalogue call.
+    MapStateLayerPackageId:
+      type: string
+      maxLength: 100
+      description: Optional catalogue package id saved with the layer.
+    MapStateLayerDescription:
+      type: string
+      maxLength: 1000
+      description: Optional catalogue description saved with the layer.
+    MapStateLayerLastUpdated:
+      type: string
+      format: date
+      description: Optional catalogue last-updated day saved with the layer, `YYYY-MM-DD`.
+    MapStateFavourites:
+      type: array
+      maxItems: 200
+      description: Starred layers, each layer once.
+      items:
+        type: object
+        additionalProperties: false
+        required: [layer, folder]
+        properties:
+          layer: { $ref: '#/components/schemas/MapLayerRef' }
+          folder:
+            type: string
+            nullable: true
+            description: The `id` of a folder in `folders`, or null.
+          title: { $ref: '#/components/schemas/MapStateLayerTitle' }
+          packageId: { $ref: '#/components/schemas/MapStateLayerPackageId' }
+          description: { $ref: '#/components/schemas/MapStateLayerDescription' }
+          lastUpdated: { $ref: '#/components/schemas/MapStateLayerLastUpdated' }
+    MapStateFolders:
+      type: array
+      maxItems: 50
+      items:
+        type: object
+        additionalProperties: false
+        required: [id, name]
+        properties:
+          id:
+            type: string
+            pattern: '^[A-Za-z0-9-]{1,64}$'
+            description: Made by the client, unique in the list.
+          name: { type: string, minLength: 1, maxLength: 120 }
+          collapsed: { type: boolean, description: Optional; whether the folder is shown closed. }
+    MapLayerRef:
+      type: string
+      pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$'
+      description: A hosted layer key, a catalogue object name or an import id.
+    MapImport:
+      type: object
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        description: { type: string, nullable: true }
+        sensitive: { type: boolean, nullable: true, description: Null on an import made before the flag existed. }
+        fileName: { type: string }
+        size: { type: integer, description: Declared size in bytes. }
+        status:
+          type: string
+          enum: [scanning, building, ready, failed, refused]
+          description: >-
+            `scanning`: waiting for the upload and its virus scan. `building`: the import job has it.
+            `refused`: the scan did not pass the file (it is quarantined). `failed`: see `reason`.
+        createdAt: { type: string, format: date-time }
+        finishedAt: { type: string, format: date-time, nullable: true }
+        reason:
+          type: string
+          nullable: true
+          description: >-
+            Set when `failed` or `refused`. From the import job: `unsupported-type`, `too-large`,
+            `bad-zip`, `unsafe-zip-member`, `zip-too-large`, `not-one-shapefile`, `unreadable-file`,
+            `bad-layer-name`, `too-many-features` (over 50,000), `outside-bc` (no feature touches B.C.),
+            `no-features`, `bad-source`. From the API: `scan-timeout`, `build-timeout`, `too-large` (over 50 MB), and
+            on `refused` the scan reason (`malicious`, `not-scanned`, `scan-error`, `unknown-result`).
+        message: { type: string, nullable: true, description: Short text for the owner. }
+        counts:
+          type: object
+          nullable: true
+          properties:
+            features: { type: integer }
+            dropped: { type: integer }
+            repaired: { type: integer }
+        bounds: { type: array, nullable: true, items: { type: number }, description: '`[minLon, minLat, maxLon, maxLat]`' }
+        url: { type: string, nullable: true, description: Read-only PMTiles link; only when `ready`. }
+        expiresAt: { type: string, format: date-time, nullable: true, description: When `url` and `featuresUrl` stop working. }
+        featuresUrl:
+          type: string
+          nullable: true
+          description: Read-only link to the import's features as FlatGeobuf; only when `ready`.
+    CentreSearchColumns:
+      type: object
+      required: [order, shown]
+      additionalProperties: false
+      properties:
+        order:
+          type: array
+          maxItems: 40
+          uniqueItems: true
+          description: Column keys in display order.
+          items:
+            type: string
+            pattern: '^[A-Za-z0-9_.-]{1,40}$'
+        shown:
+          type: array
+          maxItems: 40
+          uniqueItems: true
+          description: The keys of `order` that are shown.
+          items:
+            type: string
+            pattern: '^[A-Za-z0-9_.-]{1,40}$'
+
+    CentreSavedSearch:
+      type: object
+      properties:
+        slug:
+          type: string
+          pattern: '^[a-z0-9-]{1,80}$'
+        name:
+          type: string
+        params:
+          type: string
+          description: The search query string, no leading `?`.
+        pinned:
+          type: boolean
+        savedAt:
+          type: string
+          format: date-time
+
     RequestStats:
       type: object
       nullable: true
@@ -10177,6 +13264,222 @@ components:
           type: boolean
           description: >-
             True when the caller passes authMiddleware; the frontend gates staff screens on it.
+    CentreAppLogin:
+      type: object
+      properties:
+        userId:
+          type: string
+          description: The caller's Keycloak sub.
+        appName:
+          type: string
+        lastLoginTime:
+          type: string
+          format: date-time
+    CentreAccessRequest:
+      type: object
+      properties:
+        id:
+          type: string
+          description: pending:<app>:<sub> while pending.
+        appName:
+          type: string
+        status:
+          type: string
+          enum: [PENDING, APPROVED, REJECTED]
+        createdAt:
+          type: string
+          format: date-time
+    CentreManagedAccessRequest:
+      allOf:
+        - $ref: '#/components/schemas/CentreAccessRequest'
+        - type: object
+          properties:
+            userId:
+              type: string
+              description: The requester's Keycloak id.
+            username:
+              type: string
+              description: Empty when the request stored none.
+            decidedAt:
+              type: string
+              format: date-time
+              description: Left out while pending.
+            decidedBy:
+              type: string
+              description: Keycloak id of the admin who decided; left out while pending.
+    CentreAccessLogRow:
+      type: object
+      description: >-
+        One access change. Names and emails are the ones stored when the change was made; rows
+        written before they were stored have null names.
+      required: [id, at, admin, action, user, appName, change, accessRequestId, result, reason, status]
+      properties:
+        id:
+          type: string
+          description: The audit event id.
+        at:
+          type: string
+          format: date-time
+          description: When the change was logged, as Log Analytics returns it (up to 7 fraction digits).
+        admin:
+          type: object
+          properties:
+            id:
+              type: string
+              nullable: true
+              description: The admin's Keycloak id.
+            name:
+              type: string
+              nullable: true
+            email:
+              type: string
+              nullable: true
+        action:
+          type: string
+          enum: [approve, grant, reject, revoke, enable, disable]
+        user:
+          type: object
+          properties:
+            id:
+              type: string
+              nullable: true
+              description: The Keycloak id of the user whose access changed.
+            name:
+              type: string
+              nullable: true
+            email:
+              type: string
+              nullable: true
+            username:
+              type: string
+              nullable: true
+        appName:
+          type: string
+          nullable: true
+          description: Null on account rows.
+        change:
+          type: object
+          properties:
+            removed:
+              type: array
+              description: Group names taken away.
+              items:
+                type: string
+            granted:
+              type: string
+              nullable: true
+              description: >-
+                The group name given, on approve and grant rows. On a row with result failed it is
+                the level that was asked for, not one that was given.
+        accessRequestId:
+          type: string
+          nullable: true
+        result:
+          type: string
+          enum: [succeeded, failed]
+        reason:
+          type: string
+          nullable: true
+          description: Why a change failed, as a code such as conflict or keycloak-unavailable.
+        status:
+          type: integer
+          nullable: true
+          description: The HTTP status of a failed change, when one was recorded.
+    CentreUser:
+      type: object
+      required: [id, username, enabled, access]
+      properties:
+        id:
+          type: string
+          description: The Keycloak id, the same value as the user's token sub.
+        username:
+          type: string
+        firstName:
+          type: string
+          description: Left out when the account has none; so are lastName and email.
+        lastName:
+          type: string
+        email:
+          type: string
+        enabled:
+          type: boolean
+        access:
+          type: array
+          description: One entry per app the caller may see where the user holds a level.
+          items:
+            type: object
+            properties:
+              appName:
+                type: string
+              groupName:
+                type: string
+              displayName:
+                type: string
+                description: The group's display name, or groupName when it has none.
+              level:
+                type: integer
+    CentreApplicationUrl:
+      type: object
+      properties:
+        id:
+          type: string
+          description: url:<id>.
+        appName:
+          type: string
+        environment:
+          type: string
+          description: Upper case, such as DEV, TEST or PROD.
+        url:
+          type: string
+        certificateId:
+          type: string
+          nullable: true
+          description: cert:<host>:<port> of the https origin; null for an http URL.
+        isActive:
+          type: boolean
+    CentreSslCertificate:
+      type: object
+      properties:
+        id:
+          type: string
+          description: cert:<host>:<port>.
+        origin:
+          type: string
+          description: https://<host>:<port>.
+        host:
+          type: string
+        port:
+          type: integer
+        status:
+          type: string
+          enum: [Unknown, Expired, Error, Expiring Soon, Valid]
+          description: Computed at read time from expiresAt, checkError and lastChecked.
+        expiresAt:
+          type: string
+          format: date-time
+          nullable: true
+        issuer:
+          type: string
+          nullable: true
+        checkError:
+          type: string
+          nullable: true
+        lastChecked:
+          type: string
+          format: date-time
+          nullable: true
+        isPlatformManaged:
+          type: boolean
+          description: True for hosts whose certificate the hosting platform renews.
+        ticketReference:
+          type: string
+          nullable: true
+        renewalStatus:
+          type: string
+          enum: [NONE, TICKET_CREATED, ORDERED, PLANNED]
+        renewalComments:
+          type: string
+          nullable: true
     Me:
       allOf:
         - $ref: '#/components/schemas/MeBase'
@@ -11914,3 +15217,24 @@ components:
         perPage:
           type: integer
           enum: [6, 12, 24]
+
+    WorkplansView:
+      type: object
+      additionalProperties: false
+      required:
+        - minimizedActs
+        - openProjects
+      properties:
+        minimizedActs:
+          type: array
+          description: The Acts shown minimized. Duplicates are dropped.
+          items:
+            type: integer
+            enum: [1996, 2002, 2018]
+        openProjects:
+          type: array
+          description: The ids of the project rows shown open. Stored without duplicates and sorted.
+          maxItems: 1000
+          items:
+            type: string
+            pattern: '^(?:0|[1-9]\d{0,15}|eagle-[0-9a-fA-F]{24}|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$'

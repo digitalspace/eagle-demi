@@ -1,15 +1,11 @@
 'use strict';
 
+const { escapeHtml } = require('../helpers/html-entities');
+
 // Highlights land inside untrusted PDF text the frontend renders as HTML. Control chars no
 // document can hold mark them; each piece is escaped, then marked ones become <mark>.
 const HL_PRE = '\u0001';
 const HL_POST = '\u0002';
-
-const HTML_ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
-
-function escapeHtml(text) {
-  return String(text).replace(/[&<>"']/g, ch => HTML_ESCAPES[ch]);
-}
 
 /**
  * Escape first, mark second. '' without highlights: chunk `content` is never selected. The copy

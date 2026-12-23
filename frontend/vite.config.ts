@@ -36,7 +36,7 @@ export default defineConfig({
       '/notify-api': {
         ...proxyRule,
         target:
-          sandbox.__env['DEV_NOTIFY_PROXY_TARGET'] || 'https://notify-api-test.azurewebsites.net',
+          sandbox.__env['DEV_NOTIFY_PROXY_TARGET'] || 'https://notify-api-fc-test.azurewebsites.net',
         rewrite: (path: string) => path.replace(/^\/notify-api/, ''),
       },
     },

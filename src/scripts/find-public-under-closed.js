@@ -8,7 +8,7 @@ const projects = require('../repositories/projects');
 const documents = require('../repositories/documents');
 const updates = require('../repositories/updates');
 const notifications = require('../repositories/notifications');
-const { groupByEagleId } = require('../repositories/project-nrpti');
+const { groupByEagleId } = require('../repositories/project-links');
 const { isEagleOnlyProjectId } = require('../merge/project');
 const { logger } = require('../utils/logger');
 

@@ -1,5 +1,5 @@
 # Lint, test and build both apps, and compile the Bicep templates, on every pull request.
-# Why the Bicep gate lives here rather than in a deploy workflow: wiki CI-Workflows.
+# The Bicep job has no Azure login, so it cannot deploy: /demi/operations/ci-workflows/ "PR Validation".
 
 name: PR Validation
 
@@ -209,7 +209,7 @@ jobs:
             echo ""
             echo "Then add \`Search-Schema: applied test\` to the PR description and rerun the failed job"
             echo "(\"Re-run failed jobs\"). The rerun reads the current description."
-            echo "Production is widened by hand at release time — see \`docs/ci-search-guards.md\`."
+            echo "Production is widened by hand at release time — see the docs site page \`/demi/operations/ci-deploy-workflows/\`."
           } >> "$GITHUB_STEP_SUMMARY"
 
   validate-bicep:

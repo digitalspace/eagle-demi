@@ -10,7 +10,7 @@ process.env.NODE_ENV = 'test';
 const test = require('node:test');
 const assert = require('node:assert');
 
-const { sweep } = require('../../src/intake/sweep');
+const { sweep, abandon } = require('../../src/intake/sweep');
 const notifications = require('../../src/repositories/notifications');
 const projects = require('../../src/repositories/projects');
 const { readForLevel } = require('../../src/helpers/access-sql');
@@ -25,7 +25,7 @@ const UPLOADED = new Date(NOW - 10 * MINUTE);
 
 /** A blob uploaded at UPLOADED and tagged by Defender a minute later, unless `scanTime` says otherwise. */
 function tagged(result, { scanTime = new Date(UPLOADED.getTime() + MINUTE).toISOString(),
-  resultKey = 'Malware scanning scan result', timeKey = 'Malware scanning scan time' } = {}) {
+  resultKey = 'Malware Scanning scan result', timeKey = 'Malware Scanning scan time UTC' } = {}) {
   return {
     bytes: Buffer.from(`%PDF ${result}`), etag: '"0x2"', contentType: 'application/pdf',
     lastModified: UPLOADED, tags: { [resultKey]: result, [timeKey]: scanTime }
@@ -86,6 +86,54 @@ test('a pending row with no blob is rejected as no-upload', async (t) => {
   assert.strictEqual(store.rows.get('unused').scanStatus, 'rejected');
   assert.strictEqual(store.rows.get('unused').scanRejectReason, 'no-upload');
   assert.strictEqual(account.containers.quarantine.size, 0);
+});
+
+const COPY = { bytes: Buffer.from('released copy'), contentType: 'application/pdf' };
+
+test('a timeout reject of a row without s3Key removes the copy at its derived key', async (t) => {
+  const { store, nrs, deps } = setup(t, [row('old-1', ago(7 * HOUR), { fileExt: 'pdf' })], { 'old-1': BLOB });
+  nrs.objects.set('proj-1/old1.pdf', COPY);
+
+  await sweep(deps, NOW);
+
+  assert.strictEqual(store.rows.get('old-1').scanRejectReason, 'timeout');
+  assert.strictEqual(nrs.objects.has('proj-1/old1.pdf'), false);
+});
+
+test('a timeout reject of a row with s3Key removes no object', async (t) => {
+  const keyed = row('old-1', ago(7 * HOUR), { fileExt: 'pdf', s3Key: 'proj-1/shared.pdf' });
+  const { store, nrs, deps } = setup(t, [keyed], { 'old-1': BLOB });
+  nrs.objects.set('proj-1/shared.pdf', COPY);
+  nrs.objects.set('proj-1/old1.pdf', COPY);
+
+  await sweep(deps, NOW);
+
+  assert.strictEqual(store.rows.get('old-1').scanRejectReason, 'timeout');
+  assert.deepStrictEqual([...nrs.objects.keys()].sort(), ['proj-1/old1.pdf', 'proj-1/shared.pdf']);
+});
+
+test('a copy that cannot be removed is logged and the row is still rejected', async (t) => {
+  const { store, nrs, logs, deps } = setup(t, [row('old-1', ago(7 * HOUR), { fileExt: 'pdf' })], { 'old-1': BLOB });
+  nrs.removeObject = async () => { throw new Error('object store down'); };
+
+  await sweep(deps, NOW);
+
+  assert.strictEqual(store.rows.get('old-1').scanRejectReason, 'timeout');
+  assert.strictEqual(logs.error.at(-1).meta.key, 'proj-1/old1.pdf');
+  assert.strictEqual(logs.info.find(l => l.message === 'intake sweep').meta.failed, 0);
+});
+
+test('a file that lands after its upload was abandoned is moved to quarantine, the row kept rejected', async (t) => {
+  const { store, account, deps } = setup(t, [row('late', ago(2 * MINUTE))], {});
+  assert.strictEqual(await abandon(store.rows.get('late'), deps), 'abandoned');
+  account.containers.incoming.set('late', BLOB);
+
+  await sweep(deps, NOW);
+
+  assert.strictEqual(account.containers.incoming.has('late'), false);
+  assert.deepStrictEqual(account.containers.quarantine.get('late'), BLOB);
+  assert.strictEqual(store.rows.get('late').scanStatus, 'rejected');
+  assert.strictEqual(store.rows.get('late').scanRejectReason, 'no-upload');
 });
 
 test('a settled row is not swept', async (t) => {
@@ -224,11 +272,14 @@ test('an untagged blob over 2 GiB is quarantined and rejected too-large on the f
   assert.strictEqual(results(logs).rejected, 1);
 });
 
-test('"No threats found" releases', async (t) => {
+test('"No threats found" releases and logs the tag key names once', async (t) => {
   const blob = tagged('No threats found');
-  const { store, account, nrs, deps } = setup(t, [recent('a')], { a: blob });
+  const { store, account, nrs, logs, deps } = setup(t, [recent('a')], { a: blob });
+  // A fresh module: the key line logs once per process, so an earlier case may already have used it.
+  delete require.cache[require.resolve('../../src/intake/sweep')];
+  const { sweep: freshSweep } = require('../../src/intake/sweep');
 
-  await sweep(deps, NOW);
+  await freshSweep(deps, NOW);
 
   const settled = store.rows.get('a');
   assert.strictEqual(settled.scanStatus, 'clean');
@@ -236,6 +287,9 @@ test('"No threats found" releases', async (t) => {
   assert.strictEqual(settled.scannedAt, new Date(NOW).toISOString());
   assert.deepStrictEqual(nrs.objects.get(settled.s3Key).bytes, blob.bytes);
   assert.strictEqual(account.containers.incoming.has('a'), false);
+  assert.deepStrictEqual(logs.info.filter(l => l.message === '[intake] scan result tag key').map(l => l.meta), [
+    { key: 'Malware Scanning scan result', keys: ['Malware Scanning scan result', 'Malware Scanning scan time UTC'] }
+  ]);
 });
 
 test('clean tag with scan time before lastModified stays pending and logs \'scan older than blob\' once', async (t) => {
@@ -299,8 +353,9 @@ test('getTags 403 counts failed, the row stays pending, and the next row still r
 
 test('a lowercase or uppercase key is read', async (t) => {
   const lower = tagged('No threats found',
-    { resultKey: 'malware scanning scan result', timeKey: 'malware scanning scan time' });
-  const upper = tagged('Malicious', { resultKey: 'MALWARE SCANNING SCAN RESULT', timeKey: 'MALWARE SCANNING SCAN TIME' });
+    { resultKey: 'malware scanning scan result', timeKey: 'malware scanning scan time utc' });
+  const upper = tagged('Malicious',
+    { resultKey: 'MALWARE SCANNING SCAN RESULT', timeKey: 'MALWARE SCANNING SCAN TIME UTC' });
   const { store, deps } = setup(t, [recent('lower'), recent('upper')], { lower, upper });
 
   await sweep(deps, NOW);

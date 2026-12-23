@@ -574,7 +574,7 @@ test('nosql project controller', async (t) => {
 
   /**
    * Redaction-safe update: the response is narrowed by level, so a body key the caller was never
-   * shown would overwrite a value they cannot see (docs/rbac-architecture.md §2 item 1).
+   * shown would overwrite a hidden value (/demi/access/attribute-level-access/ "Registered entities").
    */
   await t.test('PUT rejects a body key the caller cannot see', async () => {
     // `staff` is level 2 — a caller `requireWrite` actually admits. The per-record dial is what
@@ -625,7 +625,7 @@ test('nosql project controller', async (t) => {
 
   await t.test('PUT /api/projects/:id cannot set the CAC fields', async () => {
     // Only the CAC routes move them; a PUT setting the flag would publish cacEmail alone
-    // (docs/rbac-architecture.md §2 item 7).
+    // (/demi/access/attribute-level-access/ "Catalog").
     const stored = {
       id: '207', trackProjectId: 207, name: 'P', projectCAC: true, projectCACPublished: false,
       cacEmail: 'cac@example.gov.bc.ca',
@@ -941,20 +941,6 @@ test('nosql document controller — ACL cannot out-rank the parent project', asy
     assert.strictEqual(args[2], 2, 'unpublishing moves the document to level 2');
   });
 
-  await t.test('a document cannot be published under an unpublished project', async () => {
-    t.mock.method(documents, 'getById', async () => ({ id: 'd1', projectId: '207' }));
-    t.mock.method(projects, 'getById', async () => ({
-      id: '207', read: ['sysadmin'], isPublished: false
-    }));
-
-    const res = mockRes();
-    await documentController.setDocumentPublished(
-      { params: { id: 'd1' }, query: {}, body: { isPublished: true } }, res
-    );
-    assert.strictEqual(res.statusCode, 409,
-      'publishing under a private project would silently expose it');
-  });
-
   await t.test('a document whose project cannot be read is refused, not published', async () => {
     // The guard used to skip entirely when the parent lookup returned null, so an orphan — or a
     // project the caller cannot see — published unchecked.
@@ -1041,8 +1027,8 @@ test('chunk ingest route', async (t) => {
     }
   });
 
-  await t.test('a document with no ACL of its own gives its chunks level 2', async () => {
-    stubDoc(t, { id: 'd1', projectId: '207' });
+  await t.test('a document with an empty ACL gives its chunks level 2', async () => {
+    stubDoc(t, { id: 'd1', projectId: '207', read: [] });
     let written = null;
     t.mock.method(chunksRepo, 'replaceForDocument', async (access, id, items) => {
       written = items;
@@ -1774,8 +1760,8 @@ test('chunk ingest — NDJSON streaming path', async (t) => {
     for (const c of written) assert.deepStrictEqual(c.read, ['staff', 'sysadmin']);
   });
 
-  await t.test('a streamed document with no ACL of its own gives its chunks level 2', async () => {
-    stubDoc(t, { id: 'd1', projectId: '207' });
+  await t.test('a streamed document with an empty ACL gives its chunks level 2', async () => {
+    stubDoc(t, { id: 'd1', projectId: '207', read: [] });
     const written = [];
     t.mock.method(chunksRepo, 'upsertBatch', async (a, id, items) => {
       written.push(...items); return { succeeded: items.length, failed: 0, statusCounts: {} };

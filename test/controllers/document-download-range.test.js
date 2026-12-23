@@ -45,13 +45,20 @@ async function holdSlot(t, open, request) {
   });
 }
 
-/** The handler called directly for a credentialed caller; a streamed body is drained to free its slot. */
+/** The handler called directly; a streamed body is drained into `bytes` to free its slot. */
 async function getAs(user, headers) {
   const out = res();
   await controller.downloadDocument(req({ user, headers, query: { inline: '1' } }), out);
-  if (out.streamed) await out.body.toArray();
+  if (out.streamed) out.bytes = Buffer.concat(await out.body.toArray());
   return out;
 }
+
+/** A store stat that never answers; 3 s of fake time pass once the handler is waiting on it. */
+const stall = t => () => {
+  setImmediate(() => t.mock.timers.tick(3000));
+  return new Promise(() => {});
+};
+const reset = () => async () => { throw Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }); };
 
 test('stream mode caps each answer, not the file', async (t) => {
   t.afterEach(() => t.mock.restoreAll());
@@ -135,12 +142,42 @@ test('stream mode caps each answer, not the file', async (t) => {
   await t.test('a failed stat on an edge-stamped request answers 503, not the 302', async (t) => {
     config.edgeSecret = EDGE['x-edge-secret'];
     const { presign } = stored(t);
-    t.mock.method(storage, 'statObject', async () => { throw new Error('store down'); });
+    const statObject = t.mock.method(storage, 'statObject', async () => { throw new Error('store down'); });
     t.mock.method(logger, 'warn', () => {});
     const { res: r } = await get(EDGE);
     assert.equal(r.status, 503);
     assert.equal(r.headers.get('retry-after'), '5');
     assert.equal(presign.mock.callCount(), 0);
+    assert.equal(statObject.mock.callCount(), 1, 'a plain store error is not asked again');
+  });
+
+  for (const [what, first] of [['times out', stall], ['resets', reset]]) {
+    await t.test(`an edge-stamped stat that ${what} once is asked again and streams`, async (t) => {
+      config.edgeSecret = EDGE['x-edge-secret'];
+      const { statObject } = stored(t);
+      statObject.mock.mockImplementationOnce(first(t));
+      const warn = t.mock.method(logger, 'warn', () => {});
+      t.mock.timers.enable({ apis: ['setTimeout'] });
+      const out = await getAs(undefined, EDGE);
+      assert.equal(out.statusCode, 200);
+      assert.deepEqual(out.bytes, BYTES);
+      assert.equal(statObject.mock.callCount(), 2);
+      const retries = warn.mock.calls.filter(c => c.arguments[0].startsWith('[Document Controller] stream stat retry'));
+      assert.equal(retries.length, 1);
+    });
+  }
+
+  await t.test('an edge-stamped stat that times out twice answers 503 after one retry', async (t) => {
+    config.edgeSecret = EDGE['x-edge-secret'];
+    const { presign, statObject } = stored(t);
+    statObject.mock.mockImplementation(stall(t));
+    t.mock.method(logger, 'warn', () => {});
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const out = await getAs(undefined, EDGE);
+    assert.equal(out.statusCode, 503);
+    assert.equal(out.headers['retry-after'], '5');
+    assert.equal(presign.mock.callCount(), 0);
+    assert.equal(statObject.mock.callCount(), 2);
   });
 
   await t.test('a store open failure on the first piece answers 503, never a Location', async (t) => {

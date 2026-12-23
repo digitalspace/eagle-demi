@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Apply one Cosmos container's indexing policy from azure/modules/cosmos-nosql.bicep, without a
-# `deploy-infra.sh <env> --foundation --live` run (about 32 min on prod) for a one-field index change.
+# Apply one Cosmos container's indexing policy from azure/modules/cosmos-nosql.bicep by hand, without
+# an infra.yaml foundation run (about 32 min on prod) for a one-field index change.
 
 usage() {
   cat <<'EOF'

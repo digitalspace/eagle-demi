@@ -22,6 +22,8 @@ const PENDING_AT = '2026-09-09T12:00:00.000Z';
 const MOVED_PENDING_AT = '2026-09-09T12:05:00.000Z';
 /** The stamp a chunk carries once this backfill has visited it. */
 const V = chunks.CHUNK_PARENT_FIELDS_VERSION;
+/** The `read` of every row and chunk here: access lists are `backfill-chunk-read.test.js`'s subject. */
+const READ = ['staff'];
 
 const STATE_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'demi-backfill-'));
 test.after(() => fs.rmSync(STATE_DIR, { recursive: true, force: true }));
@@ -35,19 +37,17 @@ const stateFile = () => path.join(STATE_DIR, `state-${stateSeq++}.json`);
  */
 function fakeDocuments(docs, opts = {}) {
   const state = { partitions: [], selected: [], pendingWrites: [] };
-  // NO `?? ''`. A JSON-null projectId and `''` are different partitions in Cosmos, and a double
-  // that folds one into the other hides the bug where the script walked nothing at all.
+  // NO `?? ''`: a JSON-null projectId and `''` are different partitions in Cosmos.
   const inPartition = (doc, partition) =>
     doc.projectId !== null && doc.projectId !== undefined && String(doc.projectId) === partition;
-  // A raise writes the flag and its token together, so a fixture that names the flag gets one
-  // without spelling it out. `null` on the rest, which is what a cleared row holds.
+  // A raise writes the flag and its token together; a cleared row holds `null`.
   const tokenOf = (doc) => doc.parentFieldsPending === true
     ? (doc.parentFieldsPendingAt || PENDING_AT)
     : (doc.parentFieldsPendingAt ?? null);
   // Projected like the repository's SELECT, so reading any other column fails here. Properties the
   // item lacks stay absent, as in a Cosmos projection.
   const project = (doc) => {
-    const row = { id: doc.id, _etag: doc._etag || `etag-${doc.id}` };
+    const row = { id: doc.id, _etag: doc._etag || `etag-${doc.id}`, read: READ };
     for (const field of chunks.CHUNK_PARENT_FIELDS) {
       if (field in doc) row[field] = doc[field];
     }
@@ -64,8 +64,7 @@ function fakeDocuments(docs, opts = {}) {
       state.partitions.push(String(projectId));
       return docs.filter(doc => inPartition(doc, String(projectId))).map(project);
     },
-    // The rows `listDistinctProjectIds` cannot enumerate, read cross-partition — the repository's
-    // own complement of the predicate above.
+    // The rows `listDistinctProjectIds` cannot enumerate, read cross-partition.
     async parentFieldRowsWithNoProject() {
       state.partitions.push(NULL_PARTITION);
       return docs.filter(doc => doc.projectId === null || doc.projectId === undefined).map(project);
@@ -85,11 +84,13 @@ function fakeDocuments(docs, opts = {}) {
       return docs.filter(doc => doc.parentFieldsPending === true)
         .map(doc => ({ id: doc.id, projectId: doc.projectId }));
     },
-    /**
-     * Clears only when the token still matches. `movedOn` = a newer write took the token;
-     * `missingOn` = no row found. A mismatch is a status, not a throw.
-     */
+    async getById(access, id) {
+      const doc = docs.find(d => String(d.id) === String(id));
+      return doc ? { ...doc, read: READ, parentFieldsPendingAt: tokenOf(doc) } : null;
+    },
+    /** A clear lands only while the token matches. `movedOn` = a newer write took it; `missingOn` = no row found. */
     async setParentFieldsPending(id, projectId, pending, guard) {
+      if (pending) return { status: 'raised', pendingAt: MOVED_PENDING_AT };
       const token = guard && typeof guard === 'object' ? guard.pendingAt : undefined;
       const doc = docs.find(d => String(d.id) === String(id));
       if (!doc || (opts.missingOn || []).includes(String(id))) {
@@ -103,10 +104,7 @@ function fakeDocuments(docs, opts = {}) {
   };
 }
 
-/**
- * Chunks repository double. `parentFieldsOf` and `reStampAfterWrite` are the real ones; only the
- * Cosmos write is faked, through the `stamp` seam.
- */
+/** Chunks repository double: only the Cosmos reads and the patch are faked, everything else is the real one. */
 function fakeChunks(opts = {}) {
   // `stamps`: documentId -> the instant the patch was guarded on. `budgets`: the retry budget each
   // patch got, which no other assertion would notice being dropped.
@@ -115,17 +113,17 @@ function fakeChunks(opts = {}) {
     backoffCeilings: []
   };
   // What each document's chunks hold. Absent means one chunk, all four null and no version.
-  const rows = opts.rows || {};
-  const chunksOf = (documentId) => rows[String(documentId)] || [{ id: `${documentId}::p1::c0` }];
+  const rows = structuredClone(opts.rows || {});
+  const chunksOf = (documentId) => (rows[String(documentId)] ||= [{ id: `${documentId}::p1::c0` }]);
   return {
     state,
     CHUNK_PARENT_FIELDS: chunks.CHUNK_PARENT_FIELDS,
     CHUNK_PARENT_LIST_REFS: chunks.CHUNK_PARENT_LIST_REFS,
-    parentFieldsOf: chunks.parentFieldsOf,
+    walkFieldsOf: chunks.walkFieldsOf,
     chunkMatchesParent: chunks.chunkMatchesParent,
     async parentFieldRowsForDocument(access, documentId) {
       state.read.push(String(documentId));
-      return chunksOf(documentId);
+      return chunksOf(documentId).map(row => ({ read: READ, ...row }));
     },
     // The orphan purge's confirmation step: is this chunk still in Cosmos at all?
     async getById(access, id, documentId) {
@@ -147,9 +145,9 @@ function fakeChunks(opts = {}) {
         throw new Error('cosmos unavailable');
       }
       const failed = (opts.failOn || []).includes(String(documentId)) ? 1 : 0;
-      // What Cosmos answers when a newer walk got there first: 412 on every operation, which is
-      // neither a success nor a failure.
+      // 412 on every operation: a newer walk got there first, and it left the same values.
       const skippedNewer = (opts.skipNewerOn || []).includes(String(documentId)) ? ids.length : 0;
+      if (!failed) for (const row of chunksOf(documentId)) if (ids.includes(row.id)) Object.assign(row, fields);
       return {
         succeeded: failed || skippedNewer ? 0 : ids.length, failed, skippedNewer,
         statusCounts: failed ? { 429: 1 } : (skippedNewer ? { 412: skippedNewer } : { 200: ids.length }),
@@ -408,7 +406,7 @@ test('backfill', async (t) => {
 
     assert.strictEqual(typeof d.documents.listVisible, 'undefined',
       'the double offers no listVisible, so a full-row read would have thrown');
-    const projected = [...chunks.CHUNK_PARENT_FIELDS, ...PARENT_PENDING_FIELDS];
+    const projected = ['read', ...chunks.CHUNK_PARENT_FIELDS, ...PARENT_PENDING_FIELDS];
     for (const columns of d.documents.state.selected) {
       assert.ok(columns.every(c => c === 'id' || c === '_etag' || projected.includes(c)),
         `a column outside the projection was read: ${columns.join(', ')}`);

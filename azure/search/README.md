@@ -116,8 +116,8 @@ change in behaviour. Old and new indexers share them.
 ## Data checks
 
 An index can carry every field the app selects and still hold nothing in them. The schema probe
-cannot see that: the fields are there, and empty. `docs/runbook-search-outage.md`, "Fields null on
-every row", has the incident this came from and the fix.
+cannot see that: the fields are there, and empty. `/demi/runbooks/search-outage/`, "Fields null on
+every row", has the cause and the fix.
 
 `data-checks.json` is the list of value checks. Each entry names an index, the field it is about, an
 OData `$filter` describing the rows that must not be there, and how many are tolerated:
@@ -156,7 +156,7 @@ projects eacDecisionId 0/0 ok
 
 It exits 0 on a 200 and 1 on anything else, and a failure prints the usual cause: eagle-api pushed a
 project before its List references were resolved, so re-push from the eagle-api pod and wait one
-`PT5M` indexer tick. `docs/runbook-search-outage.md` has the command.
+`PT5M` indexer tick. `/demi/runbooks/search-outage/`, "Fields null on every row", has the command.
 
 It runs in two places. `verify-search-schema` in `azure-deploy-prod.yaml` runs it after the schema
 probe, so a release is blocked while production data is wrong. `prod-health.yaml` runs both probes
@@ -368,6 +368,16 @@ with `scripts/demi-devbox.sh apply --env <env> --only documents --yes`, which PU
 `demi-documents-ds` and resets and runs `documents-indexer`. A row with no author stays null after
 the reset too. The catalog entry is `4/4`, the same as `documentAuthor`.
 
+`createdAt` on `documents` is a plain widening too: an `Edm.DateTimeOffset` that is sortable and
+retrievable and nothing else. It is the upload time, so documents with the same `datePosted` sort
+by when they were uploaded, in the same direction as the `datePosted` sort. The catalog entry is
+`4/4`, the same as `createdAt` on `documents`.
+
+Intake and sealed rows hold `createdAt`. Eagle rows have none and stay null, so among themselves
+they keep their `id` order. Apply it with `scripts/demi-devbox.sh apply --env <env> --only documents
+--yes` before the app that sorts on it ships, which PUTs the index and `demi-documents-ds` and resets
+and runs `documents-indexer` so existing rows pick up the value.
+
 `isDeleted` on `documents` is a plain widening: an `Edm.Boolean` that is filterable and nothing
 else. Every query to this index, from the native list and from `/search`, sends `isDeleted ne true`.
 So a row Eagle deleted is left out of index pages and counts, for staff too.
@@ -506,6 +516,29 @@ is `src/scripts/backfill-chunk-parent-fields.js` — its header carries the run 
 reset: the backfill's Cosmos PATCH moves `_ts` on every row it touches, which is what the PT5M
 schedule already watches. The data-source PUT still has to come first, or that re-pull happens
 under a `SELECT` with no such column and the high-water mark advances past it.
+
+A chunk's `read` and `isPublished` follow its document through the same re-stamp. The walk copies the
+row's effective `read`, which a project caps, never `ownRead`. `read` is not in `CHUNK_PARENT_FIELDS`
+and does not bump `CHUNK_PARENT_FIELDS_VERSION`, so facets stay available while it is re-stamped.
+
+A project that opens or closes flags each of its documents whose `read` moved, in the same patch as
+the new `read`. It queues one message for the project, and the worker queues the per-document
+message for each flagged document. A staff level move writes the chunks itself, then runs the same
+check.
+
+After every walk, `src/jobs/settle-chunks.js` re-reads the row and compares its chunks, `read`
+included. When they agree it clears the flag. When they differ it raises the flag again, and the worker
+fails that message, so the retry and poison rules above apply.
+
+A process with no `CHUNK_RESTAMP_QUEUE` queues nothing. A devbox run sets none, so a project cascade
+or a re-raised flag from it leaves its documents flagged until
+`node src/scripts/backfill-chunk-parent-fields.js --live --pending`. The backfill also compares each
+chunk's `read` with the row's and reports `aclTooNarrow`, `aclTooWide` and `aclUnknown`. It never
+patches an `aclUnknown` row, and any such row or re-raised flag makes the run exit 1.
+
+Text search hides chunks of a project or notification the caller cannot read without waiting for
+the re-stamp. The chunk filter excludes them by `projectId` and by notification id. A team member
+keeps the team-level chunks of a project it cannot read.
 
 `projectId` is one of these fields too, and not only for filtering: it is what every chunk read
 scopes access on, so a document moved from one project to another leaves its chunks answering the
@@ -673,7 +706,8 @@ param searchIndexActivities = 'activities'
 param searchIndexProjectNotifications = 'project-notifications'
 ```
 
-— and running `./scripts/deploy-infra.sh <env> --live`. Turning it off is the same edit in reverse.
+— and letting `infra.yaml` apply it (a merge to main for test, a manual run on the release tag for
+prod). Turning it off is the same edit in reverse.
 
 ## Applying definitions through the API
 

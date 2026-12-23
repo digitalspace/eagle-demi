@@ -6,7 +6,11 @@
  */
 
 const cosmos = require('../db/cosmos-nosql');
-const { canRead } = require('../helpers/access-sql');
+const commentPeriods = require('./comment-periods');
+const { constrainToProject, DELETED_CEILING } = require('./documents');
+const { canRead, sameAccess } = require('../helpers/access-sql');
+const { DUPLICATE_ID } = require('../helpers/duplicate-id');
+const { logger } = require('../utils/logger');
 const {
   eq, inList, selectWhere, selectFor, countWhere, orderByFrom, readPage, upsertItem, readForWriteIn, fetchAll,
   readDemiRowByEagleId, listDemiSyncPending, RELEASABLE_PENDING
@@ -131,11 +135,6 @@ async function upsert(item, existing) {
   return upsertItem(CONTAINER, PARTITION_FIELD, item, existing);
 }
 
-/** Removes a row left in a stale partition by a comment that changed period. */
-async function deleteById(id, periodId) {
-  return cosmos.remove(CONTAINER, String(id), String(periodId));
-}
-
 /**
  * The ACL inputs of every comment in one period — see `commentPeriods.aclRowsForProject`. A row DEMI
  * created takes its own ACL from `sources.demi.read`, since `read` is already narrowed to the period.
@@ -147,19 +146,50 @@ async function aclRowsForPeriod(access, periodId) {
     access,
     partitionField: SCOPE_FIELD,
     criteria: criteriaFor(periodId),
-    select: 'c.id, c.read, c.sourceSystem, c.sources.eagle.read AS eagleRead, c.sources.demi.read AS demiRead'
+    select: 'c.id, c._etag, c.read, c.sourceSystem, c.sources.eagle.read AS eagleRead, c.sources.demi.read AS demiRead'
   });
   const { items } = await cosmos.query(CONTAINER, spec, { partitionKey: String(periodId) });
   return items.map(({ sourceSystem, demiRead, eagleRead, ...row }) =>
     ({ ...row, eagleRead: sourceSystem === 'demi' ? demiRead : eagleRead }));
 }
 
+/** The stored period, `[null]` when gone, or every copy of it when none is marked current. */
+async function storedPeriods(periodId) {
+  try {
+    return [await commentPeriods.readForWrite(periodId)];
+  } catch (err) {
+    if (err.code !== DUPLICATE_ID) throw err;
+    const { clause, params } = eq('id', String(periodId), '@id');
+    const copies = await fetchAll(commentPeriods.CONTAINER,
+      { query: `SELECT c.read, c.projectId FROM c WHERE ${clause}`, parameters: params });
+    return copies.length ? copies : [null];
+  }
+}
+
+/** `read` narrowed to what every stored copy of the period allows; one gone or sealed allows staff. */
+async function underStoredPeriod(access, periodId, read) {
+  return (await storedPeriods(periodId)).reduce((cap, row) =>
+    constrainToProject(cap, canRead(row, access, SCOPE_FIELD) ? row.read : DELETED_CEILING), read);
+}
+
 /**
- * Re-derive every comment's ACL from its own and its period's. The period's ACL is already narrowed
- * to its project, so this one constrain carries both ceilings.
+ * Re-derive every comment's ACL from its own and its period's, which is already narrowed to the project. No etag
+ * shows a period that closed since `read` was worked out, so it is read after the patch; that only narrows.
  */
 async function setAclForPeriod(access, periodId, read) {
-  return cascadeAcl(CONTAINER, periodId, await aclRowsForPeriod(access, periodId), read);
+  const cascadeUnder = parentRead => cascadeAcl(CONTAINER, periodId, () => aclRowsForPeriod(access, periodId), parentRead);
+  const first = await cascadeUnder(read);
+  if (first.rows.length === 0) return first;
+  try {
+    const narrowed = await underStoredPeriod(access, periodId, read);
+    if (sameAccess(narrowed, read)) return first;
+    logger.warn('[comments] period is narrower than the read its comments got, narrowing them', { periodId });
+    // One more only: whoever closes the period after this read runs its own cascade.
+    return await cascadeUnder(narrowed);
+  } catch (err) {
+    logger.error('[comments] period not checked after its comment cascade', { periodId, error: err.message, stack: err.stack });
+    return { ...first, succeeded: 0, failed: first.rows.length, failedIds: first.rows.map(row => row.id) };
+  }
 }
 
 module.exports = {
@@ -180,6 +210,5 @@ module.exports = {
   nativeRepository,
   aclRowsForPeriod,
   setAclForPeriod,
-  upsert,
-  deleteById
+  upsert
 };

@@ -775,7 +775,7 @@ test('PUT /eagle/documents/:eagleId', async (t) => {
   /** Push a document whose parent admission refuses; `stored` is the unfiltered project row. */
   async function refusedDocument(t, stored, { notification = null, doc = eagleDocument() } = {}) {
     t.mock.method(projects, 'getByEagleId', async () => null);
-    t.mock.method(notifications, 'readForWrite', async () => notification);
+    for (const read of ['readForWrite', 'readForWriteByEagleId']) t.mock.method(notifications, read, async () => notification);
     t.mock.method(projects, 'readForWriteByEagleId', async () => stored);
     const warned = [];
     t.mock.method(logger, 'warn', (message, meta) => { warned.push(meta); });

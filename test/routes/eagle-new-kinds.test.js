@@ -1,7 +1,7 @@
 'use strict';
 
-// Each path reaches its handler only behind the guard docs/rbac-architecture.md and the README
-// name for it.
+// Each path reaches its handler only behind its guard. Reads: /demi/search/list-reads/ "Reads of the
+// user, group and inspection mirrors". Mirror PUTs: /demi/identity-model/ "Machine callers".
 
 process.env.NODE_ENV = 'test';
 

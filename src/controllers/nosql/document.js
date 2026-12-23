@@ -19,14 +19,16 @@ const chunks = require('../../repositories/chunks');
 const { chunkMarkdown, createChunkAccumulator, hasPageMarkers, pageCountOf } =
   require('../../chunker');
 const {
-  resolveAccess, systemAccess, pageSizeFor, readForLevel, levelOfRead, heldSealed, isAnonymous
+  resolveAccess, systemAccess, pageSizeFor, readForLevel, levelOfRead, heldSealed, isAnonymous, noLadderToken
 } = require('../../helpers/access-sql');
 const { serverError } = require('../../helpers/response');
 const aiSearch = require('../../search/ai-search');
 const { documentIndexRow, indexDocumentsNow } = require('../../search/document-query');
+const { chunkReadOf } = require('../../helpers/chunk-acl');
 const { purgeDocument } = require('../../helpers/purge');
 const { admitParent, parentOf, refusalCode } = require('../../helpers/parent-admit');
 const { mirrorError } = require('../../helpers/duplicate-id');
+const { writeGuarded } = require('../../helpers/etag-write');
 const { eaglePush, ignoreStalePush, pushConflict } = require('./eagle-mirror');
 const { isStalePush } = require('../../domain/eagle-push');
 const { logger } = require('../../utils/logger');
@@ -43,24 +45,23 @@ const { enqueueExtraction } = require('../../extraction/enqueue');
 const { DOCUMENT, nextSyncVersion } = require('../../sync-out/kinds');
 const { featuresDocument, capRefusal } = require('../../domain/document-feature');
 const {
-  upsertGuarded, propagateParentFields, reStampParentFieldDrift, badParentFieldTypes
+  upsertGuarded, propagateParentFields, settleAclWrite, reStampParentFieldDrift, badParentFieldTypes
 } = require('../../domain/documents');
 const {
   sanitizeExtraction, CAP_REJECTED, REPEATED_REJECTED, capExceededMessage, recentIngestFailures,
   tryRecordIngestFailure, recordIngested, removeOverCapChunks, parentStampedAt, ingestStreamed,
-  auditIngestFailure, recordOverCap, recordWriteIncomplete, recordIndexDeleteIncomplete, recordBadRequest
+  auditIngestFailure, recordOverCap, recordWriteIncomplete, recordIndexDeleteIncomplete, recordBadRequest,
+  recordReportedError, recordEmptyResult
 } = require('../../domain/document-ingest');
 
-// Presigned links carry no auth of their own — anyone holding the URL can fetch the object
-// until it expires, so keep the window short.
+// Anyone holding a presigned link can fetch the object until it expires, so keep the window short.
 const DOWNLOAD_URL_TTL_SECONDS = 5 * 60;
 
-// How long HEAD waits on the store's stat. The SDKs wait far longer than a link checker will, and
-// past this HEAD answers from the record, as for any other outage.
+// How long one store stat attempt waits, for HEAD and the stream stat. The SDKs wait far longer than
+// a link checker will; past this HEAD answers from the record, as for any other outage.
 const STAT_TIMEOUT_MS = 3000;
 
-// Edge and browser lifetime of a streamed public file: the window an unpublish takes to reach a
-// cached copy, as the presigned URL's TTL was before.
+// Edge and browser lifetime of a streamed public file: how long an unpublish takes to reach a cached copy.
 const STREAM_MAX_AGE_SECONDS = 5 * 60;
 
 // How long a stream answer waits for the store's first bytes before sending the 302 instead.
@@ -236,8 +237,7 @@ function recentUploadRow(rows, project, access) {
         eagleId: visibleDoc.eagleId || null,
         displayName: visibleDoc.displayName || null,
         documentFileName: visibleDoc.documentFileName || null,
-        // Returned exactly as stored: eagle-public renders the document type itself, so relabelling
-        // it here would split that mapping across two repositories.
+        // As stored: eagle-public maps the document type to its label, so it is not mapped here too.
         type: visibleDoc.type || null,
         dateUploaded: visibleDoc.dateUploaded
       }))
@@ -342,9 +342,9 @@ exports.getDocument = async (req, res) => {
  *
  * @returns {Promise<{status: number, body: object}|{doc: object, record: object, fileName: string}>}
  */
-async function findStoredFile(req, id) {
+async function findStoredFile(req, id, { publicSkipsGate = false } = {}) {
   const access = resolveAccess(req);
-  const doc = await documents.getById(access, id, req.query.project);
+  const doc = await documents.getById(access, id, req.query.project, { publicSkipsGate });
   if (!doc || doc.isDeleted === true) return { status: 404, body: { error: 'Document not found' } };
   if (!doc.s3Key) return { status: 404, body: { error: 'Document has no stored file.' } };
   return {
@@ -361,14 +361,13 @@ function downloadFailed(err) {
 }
 
 /**
- * Short-lived presigned download URL, gated like the metadata. Returns the answer rather than
- * sending it, so POST /bulk-downloads serves a one-document request through the same checks.
- *
+ * Short-lived presigned download URL, gated like the metadata unless `publicSkipsGate`. Returns the answer
+ * rather than sending it, so POST /bulk-downloads serves one document through it, fully gated.
  * @returns {Promise<{status: number, body: object}>}
  */
-async function resolveDownload(req, id, { inline = false } = {}) {
+async function resolveDownload(req, id, { inline = false, publicSkipsGate = false } = {}) {
   try {
-    const found = await findStoredFile(req, id);
+    const found = await findStoredFile(req, id, { publicSkipsGate });
     if (found.status) return found;
     return await presignDownload(req, found,
       inline ? inlineType(found.doc.mimeType, found.fileName) : null);
@@ -465,6 +464,7 @@ function isMediaType(value) {
 const STORE_UNREACHABLE = new Set(['ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'ENOTFOUND',
   'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH', 'EPIPE', 'ECONNABORTED', 'REQUEST_SEND_ERROR',
   'SlowDown']);
+const STAT_RETRY = new Set(['ETIMEDOUT', 'ECONNRESET']);
 // MinIO refuses the name before sending; Azure answers 400 with one of these.
 const BAD_OBJECT_NAME = new Set(['InvalidObjectName', 'InvalidResourceName', 'InvalidUri']);
 
@@ -510,10 +510,10 @@ function statBounded(key) {
  * HEAD is answered here, never redirected: the presigned URL is signed for GET, so a HEAD that
  * follows a 302 gets a 403. No bytes are sent, so no analytics or audit event.
  */
-async function headDownload(req, res) {
+async function headDownload(req, res, gate) {
   let found;
   try {
-    found = await findStoredFile(req, req.params.id);
+    found = await findStoredFile(req, req.params.id, gate);
   } catch (err) {
     found = downloadFailed(err);
   }
@@ -548,13 +548,11 @@ async function headDownload(req, res) {
   return res.send('');
 }
 
-/**
- * `?inline=1` without `redirect=1`: the bytes from this origin, so the link never expires and the
- * edge can cache it. An anonymous edge-stamped caller gets a 404 or 503 where others get the 302.
- */
-async function inlineDownload(req, res) {
+// `?inline=1` without `redirect=1`: the bytes from this origin, so the link never expires and the
+// edge can cache it. An anonymous edge-stamped caller gets a 404 or 503 where others get the 302.
+async function inlineDownload(req, res, gate) {
   try {
-    const found = await findStoredFile(req, req.params.id);
+    const found = await findStoredFile(req, req.params.id, gate);
     if (found.status) return res.status(found.status).json(found.body);
     const edge = fromEdge(req.headers);
     const anonymous = isAnonymous(resolveAccess(req));
@@ -585,15 +583,16 @@ function refuse(res, reason, edge) {
   return res.set('Retry-After', '5').status(503).type('txt').send('Busy, reload in a few seconds.\n');
 }
 
-/** The store's stat when the object has both validators; null when it is missing; else false. */
-async function streamableStat(key) {
+/** The store's stat if it has both validators, asked again once on a stall or reset; null when missing; else false. */
+async function streamableStat(key, retried = false) {
   let stat;
   try {
     stat = await statBounded(key);
   } catch (err) {
     if (isBadObjectName(err)) return null;
-    logger.warn(`[Document Controller] stream stat failed: ${err.message}`);
-    return false;
+    const again = !retried && STAT_RETRY.has(storeErrorCode(err));
+    logger.warn(`[Document Controller] ${again ? 'stream stat retry' : 'stream stat failed'}: ${err.message}`);
+    return again ? streamableStat(key, true) : false;
   }
   // Front Door revalidates by Last-Modified only, so no date means no stream.
   return stat && (stat.lastModified && stat.etag ? stat : false);
@@ -716,15 +715,16 @@ async function sendBytes(req, res, { doc, fileName }, type, stat, how) {
 exports.downloadDocument = async (req, res) => {
   // Every answer states its cacheability: Front Door keeps one without a Cache-Control for days.
   res.setHeader('Cache-Control', 'no-store');
-  if (req.method === 'HEAD') return headDownload(req, res);
+  // Staff share this link: a public document's file opens while its notification is unpublished.
+  const gate = { publicSkipsGate: true };
+  if (req.method === 'HEAD') return headDownload(req, res, gate);
 
   const inline = queryFlag(req, 'inline');
-  if (inline && !queryFlag(req, 'redirect')) return inlineDownload(req, res);
+  if (inline && !queryFlag(req, 'redirect')) return inlineDownload(req, res, gate);
 
-  const { status, body } = await resolveDownload(req, req.params.id, { inline });
+  const { status, body } = await resolveDownload(req, req.params.id, { inline, ...gate });
 
-  // Only a 200 redirects. A 404 or 500 stays JSON in both modes: there is nowhere to send the
-  // caller, and a browser gets the same body it would have got before.
+  // Only a 200 redirects: a 404 or 500 has nowhere to send the caller, so it stays JSON.
   if (status === 200 && wantsRedirect(req)) {
     // The Location IS the credential: presigned and short-lived, so no cache or history entry may
     // replay it. The presign already carries the file name (src/storage/content-disposition.js).
@@ -741,23 +741,20 @@ exports.updateDocument = async (req, res) => {
     if (!existing || existing.isDeleted === true) return res.status(404).json({ error: 'Document not found' });
 
     // The ACL keys and `isDeleted` change only through PUT /documents/:id/published or a push,
-    // which enforce the parent. Cosmos keys are dropped so a GET body PUT back is not refused.
+    // which enforce the parent. Cosmos keys and `readLevel` are dropped so a GET body PUT back is not refused.
     const {
-      id: _ignoredId, projectId: _ignoredPk,
-      read: _ignoredRead, ownRead: _ignoredOwnRead, isPublished: _ignoredPublished,
-      isDeleted: _ignoredDeleted,
+      id: _ignoredId, projectId: _ignoredPk, read: _ignoredRead, ownRead: _ignoredOwnRead, isPublished: _ignoredPublished, isDeleted: _ignoredDeleted,
       // Push bookkeeping: catalogued at vis 2, so a staff caller can see it and would otherwise be
       // able to send it back — an old stamp makes every later eagle-api push read as stale.
       eaglePushedAt: _ignoredPushedAt,
       // Server-set, dropped for the same round-trip reason: a stamped `sealedAt` makes pdf-title
       // skip the row, and a `fileSize` of 0 would slip past the bulk download byte cap.
       sealedAt: _ignoredSealedAt, fileSize: _ignoredFileSize,
-      _rid: _ignoredRid, _self: _ignoredSelf, _attachments: _ignoredAttachments,
-      _ts: _ignoredTs, _etag: _ignoredEtag,
-      ...changes
+      _rid: _ignoredRid, _self: _ignoredSelf, _attachments: _ignoredAttachments, _ts: _ignoredTs, _etag: _ignoredEtag,
+      readLevel: _ignoredReadLevel, ...changes
     } = req.body;
 
-    // A field the caller cannot SEE they cannot set (docs/rbac-architecture.md §2 item 1).
+    // A field the caller cannot SEE they cannot set (/demi/access/attribute-level-access/ "Registered entities").
     // `vis` is refused at every level: the dial map is policy, not content.
     const refused = refusedWriteKeys('documents', changes, access, existing);
     if (refused.length) return res.status(400).json({ error: `Fields not writable by this caller: ${refused.join(', ')}` });
@@ -791,24 +788,17 @@ exports.updateDocument = async (req, res) => {
       // Recomputed from the MERGED name, so a rename moves the sort key with it and a row that
       // predates the key gains one on its next edit.
       displayNameSort: naturalSortKey(changes.displayName ?? current.displayName),
-      ...(ownedOutsideEagle(current) && { syncVersion: nextSyncVersion(current) }),
+      ...takeOverFields(current),
       updatedAt: new Date().toISOString()
     });
 
-    // A staff edit can re-type a document too — the four List refs are catalogued at level 4, so
-    // they are writable here — and its chunks carry the old values until the re-stamp lands.
-    const written = await upsertGuarded(
-      existing,
-      () => documents.getById(access, req.params.id, req.query.project),
-      buildRow);
-    // `missing`: deleted between the read and the write, so there is no row left to edit.
+    // A staff edit can move the four List refs; the chunks carry the old values until the re-stamp lands.
+    const written = await upsertGuarded(existing, () => documents.getById(access, req.params.id, req.query.project), buildRow);
     if (written.status === 'missing') return res.status(404).json({ error: 'Document not found' });
-    if (written.status === 'conflict') {
-      return res.status(409).json({ error: 'The document changed while this edit was being applied. Re-read it and retry.' });
-    }
-    // The revision the write actually landed against, which a retry makes a different row from the
-    // one read at the top.
+    if (written.status === 'conflict') return res.status(409).json({ error: 'The document changed while this edit was being applied. Re-read it and retry.' });
+    // The revision the write landed against: after a retry, not the row read at the top.
     const { saved, owed, existing: from } = written;
+    logTakeOver(from);
 
     // Field names only — see the same call in project.js for why the values do not go in.
     auditEvent(req, {
@@ -830,15 +820,18 @@ exports.updateDocument = async (req, res) => {
   }
 };
 
+// A staff write takes an Eagle row over, so sync-out sends it; Eagle's echo then writes only `sources.eagle`.
+const takeOverFields = row => ({ sourceSystem: 'demi', syncVersion: nextSyncVersion(row), ...(!ownedOutsideEagle(row) && { levelThreeReleasedAt: null }) });
+const logTakeOver = row => !ownedOutsideEagle(row) && logger.info(`[Document Controller] document ${row.id} taken over from Eagle`);
+
 /**
  * Carry a document's new ACL to its index entry and its chunks; the 500 text when the chunks were
  * not all patched. Surfaced, never swallowed: the operator would believe the document restricted.
  */
 async function applyAcl(id, acl, indexFields) {
-  // Lists read the index, so without this the row stays listed under its old ACL until the next
-  // indexer pass. Best-effort: the Cosmos write has already landed.
+  // Best-effort: lists read the index, which else keeps the old ACL until the next indexer pass.
   await aiSearch.writeAcls(aiSearch.indexes().documents, [{ id, read: acl, ...indexFields }]);
-  // Chunks hold an ACL snapshot nothing else refreshes; patching also advances `_ts` for the indexer.
+  // Chunks carry their own copy of the ACL; patching it also advances `_ts` for the indexer.
   try {
     const chunkAcl = await chunks.setAclForDocument(systemAccess(), id, acl);
     if (!(chunkAcl.failed > 0)) return null;
@@ -855,68 +848,88 @@ async function applyAcl(id, acl, indexFields) {
 function takedownRefusal(req, { roles }, reason) {
   if (roles.includes('sysadmin')) return null;
   if (!roles.includes('staff') || req[LEGACY_PUBLISH]) {
-    return [403, 'Only sysadmin may pull a record back from level 4. See docs/takedown-runbook.md.'];
+    return [403, 'Only sysadmin may pull a record back from level 4. See /demi/runbooks/takedown/ on the docs site.'];
   }
   return String(reason || '').trim() ? null
     : [400, 'Pulling a document back from level 4 requires a non-empty reason.'];
 }
 
+function badLevelRequest({ level, confirm, reason }) {
+  if (!Number.isInteger(level) || level < 1 || level > 4) return 'level must be an integer 1-4. Level 0 is the sealed compartment and is not set here.';
+  if (level === 4 && confirm !== true) return 'Publishing to level 4 requires "confirm": true.';
+  return level === 4 && !String(reason || '').trim() ? 'Publishing to level 4 requires a non-empty "reason".' : null;
+}
+
+// `setPublished` options of a level move, plus `kept`: eagle-admin's unpublish or reject keeps a read with no
+// ladder token as stored, as eagle-api's unpublish only removes `public`.
+function levelWrite(existing, level, reason, parent) {
+  const own = Array.isArray(existing.ownRead) ? existing.ownRead : existing.read;
+  const levelHeldAt = documents.levelHoldAfter({ ...existing, read: own }, level, null);
+  const kept = level <= 2 && noLadderToken(own) && documents.EAGLE_ADMIN_HOLD_REASONS.includes(String(reason || '').trim());
+  const ownRead = kept ? own : readForLevel(level);
+  // A widen above its project is stored as the document's own level; the project cascade opens it.
+  const capped = parent?.kind === 'project' && level > levelOfRead(existing.read) && level > levelOfRead(parent.read);
+  return {
+    kept, ownRead, read: kept ? existing.read || own : (capped ? documents.constrainToProject(ownRead, parent.read) : ownRead),
+    levelHeldAt, levelHeldReason: documents.levelHeldReasonAfter(existing, levelHeldAt, reason),
+    eaoStatus: level === 4 ? 'Published' : 'Rejected', takeOver: !ownedOutsideEagle(existing), raiseVersion: true, liveOnly: true
+  };
+}
+
+/** One try of a level move, every check judged on `existing`. The parent is read after that row: a project
+ * cascade this read misses has yet to patch the row, so the etag or the cascade itself catches it. */
+async function tryLevel(req, access, existing) {
+  const { level, reason } = req.body;
+  if (!existing || existing.isDeleted === true) return { status: 'missing' };
+  const from = levelOfRead(existing.read);
+  // A parent the caller cannot read still caps; only a missing one refuses, and only a widen.
+  const parent = await parentOf(access, existing.projectId) || await parentOf(systemAccess(), existing.projectId);
+  if (!parent && level > from && level > 1) return { status: 'orphan' };
+  // Pulling a record back from public is incident response, not a routine correction.
+  const takedown = from === 4 && level < 4;
+  const refusal = takedown ? takedownRefusal(req, access, reason) : null;
+  if (refusal) return { status: 'refused', refusal };
+  const { kept, ...write } = levelWrite(existing, level, reason, parent);
+  const updated = await documents.setPublished(existing.id, existing.projectId, level, { ...write, etag: existing._etag });
+  return updated ? { status: 'saved', existing, from, takedown, kept, write, updated } : { status: 'missing' };
+}
+
 /**
- * Move a document to a ladder level (docs/rbac-architecture.md §1). The ONLY route that raises a
- * level, and the only way to hide a document from the public: deletion is not for hiding.
+ * The ONLY route that raises a document's level, and the only way to hide one from the public: deletion
+ * is not for hiding (/demi/access/access-checks-and-credentials/ "Change a record's level").
  */
 exports.setLevel = async (req, res) => {
   try {
     const access = resolveAccess(req);
     const { level, confirm, reason } = req.body || {};
+    const bad = badLevelRequest(req.body || {});
+    if (bad) return res.status(400).json({ error: bad });
 
-    if (!Number.isInteger(level) || level < 1 || level > 4) {
-      return res.status(400).json({ error: 'level must be an integer 1-4. Level 0 is the sealed compartment and is not set here.' });
-    }
-    if (level === 4 && confirm !== true) return res.status(400).json({ error: 'Publishing to level 4 requires "confirm": true.' });
-    if (level === 4 && !String(reason || '').trim()) return res.status(400).json({ error: 'Publishing to level 4 requires a non-empty "reason".' });
-
-    const existing = await documents.getById(access, req.params.id, req.query.project);
-    if (!existing || existing.isDeleted === true) return res.status(404).json({ error: 'Document not found' });
-
-    const from = levelOfRead(existing.read);
-    const parent = await parentOf(access, existing.projectId);
-    // A document still cannot out-rank its parent, and an unreadable parent fails closed. Only a
-    // widen is checked: an unreachable project must never block hiding a document.
-    if (level > from && level > (parent ? levelOfRead(parent.read) : 1)) {
-      return res.status(409).json({ error: 'Cannot raise a document above the level of its project.' });
-    }
-
-    // Pulling a record back from public is incident response, not a routine correction.
-    const takedown = from === 4 && level < 4;
-    const refusal = takedown ? takedownRefusal(req, access, reason) : null;
-    if (refusal) return res.status(refusal[0]).json({ error: refusal[1] });
-
-    // DEMI does not keep Eagle's level for a document once it holds one, so only level 4 clears it.
-    const updated = await documents.setPublished(existing.id, existing.projectId, level, {
-      levelHeldAt: documents.levelHoldAfter(existing, level, null), raiseVersion: ownedOutsideEagle(existing), liveOnly: true
+    const reread = () => documents.getById(access, req.params.id, req.query.project);
+    const written = await writeGuarded({
+      existing: await reread(), reread, attempt: current => tryLevel(req, access, current),
+      onLost: (_current, attempt) => logger.warn('[Document Controller] document level change lost its etag race, judging it again', { documentId: req.params.id, attempt })
     });
-    if (!updated) return res.status(404).json({ error: 'Document not found' });
+    if (written.status === 'missing') return res.status(404).json({ error: 'Document not found' });
+    if (written.status === 'orphan') return res.status(409).json({ error: 'Cannot raise the level of a document whose parent (project or project notification) does not exist.' });
+    if (written.status === 'conflict') return res.status(409).json({ error: 'The document changed while its level was being set. Re-read it and retry.' });
+    if (written.status === 'refused') return res.status(written.refusal[0]).json({ error: written.refusal[1] });
+    const { existing, from, takedown, kept, write, updated } = written;
+    logTakeOver(existing);
 
-    // Before the chunk patch: the change is already applied by here, and the patch can return
-    // 500.
+    // Before the chunk patch: the change is already applied by here, and the patch can return 500.
+    const to = kept ? levelOfRead(updated.read) : level;
     auditEvent(req, {
-      action: takedown ? 'record.takedown' : (level > from ? 'record.widen' : 'record.narrow'),
-      targetType: 'document',
-      targetId: existing.id,
-      projectId: existing.projectId,
-      detail: {
-        from,
-        to: level,
-        // The alias's `confirm` is synthetic, so it is not a confirmation anybody made.
-        confirmed: confirm === true && !req[LEGACY_PUBLISH],
-        reason: reason || ''
-      }
+      action: takedown ? 'record.takedown' : (to > from ? 'record.widen' : 'record.narrow'),
+      targetType: 'document', targetId: existing.id, projectId: existing.projectId,
+      // The alias's `confirm` is synthetic, so it is not a confirmation anybody made.
+      detail: { from, to, confirmed: confirm === true && !req[LEGACY_PUBLISH], reason: reason || '' }
     });
     await syncOut.enqueueQuietly(updated, { kind: DOCUMENT });
 
-    const acl = updated.read?.length ? updated.read : readForLevel(level);
-    const aclFailure = await applyAcl(existing.id, acl, { isPublished: level === 4 });
+    const acl = Array.isArray(updated.read) ? updated.read : write.read;
+    const aclFailure = await applyAcl(existing.id, acl, { isPublished: acl.includes('public') });
+    await settleAclWrite(updated);
     if (aclFailure) return res.status(500).json({ success: false, error: aclFailure });
 
     return res.json(redactForAccess('documents', updated, access));
@@ -932,10 +945,7 @@ exports.setLevel = async (req, res) => {
 exports.setDocumentPublished = (req, res) => {
   const body = req.body || {};
   const published = body.isPublished === true || body.isPublished === 'true';
-  logger.warn('[Document Controller] deprecated PUT /documents/:id/published — use PUT /:id/level', {
-    documentId: req.params.id, isPublished: published
-  });
-
+  logger.warn('[Document Controller] deprecated PUT /documents/:id/published — use PUT /:id/level', { documentId: req.params.id, isPublished: published });
   const reason = 'legacy PUT /documents/:id/published';
   req[LEGACY_PUBLISH] = true;
   req.body = published ? { level: 4, confirm: true, reason } : { level: 2, reason };
@@ -1033,8 +1043,7 @@ exports.upsertFromEagle = async (req, res) => {
       return row;
     };
 
-    // `transformDocument` re-resolves all four List refs from the push, so this is the path that
-    // moves them in practice: a re-typed document in eagle-api arrives here and nowhere else.
+    // A document re-typed, published or unpublished in eagle-api owes its chunks a re-stamp only here.
     const written = await upsertGuarded(existing, readExisting, buildRow, { pushedAt });
     if (written.status === 'missing') return ignoreSealedPush(req, res, sealed, pushedAt);
     if (written.status === 'stale') {
@@ -1079,8 +1088,7 @@ exports.upsertFromEagle = async (req, res) => {
         eagleId,
         isPublishedFrom: from ? from.isPublished : null,
         isPublishedTo: saved.isPublished,
-        // The action stays `document.push` — `document.delete` is the purge below, a different
-        // thing — so the flag is what separates a delete push from an ordinary one.
+        // The action is `document.push` either way, so this flag is what marks a delete push.
         isDeleted: saved.isDeleted
       }
     });
@@ -1158,7 +1166,7 @@ function ignoreSealedPush(req, res, current, pushedAt) {
 
 /**
  * A user delete flags the row and narrows it to staff; the row, chunks and file stay, and sync-out
- * narrows Eagle's copy. `?purge=true` is the sysadmin incident door (docs/takedown-runbook.md).
+ * narrows Eagle's copy. `?purge=true` is for incidents: /demi/runbooks/takedown/ "2. Purge the search index".
  */
 exports.deleteDocument = async (req, res) => {
   try {
@@ -1187,8 +1195,7 @@ exports.deleteDocument = async (req, res) => {
       });
     }
 
-    // After the cleanup, so the row records what actually happened. The stored file is never
-    // deleted by a request, and the row says so.
+    // After the cleanup, so the row records what happened. No request deletes the stored file.
     auditEvent(req, {
       action: 'document.delete', targetType: 'document', targetId: existing.id, projectId: existing.projectId,
       detail: { displayName: existing.displayName, removedChunks, removedFromSearch, removedChunksFromSearch, storedFileRetained }
@@ -1198,7 +1205,6 @@ exports.deleteDocument = async (req, res) => {
       message: 'Document deleted successfully',
       deleted: redactForAccess('documents', existing, access),
       removedChunks, removedChunksFromSearch, removedFromSearch,
-      // Stated in the response so it is obvious the file survives the record.
       storedFileRetained
     });
   } catch (err) {
@@ -1206,30 +1212,30 @@ exports.deleteDocument = async (req, res) => {
   }
 };
 
-/** The flag half of DELETE: Eagle-held rows answer 409, since eagle-api owns their delete. */
+/** The flag half of DELETE. An Eagle row is taken over, so sync-out narrows Eagle's copy too. */
 async function flagDeleted(req, res, existing, access) {
-  if (!ownedOutsideEagle(existing)) {
-    return res.status(409).json({ error: `Document ${existing.id} is held in Eagle; delete it through eagle-api.` });
-  }
   const written = await upsertGuarded(existing, () => documents.getById(access, existing.id, existing.projectId), (current) => {
     if (!current || current.isDeleted === true) return null;
     const now = new Date().toISOString();
     const read = documents.constrainToProject(current.read, documents.DELETED_CEILING);
+    const held = documents.levelHoldAfter(current, levelOfRead(read), null);
     return {
       ...current, isDeleted: true, read, ownRead: read, isPublished: read.includes('public'),
-      levelHeldAt: documents.levelHoldAfter(current, levelOfRead(read), null) ?? current.levelHeldAt,
-      deletedAt: now, deletedBy: req.user?.preferred_username || '', syncVersion: nextSyncVersion(current), updatedAt: now
+      levelHeldAt: held ?? current.levelHeldAt, ...(held && { levelHeldReason: null }),
+      deletedAt: now, deletedBy: req.user?.preferred_username || '', ...takeOverFields(current), updatedAt: now
     };
   });
   if (written.status === 'missing') return res.status(404).json({ error: 'Document not found' });
   if (written.status === 'conflict') return res.status(409).json({ error: 'The document changed while it was being deleted. Retry the delete.' });
-  const { saved } = written;
+  const { saved, owed } = written;
+  logTakeOver(written.existing);
   auditEvent(req, {
     action: 'document.delete', targetType: 'document', targetId: saved.id, projectId: saved.projectId,
     detail: { displayName: saved.displayName, flagged: true }
   });
   const aclFailure = await applyAcl(saved.id, saved.read, { isPublished: saved.isPublished, isDeleted: true });
   await syncOut.enqueueQuietly(saved, { kind: DOCUMENT });
+  await (owed ? propagateParentFields(saved) : settleAclWrite(saved));
   if (aclFailure) return res.status(500).json({ success: false, error: aclFailure });
   return res.json({ message: 'Document deleted', deleted: redactForAccess('documents', saved, access) });
 }
@@ -1285,14 +1291,24 @@ async function drainRequest(stream) {
   }
 }
 
+/** The 200 for an outcome recorded on the row with no chunk written; the host settles it. */
+function answerRecordedError(res, doc) {
+  return res.json({ id: doc.id, chunks: 0, recordedError: true });
+}
+
+async function refuseEmptyResult(req, res, ingest, doc, provenance) {
+  await recordEmptyResult(req, ingest, doc, provenance);
+  return answerRecordedError(res, doc);
+}
+
 /**
  * NDJSON ingest, POST /documents/:id/chunks: line 1 `{"extraction": {...}}`, then one JSON-encoded
  * markdown block per line. Holds one batch, not the document; a failed batch leaves it on the work list.
  */
-async function ingestChunksStreaming(req, res, doc, ingest) {
+async function ingestChunksStreaming(req, res, doc, ingest, force) {
   const readline = require('readline');
 
-  const read = Array.isArray(doc.read) && doc.read.length > 0 ? doc.read : readForLevel(2);
+  const read = chunkReadOf(doc);
   // Created only once the page-marker question is settled — see `held` and `feed`.
   let acc = null;
   // Blocks held until the first page marker or end of stream; no size cap, since a missed marker
@@ -1310,9 +1326,6 @@ async function ingestChunksStreaming(req, res, doc, ingest) {
   // The values stamped onto the chunks, from the freshest read of the row this stream has done,
   // carrying the token that says how new they are.
   let parentFields = chunks.parentStampFieldsOf(doc, parentStampedAt(doc, startedAt));
-  // Whether those values ever changed mid-stream. A move and a move back leaves the batches
-  // between them wrong while both ends agree, so the end-of-ingest comparison cannot see it.
-  let parentFieldsMoved = false;
   let flushed = 0;
 
   // Flushes INSIDE the loop: one block can be megabytes and emit thousands of chunks. Returns an
@@ -1382,6 +1395,7 @@ async function ingestChunksStreaming(req, res, doc, ingest) {
     if (batch.length === 0) return null;
     const sending = batch;
     batch = [];
+    ingest.written = true;
     const result = await chunks.upsertBatch(systemAccess(), doc.id, sending,
       { indexed: aiSearch.indexedChunkIds, healBudget });
     if (result && result.failed) {
@@ -1399,9 +1413,9 @@ async function ingestChunksStreaming(req, res, doc, ingest) {
     try {
       const current = await documents.getById(systemAccess(), doc.id, doc.projectId);
       if (!current) return;
-      // Against what this stream has been STAMPING, not against the snapshot: that is what makes
-      // a move and a move back two latched changes rather than none.
-      if (chunks.parentFieldsChanged(parentFields, current)) parentFieldsMoved = true;
+      // Against what this stream has been STAMPING, not the snapshot: after a move and a move back
+      // both ends agree, but the batches between them are wrong.
+      if (chunks.parentFieldsChanged(parentFields, current)) ingest.moved = true;
       parentFields = chunks.parentStampFieldsOf(current, parentStampedAt(current, startedAt));
     } catch (err) {
       logger.warn('[Document Controller] parent fields could not be refreshed mid-ingest', {
@@ -1483,6 +1497,7 @@ async function ingestChunksStreaming(req, res, doc, ingest) {
   if (tailErr) return failWrite(tailErr);
   const err = await flush();
   if (err) return failWrite(err);
+  if (keepIds.length === 0 && !force) return refuseEmptyResult(req, res, ingest, doc, provenance);
 
   // A re-extraction with fewer chunks leaves orphans that AI Search never sees deleted. A chunk the
   // index keeps stays in Cosmos and fails the request, so the retry finds it.
@@ -1504,10 +1519,6 @@ async function ingestChunksStreaming(req, res, doc, ingest) {
     ...(provenance ? { extraction: provenance } : {})
   }, { contentPageCount: keepIds.length });
 
-  // Minutes of batches were stamped from `doc` and from the mid-stream refreshes; this is where
-  // anything that moved meanwhile is put back on the reconcile line.
-  await reStampParentFieldDrift(doc, { moved: parentFieldsMoved });
-
   // One row per document, never per chunk. Repeated in the JSON path, since the caller cannot tell
   // a completed stream from a 500 by the `res` it gets back.
   auditEvent(req, {
@@ -1518,8 +1529,7 @@ async function ingestChunksStreaming(req, res, doc, ingest) {
     detail: { chunks: keepIds.length, streamed: true }
   });
 
-  return res.json({ id: doc.id, chunks: keepIds.length, extraction: provenance || null,
-    streamed: true });
+  return res.json({ id: doc.id, chunks: keepIds.length, extraction: provenance || null, streamed: true });
 }
 
 /**
@@ -1529,7 +1539,7 @@ async function ingestChunksStreaming(req, res, doc, ingest) {
 exports.ingestChunks = async (req, res) => {
   let doc;
   let streaming = false;
-  const ingest = { recorded: false };
+  const ingest = { recorded: false, written: false, moved: false };
   try {
     const access = resolveAccess(req);
     doc = await documents.getById(access, req.params.id, req.query.project);
@@ -1561,42 +1571,21 @@ exports.ingestChunks = async (req, res) => {
     }
 
     if (streaming) {
-      return await ingestChunksStreaming(req, res, doc, ingest);
+      return await ingestChunksStreaming(req, res, doc, ingest, force);
     }
 
     const provenance = sanitizeExtraction(extraction);
 
-    // A failed extraction is recorded, with its provenance, so --retry-failed can find it and see
-    // which path failed.
     if (error) {
-      await documents.patchExtraction(doc.id, doc.projectId, {
-        contentExtracted: true,
-        contentExtractedAt: new Date().toISOString(),
-        contentPageCount: 0,
-        contentExtractionError: String(error).slice(0, 500),
-        extractionMethod: 'docling',
-        ...(provenance ? { extraction: provenance } : {})
-      });
-      ingest.recorded = true;
-      // Audited: it answers 200 and leaves the document extracted with no text. `outcome` is the
-      // reported extraction's, not the request's.
-      auditEvent(req, {
-        action: 'document.ingest',
-        outcome: 'failure',
-        targetType: 'document',
-        targetId: doc.id,
-        projectId: doc.projectId,
-        detail: { chunks: 0, recordedError: true, streamed: false }
-      });
-
-      return res.json({ id: doc.id, chunks: 0, recordedError: true });
+      await recordReportedError(req, ingest, doc, error, provenance);
+      return answerRecordedError(res, doc);
     }
 
     if (typeof markdown !== 'string') {
-      return rejectBadRequest(req, res, doc, 'markdown (string) or error (string) is required');
+      return await rejectBadRequest(req, res, doc, 'markdown (string) or error (string) is required');
     }
 
-    const read = Array.isArray(doc.read) && doc.read.length > 0 ? doc.read : readForLevel(2);
+    const read = chunkReadOf(doc);
     const startedAt = new Date().toISOString();
     const parentFields = chunks.parentStampFieldsOf(doc, parentStampedAt(doc, startedAt));
 
@@ -1606,8 +1595,7 @@ exports.ingestChunks = async (req, res) => {
     const items = chunkMarkdown(markdown).map(({ pageNumber, chunkIndex, content }) => ({
       id: chunks.chunkId(doc.id, pageNumber, chunkIndex),
       documentId: String(doc.id),
-      // The parent's filter columns, `projectId` among them, repeated on the chunk — see
-      // chunks.CHUNK_PARENT_FIELDS — with the stamp that says how new they are.
+      // chunks.CHUNK_PARENT_FIELDS, `projectId` among them, with the stamp that says how new they are.
       ...parentFields,
       pageNumber,
       // ABSENT, never false — see the streaming path.
@@ -1618,41 +1606,38 @@ exports.ingestChunks = async (req, res) => {
       extractedAt: new Date().toISOString()
     }));
 
+    // A broken OCR engine yields placeholders only; replacing with [] would delete good text.
+    if (items.length === 0 && !force) return await refuseEmptyResult(req, res, ingest, doc, provenance);
+
     if (items.length > config.maxChunksPerDocument) {
-      return rejectOverCap(req, res, doc, { chunks: items.length, streamed: false });
+      return await rejectOverCap(req, res, doc, { chunks: items.length, streamed: false });
     }
 
+    ingest.written = true;
     // systemAccess() so no hidden chunk is orphaned. `unindex` drops chunks from the index first;
     // `indexed` rewrites an unchanged chunk the index lost.
     const result = await chunks.replaceForDocument(systemAccess(), doc.id, items,
       { unindex: aiSearch.deleteChunksByIds, indexed: aiSearch.indexedChunkIds });
 
-    // bulkVerified REPORTS partial failure, it does not throw. Ignored, a document missing text would
-    // leave the work list; the 500 makes the host retry it whole.
+    // bulkVerified reports a partial failure, it does not throw. The 500 makes the host retry the document.
     if (result && chunks.onlyIndexKept(result)) {
       return failIndexDelete(req, res, doc, result.statusCounts);
     }
     if (result && result.failed) {
       const detail = `chunk write incomplete: ${result.failed} of ${items.length} failed ` +
         `(${JSON.stringify(result.statusCounts)})`;
-      return failIngest(req, res, doc, detail);
+      return await failIngest(req, res, doc, detail);
     }
 
-    // RU is the variable cost on a serverless account. `ru` includes retries, since a retried
-    // write is billed twice.
+    // `ru` includes retries, since a retried write is billed twice.
     logger.info(`[chunk-ingest] doc=${doc.id} chunks=${items.length} ` +
       `ru=${Math.round(result.requestCharge || 0)}`);
 
     await recordIngested(ingest, doc, {
       extractionMethod: 'docling',
-      // See the streaming path: `contentPageCount` counts chunks, `pageCount` counts pages.
       ...(pageNumbered ? { pageNumbered: true, pageCount: pageCountOf(markdown) } : {}),
       ...(provenance ? { extraction: provenance } : {})
     }, { contentPageCount: items.length });
-
-    // The chunks above were stamped from `doc`, read at the top of the request. A 63 MB markdown
-    // takes long enough to chunk and write that a re-type can land in between.
-    await reStampParentFieldDrift(doc);
 
     auditEvent(req, {
       action: 'document.ingest',
@@ -1671,6 +1656,8 @@ exports.ingestChunks = async (req, res) => {
     auditIngestFailure(req, doc, 'internal', 500, err);
     return serverError(res, err, 'document controller failed');
   } finally {
+    // A failed ingest too: its chunks carry `doc`'s `read` and fields, which can move during the write.
+    await reStampParentFieldDrift(doc, ingest);
     if (streaming) await drainRequest(req.stream);
   }
 };

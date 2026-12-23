@@ -9,23 +9,23 @@ Not scheduled. Added 2026-08-26.
   - keys minted by `POST /admin/api-keys` (registry, `GRANTABLE_ROLES`, `projectScope`, 90-day expiry)
   - Keycloak realm roles, and `project:<id>` roles for scope
   - `SECURE_ROLES`/`WRITE_ROLES` hardcoded in `helpers/access-sql.js`; field-level roles and levels
-    designed in `docs/rbac-architecture.md`
+    described in `/demi/access/attribute-level-access/` and
+    `/demi/decisions/adr-010-attribute-level-access-control/`
   - eagle-api's separate `INTERNAL_API_KEY`, which skips scope checks
-- **One engine for data sources with visible syncs.** Each source is bespoke: Track nightly
-  over its API (`sync-track-projects.js`) + `merge/project.js`, Eagle via seed (`seed-nosql.js`, on
-  demand) and push (`/eagle/*` routes), wildfire via `sync-wildfires.js` (manual POST), NRPTI via
-  `sync-nrpti.js` (test-only timer and CLI).
-  - No registry of sources, no last-run / row-count / error surface.
-  - NRPTI is the second enrichment source and stays bespoke until a third source or a status screen needs a registry.
-  - Target: a `sources` registry (name, kind, schedule, last run, counts, errors) + one runner that the existing scripts plug into, exposed on `/admin`. The wiki `Sources-and-Status` contract stands until then.
+- **One engine for data sources with visible syncs.** The shared runner exists: `src/sync-in/` holds
+  the list of sources, the checks before a write, the last-run record and the log line. CORE is the
+  only source on it.
+  - CORE on prod waits for Mines Digital Services (MDS) to release the Mineshare API there and issue a prod client. The token URL, API URL and client id are test constants in `src/sync-in/core.js` today, so prod needs them per environment.
+  - Still to move: NRPTI (`sync-nrpti.js`, after its first live run, so the move can be checked against it), wildfire (`sync-wildfires.js`, manual POST), Track (nightly, `sync-track-projects.js` + `merge/project.js`) and Eagle (`seed-nosql.js` on demand, and the `/eagle/*` push routes).
+  - Still to build: a status route and an `/admin` screen with each source's schedule, last run, counts and errors. The run records are in the `config` container as `sync-run-<source>`.
 - **Geo syncs as their own managed group.** Wildfire (DataBC WFS → `wildfires` + `sources.wildfire`),
   boundaries (checked-in GeoJSON → `boundaries`), the map's live DataBC layer. Same engine as
   above, geo-flavoured: bbox/centroid validation, `[lon, lat]` invariant, staleness shown on `/map`
   (`lastCalculatedAt` already rendered). Test-only until prod wants any enrichment.
-- **Key Vault as credential truth.** Today OpenShift `demi-app-secrets` / `demi-keycloak-admin` feed
-  Key Vault through `deploy-infra.sh` (ARM writes), because human logins hold no Key Vault data-plane
-  role (`demi-kv-prod` answers Forbidden). Target: Secrets Officer for the operators, secrets born in
-  Key Vault, scripts read Key Vault first. Folds into the key manager below.
+- **Key Vault as credential truth.** Today OpenShift `demi-app-secrets` / `demi-keycloak-admin` hold
+  the values and a person copies them into Key Vault from the devbox, because human logins hold no
+  Key Vault data-plane role (`demi-kv-prod` answers Forbidden). Target, part of the key manager
+  below: Secrets Officer for the operators, secrets born in Key Vault, scripts read Key Vault first.
 - **Key manager / rotator:** The hourly rotator (README, "Secret rotator") rotates the four edge
   and gateway secrets and renews the expiry of the other Key Vault secrets. Still hand-rotated
   across holders nothing records together: `ADMIN_API_KEY` (OpenShift `demi-app-secrets`, Key
@@ -44,7 +44,7 @@ Not scheduled. Added 2026-08-26.
   one. Caveats: ABAC/role assignment writes need a human; the SP must never get prod write
   without a separate decision; secret lifetime ≤ 2 years and belongs in the key manager above.
 - **Finish the project read shapes.** Both eagle-public lines now read every public record from
-  DEMI (wiki ADR-011), and the project page is built from `GET /projects/:id`, which also takes an
+  DEMI (`/demi/decisions/adr-011-public-read-surface/`), and the project page is built from `GET /projects/:id`, which also takes an
   Eagle `_id`. What is still open:
 
   1. The AI Search branch of `/search?dataset=Project` (any keyword or `and[_id]=` query) has no

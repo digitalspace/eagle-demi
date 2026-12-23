@@ -360,8 +360,8 @@ exports.createProject = async (req, res) => {
       return res.status(400).json({ error: 'trackProjectId must be an integer' });
     }
 
-    // Admission is level 1 (docs/rbac-architecture.md §1, "Default on admission is level 1"):
-    // nothing reaches level 2 or above by being created.
+    // A project created here starts at level 1
+    // (/demi/access/access-checks-and-credentials/ "Change a record's level").
     const read = readForLevel(1);
     const now = new Date().toISOString();
     const id = minted ? randomUUID() : String(trackProjectId);
@@ -462,7 +462,7 @@ exports.updateProject = async (req, res) => {
       if (LEGISLATION_KEY.test(key)) delete changes[key];
     }
 
-    // A field the caller cannot see is one they cannot set (docs/rbac-architecture.md §2 item 1).
+    // A field the caller cannot see they cannot set (/demi/access/attribute-level-access/ "Registered entities").
     // `vis` is refused at every level: the dial map is policy, set by its own route.
     const pinKeys = Object.fromEntries(Object.entries(pinBody).filter(([, value]) => value !== undefined));
     const refused = refusedWriteKeys('projects', { ...changes, ...pinKeys }, access, existing);
@@ -600,8 +600,8 @@ exports.updateProject = async (req, res) => {
 };
 
 /**
- * Move a project to a ladder level (docs/rbac-architecture.md §1). The only route that widens a
- * record, so every widening has an actor and an audit row.
+ * The only route that widens a project, so every widening has an actor and an audit row
+ * (/demi/access/access-checks-and-credentials/ "Change a record's level").
  */
 exports.setLevel = async (req, res) => {
   try {
@@ -626,9 +626,7 @@ exports.setLevel = async (req, res) => {
     }
 
     const existing = await projects.getById(access, req.params.id);
-    if (!existing) {
-      return res.status(404).json({ error: 'Project not found' });
-    }
+    if (!existing) return res.status(404).json({ error: 'Project not found' });
 
     const acl = { read: readForLevel(level), isPublished: level === 4 };
     // Same guard as the push path: a level move that replaced the item from this snapshot would
@@ -643,7 +641,7 @@ exports.setLevel = async (req, res) => {
         // Pulling a record back from public is incident response, not a routine correction.
         if (from === 4 && level < 4 && !access.roles.includes('sysadmin')) {
           return { status: 'refused', code: 403,
-            error: 'Only sysadmin may pull a record back from level 4. See docs/takedown-runbook.md.' };
+            error: 'Only sysadmin may pull a record back from level 4. See /demi/runbooks/takedown/ on the docs site.' };
         }
         if (current.isDeleted === true) return { status: 'refused', code: 409, error: 'Project is deleted' };
         // Per try: a reread after a lost race can find the project moved under a locked Act.
@@ -656,8 +654,9 @@ exports.setLevel = async (req, res) => {
         }
         // Eagle's level from the payload the last push stored; `null` when Eagle never sent one.
         const eagle = current.sources && current.sources.eagle;
-        const levelHeldAt = documents.levelHoldAfter(current, level,
-          eagle ? levelOfRead(resolveProjectAcl(eagle)) : null);
+        const levelHeldAt = documents.levelHoldAfter(current, level, eagle ? levelOfRead(resolveProjectAcl(eagle)) : null);
+        const now = new Date().toISOString();
+        const owner = await takeOver(current, now);
         // A switch rebuilds the row the way a push would, with the named block lifted to the top.
         const base = move.key
           ? keepSeal(stampPush(mergeEaglePush({ ...eagle, currentLegislationYear: move.key }, current,
@@ -665,19 +664,19 @@ exports.setLevel = async (req, res) => {
           : current;
         // An owned row's Eagle copy keeps Eagle's real year: sync-out must see the move, or its PUT
         // writes the new Act's values over Eagle's current block.
-        if (move.key && isDemiOwnedProject(current) && eagle) {
+        if (move.key && isDemiOwnedProject({ ...current, ...owner }) && eagle) {
           base.sources = { ...base.sources, eagle: { ...base.sources.eagle, currentLegislationYear: eagle.currentLegislationYear } };
         }
         const row = {
           ...base,
           ...acl,
           ...(levelHeldAt === undefined ? {} : { levelHeldAt }),
+          ...owner,
           id: current.id,
-          updatedAt: new Date().toISOString()
+          updatedAt: now
         };
         return {
-          status: 'saved',
-          from,
+          status: 'saved', replaced: current, from,
           switchedFrom: move.key
             ? (isDemiOwnedProject(current) ? current : eagle).currentLegislationYear || null
             : undefined,
@@ -692,7 +691,8 @@ exports.setLevel = async (req, res) => {
     if (written.status === 'missing') return res.status(404).json({ error: 'Project not found' });
     if (written.status === 'conflict') return writeConflict(res, 'project level change', req.params.id);
     if (written.status === 'refused') return res.status(written.code).json({ error: written.error });
-    const { saved, switchedFrom, from } = written;
+    const { saved, replaced, switchedFrom, from } = written;
+    noteTakeover(replaced, saved, 'PUT /projects/:id/level');
     const takedown = from === 4 && level < 4;
 
     // Before the cascade, which can 500: the row someone comes looking for is the visibility

@@ -124,6 +124,8 @@ function makeDeps(over = {}, counts = {}) {
     documents: {
       listSeededIds: async (access) => { assertSystem(access); return DOCUMENT_ROWS; },
       countSeededIds: async () => counts.documents ?? DOCUMENT_ROWS.length,
+      listOwnedCopies: async () => [],
+      countOwnedCopies: async () => 0,
       countParentFieldsPending: async (access) => {
         assertSystem(access);
         return counts.parentFieldsPending ?? 0;
@@ -281,30 +283,17 @@ test('aclMismatch', async (t) => {
   const RAW_STAFF = ['sysadmin', 'staff'];
   const underPublic = () => PUBLIC;
 
-  await t.test('a raw seed read at level 4 under a project is in step with the ladder', () => {
-    const rows = [{ id: 'a', read: RAW_PUBLIC, isPublished: true }];
-    assert.deepStrictEqual(aclMismatch(rows, byId, eagle(RAW_PUBLIC), underPublic), []);
-  });
-
-  await t.test('a raw staff-only read is in step with ladder level 2', () => {
-    const rows = [{ id: 'a', read: RAW_STAFF, isPublished: false }];
-    assert.deepStrictEqual(aclMismatch(rows, byId, eagle(RAW_STAFF), underPublic), []);
-  });
-
-  await t.test('a raw public row Eagle has since made private is a mismatch', () => {
-    const rows = [{ id: 'a', read: RAW_PUBLIC, isPublished: true }];
-    assert.deepStrictEqual(aclMismatch(rows, byId, eagle(RAW_STAFF), underPublic), ['a']);
-  });
-
-  await t.test('a raw private row Eagle has since published is a mismatch', () => {
-    const rows = [{ id: 'a', read: RAW_STAFF, isPublished: false }];
-    assert.deepStrictEqual(aclMismatch(rows, byId, eagle(RAW_PUBLIC), underPublic), ['a']);
-  });
-
-  await t.test('isPublished out of step on a raw-shape row is still a mismatch', () => {
-    const rows = [{ id: 'a', read: RAW_PUBLIC, isPublished: false }];
-    assert.deepStrictEqual(aclMismatch(rows, byId, eagle(RAW_PUBLIC), underPublic), ['a']);
-  });
+  for (const [name, read, isPublished, upstream, expected] of [
+    ['a raw seed read at level 4 under a project is in step with the ladder', RAW_PUBLIC, true, RAW_PUBLIC, []],
+    ['a raw staff-only read is in step with ladder level 2', RAW_STAFF, false, RAW_STAFF, []],
+    ['a raw public row Eagle has since made private is a mismatch', RAW_PUBLIC, true, RAW_STAFF, ['a']],
+    ['a raw private row Eagle has since published is a mismatch', RAW_STAFF, false, RAW_PUBLIC, ['a']],
+    ['isPublished out of step on a raw-shape row is still a mismatch', RAW_PUBLIC, false, RAW_PUBLIC, ['a']]
+  ]) {
+    await t.test(name, () => {
+      assert.deepStrictEqual(aclMismatch([{ id: 'a', read, isPublished }], byId, eagle(upstream), underPublic), expected);
+    });
+  }
 
   await t.test('two different level 1 reads are a mismatch', () => {
     const rows = [{ id: 'a', read: ['team'], isPublished: false }];
@@ -454,6 +443,21 @@ test('reconcile', async (t) => {
     assert.deepStrictEqual(summary.documents.unresolvedParent, ['D3']);
     assert.strictEqual(summary.drift, 5);
     assert.deepStrictEqual(summary.failures, []);
+  });
+
+  await t.test('a document DEMI owns is the copy of the Eagle id it names, and never ACL drift', async () => {
+    // D4 taken over (own id kept), D5 created in DEMI and sent out; D6 is still missing.
+    const owned = [{ id: 'D4', eagleId: 'D4', read: readForLevel(2), isPublished: false }, { id: 'demi-5', eagleId: 'D5' }];
+    const summary = await reconcile([], makeDeps({
+      sources: stubSources({ streamEagleDocuments: async (onPage) => onPage(EAGLE_DOCS.map(d => ({ ...d, read: PUBLIC }))) }),
+      documents: { ...makeDeps().documents, listOwnedCopies: async (access) => { assertSystem(access); return owned; },
+        countOwnedCopies: async () => 3 }
+    }));
+
+    assert.deepStrictEqual(summary.documents.eagleOnly, ['D6']);
+    assert.deepStrictEqual(summary.documents.unpublishedOrDeleted.map(r => r.id), ['D-gone']);
+    assert.ok(!summary.documents.aclMismatch.includes('D4'));
+    assert.match(summary.failures.join('\n'), /owned documents enumerated 2 rows but the container holds 3/);
   });
 
   await t.test('a deleted project gone from Eagle, and its documents, are retired, not drift', async () => {
@@ -741,24 +745,23 @@ test('reconcile', async (t) => {
       assert.match(report(summary), /misfiledParent \(mirrored, but stored under a parent.*\): 1 — CP-pn/);
     });
 
-  // A period the rule DOES place where it sits reports nothing, or every clean run would alert.
-  await t.test('a period under the notification partition is not misfiled', async () => {
-    const summary = await reconcile([], makeDeps({
-      sources: stubSources({}, {
-        ...EAGLE_BY_DATASET,
-        CommentPeriod: [{ _id: 'CP1', project: 'P1' }, { _id: 'CP-pn', project: 'N1' }]
-      }),
-      commentPeriods: {
-        listEveryByProject: async (projectId, access) => {
-          assertSystem(access);
-          return ({ ...PERIOD_ROWS, N1: [{ id: 'CP-pn', projectId: 'N1' }] })[projectId] || [];
-        }
-      }
-    }));
+  // A period the rule DOES place where it sits reports nothing, or every clean run would alert. Eagle names
+  // the notification N1 in both cases; one created in DEMI holds its periods under its own id.
+  for (const row of [{ id: 'N1' }, { id: 'n-demi', sourceSystem: 'demi', eagleId: 'N1' }]) {
+    await t.test(`a period under the notification partition ${row.id} is not misfiled`, async () => {
+      const periods = { ...PERIOD_ROWS, [row.id]: [{ id: 'CP-pn', projectId: row.id }] };
+      const summary = await reconcile([], makeDeps({
+        sources: stubSources({}, {
+          ...EAGLE_BY_DATASET, CommentPeriod: [{ _id: 'CP1', project: 'P1' }, { _id: 'CP-pn', project: 'N1' }]
+        }),
+        notifications: { ...makeDeps().notifications, listEvery: async () => [row] },
+        commentPeriods: { listEveryByProject: async projectId => periods[projectId] || [] }
+      }));
 
-    assert.deepStrictEqual(summary.commentPeriods.misfiledParent, []);
-    assert.strictEqual(summary.drift, 5);
-  });
+      assert.deepStrictEqual(summary.commentPeriods.misfiledParent, []);
+      assert.strictEqual(summary.drift, 5);
+    });
+  }
 
   await t.test('a period under a native project holding its Eagle id is not misfiled', async () => {
     const native = { id: '1234', eagleId: 'P2', sourceSystem: 'track', sources: {} };
@@ -1003,7 +1006,7 @@ test('the admission rule is seed-nosql\'s own', async (t) => {
     const { projects: registry } = buildRegistry(src.loadTrackProjects(), EAGLE_PROJECTS);
     // seed-nosql's own exported rule, over the registry seed-nosql builds. A copied rule in
     // reconcile-eagle.js disagreed with it on D6 and nothing caught it.
-    const { admit } = await documentAdmission(src, buildProjectIndex(registry));
+    const { admit } = await documentAdmission(src, buildProjectIndex(registry), makeDeps());
     const summary = await reconcile([], makeDeps());
 
     assert.strictEqual(admit('track-dangling'), '354', 'the dangling-guid class must resolve');
@@ -1018,7 +1021,7 @@ test('the admission rule is seed-nosql\'s own', async (t) => {
   await t.test('a Track project holding a notification id does not claim its children', async () => {
     const shadowTrack = [{ track_project_id: 353, name: 'Shadow', epic_guid: 'N1' }];
     const index = buildProjectIndex(buildRegistry(shadowTrack, EAGLE_PROJECTS).projects);
-    const { admit } = await documentAdmission(stubSources(), index);
+    const { admit } = await documentAdmission(stubSources(), index, makeDeps());
 
     assert.strictEqual(index.resolve('N1'), '353',
       'the registry does resolve it — that is what makes the precedence load-bearing');
@@ -1148,11 +1151,7 @@ function classDeps({ docs = [
       listWithEagleId: async () => projectRows,
       countWithEagleId: async () => projectRows.length
     },
-    documents: {
-      listSeededIds: async () => [],
-      countSeededIds: async () => 0,
-      countParentFieldsPending: async () => 0
-    },
+    documents: { ...makeDeps().documents, listSeededIds: async () => [], countSeededIds: async () => 0 },
     ...over
   });
 }

@@ -1,7 +1,7 @@
 # Data probe only, on a schedule rather than only at deploy time: a deploy gate cannot catch
 # the live index data going wrong under a release that already shipped.
 # Schema probe runs at deploy time only, not here: main's index files can be ahead of prod between releases.
-# Background: docs/runbook-search-outage.md.
+# Background: /demi/runbooks/search-outage/ "Fields null on every row".
 
 name: Probe production search data
 

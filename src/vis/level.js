@@ -15,7 +15,7 @@ const ROLE_LEVELS = {
   public: 4
 };
 
-/** No recognised role — the fail-closed level (docs/rbac-architecture.md §1, "Fail closed"). */
+/** No recognised role — the fail-closed level (/demi/access/attribute-level-access/ "Level"). */
 const ANONYMOUS_LEVEL = 4;
 
 /** Every level that exists. Anything else — `null`, a string, 7 — is invalid, not clamped. */

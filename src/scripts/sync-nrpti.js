@@ -99,6 +99,8 @@ async function sync(summary, live) {
   summary.projects = byProject.size;
   summary.staleSummaries = stale.length;
   if (!live) return summary;
+  // An empty 200 answer would otherwise clear every project's summary.
+  if (summary.linked === 0) throw new Error(`${TAG} nothing links to a project, so nothing was written or cleared`);
   for (const row of mineRows) await mines.upsert(row);
   for (const row of recordRows) await records.upsert(row);
   for (const [id, block] of byProject) await projectNrpti.patchSummary(id, block);

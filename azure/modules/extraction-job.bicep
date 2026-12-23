@@ -54,9 +54,11 @@ param appInsightsConnectionString string
 
 var environmentResourceName = 'demi-extract-env-${environmentName}'
 var identityName = 'demi-extract-identity-${environmentName}'
-var replicaTimeoutSeconds = 7200
+var replicaTimeoutSeconds = 14400
 // Longer than a replica may run, so a message is never handed to a second execution mid-run.
 var visibilityTimeoutSeconds = replicaTimeoutSeconds + 600
+// The job stops a document this early, leaving room for one NDJSON chunk post (900 s timeout) and exit.
+var budgetSeconds = replicaTimeoutSeconds - 1200
 var gpuProfileName = 'gpu-t4'
 var apiKeySecretRef = 'demi-api-key'
 
@@ -160,6 +162,17 @@ resource extractEnvironment 'Microsoft.App/managedEnvironments@2025-07-01' = {
     }
     publicNetworkAccess: 'Disabled'
     zoneRedundant: false
+    // Service defaults, stated so what-if shows no difference.
+    peerAuthentication: {
+      mtls: {
+        enabled: false
+      }
+    }
+    peerTrafficConfiguration: {
+      encryption: {
+        enabled: false
+      }
+    }
   }
 }
 
@@ -218,7 +231,7 @@ resource extractJob 'Microsoft.App/jobs@2025-07-01' = [for j in jobs: {
                 accountName: queueAccountName
                 queueName: j.queue
                 queueLength: '1'
-                // The default counts in-flight messages too, which would start empty executions for 2 hours.
+                // The default counts in-flight messages too, which would start empty executions while a message is in flight.
                 queueLengthStrategy: 'visibleonly'
               }
               identity: jobIdentity.id
@@ -268,6 +281,10 @@ resource extractJob 'Microsoft.App/jobs@2025-07-01' = [for j in jobs: {
             {
               name: 'EXTRACTION_VISIBILITY_SECONDS'
               value: string(visibilityTimeoutSeconds)
+            }
+            {
+              name: 'EXTRACTION_BUDGET_SECONDS'
+              value: string(budgetSeconds)
             }
             {
               name: 'APPLICATIONINSIGHTS_CONNECTION_STRING'

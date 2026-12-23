@@ -7,9 +7,9 @@
 
 const config = require('../config');
 const { logger } = require('../utils/logger');
-const { moveToQuarantine } = require('./blobs');
-const { applyScanResult, rejectUnscannable } = require('./handler');
-const { UPLOAD_LINK_SECONDS, MAX_SCAN_BYTES } = require('./decision');
+const { moveToQuarantine, readScan } = require('./blobs');
+const { applyScanResult, rejectUnscannable, objectKeyFor } = require('./handler');
+const { UPLOAD_LINK_SECONDS, monthBounds } = require('./decision');
 
 const HOUR_MS = 60 * 60 * 1000;
 const GIB = 1073741824;
@@ -18,19 +18,15 @@ const MAX_ROWS = 500;
 // host.json functionTimeout is 30 minutes; the timeout pass and month line need the rest.
 const RESULT_BUDGET_MS = 20 * 60 * 1000;
 const UPLOAD_GRACE_MS = (UPLOAD_LINK_SECONDS + 5 * 60) * 1000;
-const RESULT_TAG = 'malware scanning scan result';
-const TIME_TAG = 'malware scanning scan time';
+// An abandoned row's link stays valid; the extra hour covers ticks that ran late or failed.
+const LATE_UPLOAD_WINDOW_MS = UPLOAD_GRACE_MS + HOUR_MS;
+const NO_UPLOAD = 'no-upload';
 
 let resultKeyLogged = false;
 
 /** Log the current UTC calendar month's scanned bytes. Plain text: the alerts parse the message only. */
 async function logMonthToDate(store, now) {
-  const at = new Date(now);
-  // Date-only bounds: Defender writes 7 fraction digits, which sort below a `.000Z` bound.
-  const monthStart = (offset) =>
-    new Date(Date.UTC(at.getUTCFullYear(), at.getUTCMonth() + offset, 1)).toISOString().slice(0, 10);
-  const from = monthStart(0);
-  const to = monthStart(1);
+  const { from, to } = monthBounds(now);
   const scannedBytes = await store.scannedBytesBetween(from, to);
   const capBytes = config.intake.capGBPerMonth * GIB;
   logger.info(`[intake] month-to-date scannedBytes=${scannedBytes} capBytes=${capBytes}`);
@@ -42,17 +38,34 @@ function defaultDeps() {
   };
 }
 
+/**
+ * A release that copied the upload and then failed to settle leaves an object no row names. Only a
+ * row without `s3Key`: a key the row carries can name an object another row uses.
+ */
+async function removeUnreleasedCopy(row, nrs) {
+  if (row.s3Key) return;
+  const key = objectKeyFor(row);
+  try {
+    await nrs.removeObject(key);
+  } catch (err) {
+    logger.error('[intake] could not remove the copy of a rejected upload; no row names it', {
+      documentId: row.id, key, error: err.message, stack: err.stack
+    });
+  }
+}
+
+const rejectedFields = reason => ({ scanStatus: 'rejected', scanRejectReason: reason, read: [], isPublished: false });
+
 /** One settled row; a failure is counted and logged so the rest of the batch still runs. */
-async function sweepRow(row, { store, blobs }, summary) {
+async function sweepRow(row, { store, blobs, nrs }, summary) {
   try {
     const stat = await moveToQuarantine(blobs.quarantine(), row.id);
-    const reason = stat ? 'timeout' : 'no-upload';
-    const settled = await store.settle(row, {
-      scanStatus: 'rejected', scanRejectReason: reason, read: [], isPublished: false
-    });
+    const reason = stat ? 'timeout' : NO_UPLOAD;
+    const settled = await store.settle(row, rejectedFields(reason));
     if (!settled) return;
     summary[reason === 'timeout' ? 'timedOut' : 'noUpload'] += 1;
     if (stat) logger.warn('intake quarantined', { documentId: row.id, result: null, reason, moved: true });
+    await removeUnreleasedCopy(row, nrs);
   } catch (err) {
     summary.failed += 1;
     logger.error('[intake] sweep could not reject a pending upload', {
@@ -61,54 +74,70 @@ async function sweepRow(row, { store, blobs }, summary) {
   }
 }
 
-/** The tag named `name`, matched case-insensitively, as `{ key, value }`, or null. */
-function findTag(tags, name) {
-  const key = Object.keys(tags).find(k => k.toLowerCase() === name);
-  return key === undefined ? null : { key, value: tags[key] };
+/**
+ * Settle a pending row whose upload the client gave up on, as the sweep would once the link expires.
+ * A blob that did arrive is left to the scan. Answers `uploaded`, `abandoned` or `raced`.
+ */
+async function abandon(row, { store, blobs }) {
+  if (await blobs.quarantine().statObject(row.id)) return 'uploaded';
+  return (await store.settle(row, rejectedFields(NO_UPLOAD))) ? 'abandoned' : 'raced';
+}
+
+/** Quarantine a file that landed after its row was rejected as no-upload. The row stays rejected. */
+async function quarantineLateUploads({ store, blobs }, now) {
+  const since = new Date(now - LATE_UPLOAD_WINDOW_MS).toISOString();
+  const summary = { checked: 0, quarantined: 0, failed: 0 };
+  for (const row of await store.listNoUploadSince(since)) {
+    summary.checked += 1;
+    try {
+      if (!(await moveToQuarantine(blobs.quarantine(), row.id))) continue;
+      summary.quarantined += 1;
+      logger.warn('intake quarantined', { documentId: row.id, result: null, reason: NO_UPLOAD, moved: true });
+    } catch (err) {
+      summary.failed += 1;
+      logger.error('[intake] could not quarantine a late upload', {
+        documentId: row.id, error: err.message, stack: err.stack
+      });
+    }
+  }
+  return summary;
 }
 
 /** Read one pending row's scan result and apply it. Anything that throws leaves the row pending. */
 async function pollRow(row, deps, summary, now) {
   try {
     // The quarantine identity: the app identity cannot even stat a blob not yet tagged clean.
-    const client = deps.blobs.quarantine();
-    const stat = await client.statObject(row.id);
-    if (!stat) {
+    const scan = await readScan(deps.blobs.quarantine(), row.id);
+    if (scan.state === 'missing') {
       // An unparsable createdAt waits for the timeout pass rather than rejecting early.
       const linkExpired = now - Date.parse(row.createdAt) >= UPLOAD_GRACE_MS;
       if (linkExpired) await sweepRow(row, deps, summary);
       else summary.notUploaded += 1;
       return;
     }
-    if (stat.size > MAX_SCAN_BYTES) {
+    if (scan.state === 'too-large') {
       summary[await rejectUnscannable(row, 'too-large', deps)] += 1;
       return;
     }
-    const tags = await client.getTags(row.id);
-    const result = tags && findTag(tags, RESULT_TAG);
-    if (!result) {
+    if (scan.state === 'awaiting') {
       summary.awaiting += 1;
       return;
     }
     if (!resultKeyLogged) {
       resultKeyLogged = true;
-      logger.info('[intake] scan result tag key', { key: result.key });
+      // Names only, never values: shows the exact keys Defender writes, which its docs do not give.
+      logger.info('[intake] scan result tag key', { key: scan.result.key, keys: Object.keys(scan.tags) });
     }
-
-    const time = findTag(tags, TIME_TAG);
-    const scannedAt = Date.parse(time ? time.value : '');
-    const blobAt = stat.lastModified ? new Date(stat.lastModified).getTime() : NaN;
-    // A clean tag older than the bytes is for an overwritten upload; the new bytes get their own scan.
-    if (!(scannedAt >= blobAt)) {
+    if (scan.state === 'stale') {
       summary.awaiting += 1;
-      logger.warn(Number.isNaN(scannedAt) ? '[intake] scan time unreadable' : '[intake] scan older than blob', {
-        documentId: row.id, scanTime: time ? time.value : null, lastModified: stat.lastModified || null
+      logger.warn(scan.unreadable ? '[intake] scan time unreadable' : '[intake] scan older than blob', {
+        documentId: row.id, scanTime: scan.scanTime, lastModified: scan.stat.lastModified || null
       });
       return;
     }
 
     const outcome = await applyScanResult(row, {
-      result: result.value, scannedAt: new Date(now).toISOString(), eTag: stat.etag, malwareNames: []
+      result: scan.result.value, scannedAt: new Date(now).toISOString(), eTag: scan.stat.etag, malwareNames: []
     }, deps);
     summary[outcome] += 1;
   } catch (err) {
@@ -180,7 +209,8 @@ async function sweep(deps, now = Date.now(), clock = Date.now) {
   for (const row of rows) await sweepRow(row, resolved, summary);
   logger.info('intake sweep', { cutoff, ...summary });
   await logMonthToDate(resolved.store, now);
-  return { results, ...summary };
+  const late = await quarantineLateUploads(resolved, now);
+  return { results, ...summary, late };
 }
 
-module.exports = { sweep };
+module.exports = { sweep, abandon };
