@@ -20,7 +20,8 @@ const USER_SEARCH_MAX = 2000;
 const CHILDREN_MAX = 100;
 // Short, so a membership change made outside DEMI shows within a minute.
 const MEMBERS_CACHE_MS = 60 * 1000;
-// How long a person removed from a group can keep what the group let them see.
+// A person removed from a group can still pass view checks for this long. A tile link GET /map/layers
+// gives them in that time works for 60 minutes (READ_LINK_SECONDS in src/map/tile-grants.js).
 const USER_GROUPS_CACHE_MS = 60 * 1000;
 
 // Keycloak mints user and group ids as UUIDs. encodeURIComponent leaves '.' and '..' alone, so the
@@ -143,7 +144,10 @@ function createKeycloakAdmin({ fetch = (...args) => globalThis.fetch(...args), n
   /** `userGroups` kept 60 s per user, for what a person may view. A check that guards a write or a grant uses `userGroups`. */
   const recentUserGroups = async sub => cached(`user-groups:${sub}`, () => userGroups(sub), USER_GROUPS_CACHE_MS);
 
-  /** Drops the user's kept groups; call it after adding them to a group or removing them from one. */
+  /**
+   * Call after adding the user to a group or removing them from one. Drops their kept groups on this instance
+   * only, and a read already under way can still store the old groups for up to 60 s.
+   */
   const forgetUserGroups = (sub) => { cache.delete(`user-groups:${sub}`); };
 
   /** A top-level app group with `subGroups` holding its children with attributes; cached 300 s. A missing group rejects with status 404. */
