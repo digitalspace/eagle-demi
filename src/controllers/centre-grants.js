@@ -16,7 +16,8 @@ const accessRequests = require('../repositories/access-requests');
 const audit = require('../utils/audit');
 const { personName, actorDetail, targetDetail, failureDetail } = require('../centre/audit-people');
 const { sendError } = require('../helpers/response');
-const { logRefusal } = require('../middleware/centre-auth');
+const { auditRefusal } = require('../centre/refusal');
+const { overWriteLimit, WINDOW_SECONDS } = require('../centre/rate-limit');
 const { keycloakFailed, appGroupOrNull, userIdOf, isCentreUser, isPlainObject } = require('./centre');
 const { logger } = require('../utils/logger');
 
@@ -32,17 +33,29 @@ const OWN_CENTRE = 'You cannot revoke your own EPIC.centre access.';
 const DECIDED = 'This access request has already been handled.';
 const NO_REQUEST = 'Access request not found.';
 const CONCURRENT = 'Another change to this user\'s access ran at the same time. Check their access and try again.';
+const TOO_MANY = 'Too many access changes. Try again in a minute.';
 
 const callerOf = req => String(req.user.sub).toLowerCase();
+
+/** Load shedding, not a refusal: nothing was attempted, so there is no action to record. */
+function tooManyWrites(req, res, route, sub) {
+  logger.warn(`[demi-api] centre ${route} write limited sub=${sub}`);
+  res.setHeader('Retry-After', WINDOW_SECONDS);
+  return sendError(res, TOO_MANY, 429);
+}
 // Both id shapes (`pending:<app>:<user>` and a uuid) fit; Cosmos refuses '/', '\', '#' and '?' in an id.
 const isRequestId = value => typeof value === 'string' && /^[\w:-]{1,200}$/.test(value);
 // Keycloak paths start with '/'; any group below the app group is one of its subgroups, the app group itself is not.
 const inApp = (app, group) => String(group.path || '').replace(/^\//, '').startsWith(`${app.group}/`);
 
-function refuse(res, route, sub, reason, message = REFUSED) {
-  logRefusal(route, { sub }, reason);
+/** `event` names the action that was refused; without one the refusal is logged but not audited. */
+function refuse(req, res, route, sub, reason, event = {}, message = REFUSED) {
+  auditRefusal(req, { route, sub, reason, ...event });
   return sendError(res, message, 403);
 }
+
+/** The audit shape of a refused action against a user, so the row sits beside the successful ones. */
+const userEvent = (action, targetId, detail) => ({ action, targetType: 'user', targetId, detail });
 
 /** True when the change is to another user in the app that holds the DST admin group. */
 const guardsDstAdmin = (sub, userId, app) => userId !== sub && inApp(app, { path: DST_ADMIN_PATH });
@@ -211,12 +224,14 @@ exports.grantAccess = async (req, res) => {
   const sub = callerOf(req);
   const input = grantInput(req.params, req.body);
   if (input.error) return sendError(res, input.error, 400);
+  if (overWriteLimit(sub)) return tooManyWrites(req, res, 'grant', sub);
   const { userId, app, groupName, accessRequestId } = input;
 
   try {
+    const grantEvent = userEvent('centre.access.grant', userId, { appName: app.name, groupName });
     const groups = await keycloakAdmin.userGroups(sub);
     if (!canAdminApp(groups, app.name, { grant: true })) {
-      return refuse(res, 'grant', sub, refusalReason(groups, app.name, { grant: true }));
+      return refuse(req, res, 'grant', sub, refusalReason(groups, app.name, { grant: true }), grantEvent);
     }
     const actor = actorDetail(sub);
 
@@ -225,13 +240,13 @@ exports.grantAccess = async (req, res) => {
     if (!(appGroup.subGroups || []).some(group => group.name === groupName)) return sendError(res, 'Unknown access level.', 400);
     const level = grantableLevels(appGroup).find(candidate => candidate.groupName === groupName);
     // Covers hidden and unnamed subgroups alike: anything the access-levels list leaves out.
-    if (!level) return refuse(res, 'grant', sub, 'hidden-group');
+    if (!level) return refuse(req, res, 'grant', sub, 'hidden-group', grantEvent);
 
     const user = await targetUser(userId);
     if (!user) return sendError(res, 'User not found.', 404);
     // Before the request is decided and before any Keycloak write or mail.
     if (await demotesOtherDstAdmin(sub, userId, app, level.id)) {
-      return refuse(res, 'grant', sub, 'target-dst-admin', OTHER_DST_ADMIN);
+      return refuse(req, res, 'grant', sub, 'target-dst-admin', grantEvent, OTHER_DST_ADMIN);
     }
 
     let request = null;
@@ -261,16 +276,18 @@ exports.revokeAccess = async (req, res) => {
   if (!userId) return sendError(res, 'The user id is not valid.', 400);
   const app = MANAGED_APPS.get(req.params.appName);
   if (!app) return sendError(res, 'Unknown application.', 400);
+  if (overWriteLimit(sub)) return tooManyWrites(req, res, 'revoke', sub);
 
   try {
+    const revokeEvent = userEvent('centre.access.revoke', userId, { appName: app.name });
     const groups = await keycloakAdmin.userGroups(sub);
-    if (!canAdminApp(groups, app.name)) return refuse(res, 'revoke', sub, refusalReason(groups, app.name));
-    if (userId === sub && app.name === 'epic_centre') return refuse(res, 'revoke', sub, 'self-revoke-centre', OWN_CENTRE);
+    if (!canAdminApp(groups, app.name)) return refuse(req, res, 'revoke', sub, refusalReason(groups, app.name), revokeEvent);
+    if (userId === sub && app.name === 'epic_centre') return refuse(req, res, 'revoke', sub, 'self-revoke-centre', revokeEvent, OWN_CENTRE);
     const actor = actorDetail(sub);
 
     const user = await targetUser(userId);
     if (!user) return sendError(res, 'User not found.', 404);
-    if (await demotesOtherDstAdmin(sub, userId, app)) return refuse(res, 'revoke', sub, 'target-dst-admin', OTHER_DST_ADMIN);
+    if (await demotesOtherDstAdmin(sub, userId, app)) return refuse(req, res, 'revoke', sub, 'target-dst-admin', revokeEvent, OTHER_DST_ADMIN);
 
     const event = { action: 'centre.access.revoke', targetType: 'user', targetId: userId, detail: { appName: app.name, ...targetDetail(user) } };
     await audited(req, event, actor, async (detail) => {
@@ -299,7 +316,7 @@ exports.listAccessRequests = async (req, res) => {
 
   try {
     const groups = await keycloakAdmin.userGroups(sub);
-    if (!isAnyAdmin(groups)) return refuse(res, 'access-requests', sub, 'not-admin');
+    if (!isAnyAdmin(groups)) return refuse(req, res, 'access-requests', sub, 'not-admin');
 
     const rows = isDstAdmin(groups)
       ? await accessRequests.list({ status, userId })
@@ -320,14 +337,16 @@ exports.rejectAccessRequest = async (req, res) => {
   if (!isRequestId(id)) return sendError(res, 'The access request id is not valid.', 400);
 
   try {
+    const rejectEvent = detail => ({ action: 'centre.access-request.reject', targetType: 'accessRequest', targetId: id, detail });
     const groups = await keycloakAdmin.userGroups(sub);
-    if (!isAnyAdmin(groups)) return refuse(res, 'reject', sub, 'not-admin');
+    if (!isAnyAdmin(groups)) return refuse(req, res, 'reject', sub, 'not-admin', rejectEvent({}));
 
     const request = await accessRequests.findById(id);
     if (!request) return sendError(res, NO_REQUEST, 404);
-    // Same answer as a missing id, so an admin of one app cannot probe another app's requests.
+    // Same answer as a missing id, so an admin of one app cannot probe another app's requests. The
+    // audit row is written anyway: the probe is what the trail is for, the 404 is only what it tells the caller.
     if (!canAdminApp(groups, request.appName)) {
-      logRefusal('reject', { sub }, 'other-app');
+      auditRefusal(req, { route: 'reject', sub, reason: 'other-app', ...rejectEvent({ appName: request.appName, userId: request.userId }) });
       return sendError(res, NO_REQUEST, 404);
     }
     if (request.status !== STATUS.PENDING) return sendError(res, DECIDED, 409);

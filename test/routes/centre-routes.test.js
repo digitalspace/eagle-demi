@@ -59,20 +59,35 @@ const CENTRE_ROUTES = [
 const CENTRE_PATHS = CENTRE_ROUTES.map(([, path]) => path);
 
 /** The route table as built with `enabled`; config is read once, when routes.js loads. */
-function tableWith(enabled) {
-  const saved = config.centreEnabled;
+// An enabled slice needs an audit destination or the table refuses to build; `dcr: false` is that deploy.
+function tableWith(enabled, { dcr = true } = {}) {
+  const saved = {
+    centreEnabled: config.centreEnabled,
+    auditDcrEndpoint: config.auditDcrEndpoint,
+    auditDcrImmutableId: config.auditDcrImmutableId
+  };
   config.centreEnabled = enabled;
+  config.auditDcrEndpoint = dcr ? 'https://dcr-test.canadacentral-1.ingest.monitor.azure.com' : '';
+  config.auditDcrImmutableId = dcr ? 'dcr-testimmutableid' : '';
   delete require.cache[ROUTES_PATH];
   try {
     return require(ROUTES_PATH);
   } finally {
-    config.centreEnabled = saved;
+    Object.assign(config, saved);
     delete require.cache[ROUTES_PATH];
   }
 }
 
 test('with DEMI_CENTRE_ENABLED unset the centre routes are absent from the table', () => {
   assert.deepEqual(tableWith(false).filter(r => CENTRE_PATHS.includes(r.path)), []);
+});
+
+test('the centre routes do not mount at all without an audit destination', () => {
+  // Enabled with no DCR, the slice would serve every grant, revoke and disable and discard the whole
+  // trail, and /centre/access-log would answer an empty list. No route is worth having on those terms.
+  assert.throws(() => tableWith(true, { dcr: false }), /DEMI_CENTRE_ENABLED is true/);
+  // And the slice is still off without the flag, destination or not.
+  assert.deepEqual(tableWith(false, { dcr: false }).filter(r => CENTRE_PATHS.includes(r.path)), []);
 });
 
 for (const [method, , url] of CENTRE_ROUTES) {

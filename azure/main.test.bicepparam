@@ -95,6 +95,11 @@ param optionalSecretNames = [
   'extraction-job-api-key'
   // The Keycloak client secret the CORE mines sync uses; see coreSyncSchedule below.
   'core-client-secret'
+  // The two eagle-centre Keycloak clients, demi-centre-read and demi-centre-manage; see the
+  // eagle-centre section below. Both are regenerated at Keycloak by hand, never by secret-rotator,
+  // so both carry the tag `rotation: manual` in the vault - see docs/centre-keycloak-clients.md.
+  'centre-kc-read-secret'
+  'centre-kc-manage-secret'
 ]
 
 // The namespaces demi-secret-sync-test owns. Both nonprod namespaces, and prod is deliberately not

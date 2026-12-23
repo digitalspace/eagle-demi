@@ -10,7 +10,7 @@ const inventory = require('../repositories/service-inventory');
 const { capabilities, centreClientRoles } = require('../centre/access-model');
 const { certificateStatus, isPlatformManaged } = require('../centre/cert-status');
 const { readCertificate } = require('../centre/tls-check');
-const { logRefusal } = require('../middleware/centre-auth');
+const { auditRefusal } = require('../centre/refusal');
 const { serverError } = require('../helpers/response');
 const { raced } = require('../helpers/etag-write');
 const { auditEvent } = require('../utils/audit');
@@ -22,6 +22,15 @@ const URL_MAX = 500;
 const COMMENTS_MAX = 2000;
 
 const fail = (res, status, error) => res.status(status).json({ error });
+
+// The target each write names, so a refused row carries the same TargetType as the successful one.
+const TARGET_TYPES = {
+  'centre.url.create': 'applicationUrl',
+  'centre.url.update': 'applicationUrl',
+  'centre.url.delete': 'applicationUrl',
+  'centre.cert.renewal': 'sslCertificate',
+  'centre.cert.check': 'sslCertificate'
+};
 
 const urlView = row => ({
   id: row.id,
@@ -108,17 +117,17 @@ function checkLimiter(clock) {
 function createInventoryController({ readCert = readCertificate, clock = () => Date.now() } = {}) {
   const takeCheck = checkLimiter(clock);
 
-  /** Answers the refusal and returns false unless the caller holds `capability`. */
-  function permitted(req, res, route, capability) {
+  /** False unless the caller holds `capability`. `action` names the refused write; a read has none. */
+  function permitted(req, res, route, capability, action) {
     if (capabilities([], centreClientRoles(req.user)).includes(capability)) return true;
-    logRefusal(route, req.user, 'role');
+    auditRefusal(req, { route, reason: 'role', action, targetType: action ? TARGET_TYPES[action] : 'user', targetId: (req.params || {}).id || '' });
     fail(res, 403, 'Forbidden.');
     return false;
   }
 
-  const handler = (route, capability, run) => async (req, res) => {
+  const handler = (route, capability, run, action) => async (req, res) => {
     try {
-      if (!permitted(req, res, route, capability)) return res;
+      if (!permitted(req, res, route, capability, action)) return res;
       return await run(req, res, String(req.user.sub));
     } catch (err) {
       if (raced(err)) return fail(res, 409, 'This row was changed by someone else. Reload and try again.');
@@ -151,7 +160,7 @@ function createInventoryController({ readCert = readCertificate, clock = () => D
     }
     auditEvent(req, { action: 'centre.url.create', targetType: 'applicationUrl', targetId: row.id, detail: { appName: name, environment: env } });
     return res.status(201).json(urlView(row));
-  });
+  }, 'centre.url.create');
 
   const updateUrl = handler('application-urls', 'ssl-edit', async (req, res, sub) => {
     const url = webUrl((req.body || {}).url);
@@ -161,7 +170,7 @@ function createInventoryController({ readCert = readCertificate, clock = () => D
     const saved = await inventory.updateUrl(row, url, sub);
     auditEvent(req, { action: 'centre.url.update', targetType: 'applicationUrl', targetId: row.id, detail: { certificateId: saved.certificateId } });
     return res.json(urlView(saved));
-  });
+  }, 'centre.url.update');
 
   const deleteUrl = handler('application-urls', 'ssl-edit', async (req, res, sub) => {
     const row = await inventory.getActiveUrl(req.params.id);
@@ -169,7 +178,7 @@ function createInventoryController({ readCert = readCertificate, clock = () => D
     await inventory.deactivateUrl(row, sub);
     auditEvent(req, { action: 'centre.url.delete', targetType: 'applicationUrl', targetId: row.id });
     return res.status(204).send('');
-  });
+  }, 'centre.url.delete');
 
   const listCertificates = handler('ssl-certificates', 'ssl-view', async (req, res) =>
     res.json((await inventory.listCertificatesInUse()).map(certView)));
@@ -184,7 +193,7 @@ function createInventoryController({ readCert = readCertificate, clock = () => D
     const saved = await inventory.save({ ...cert, ...fields, updatedAt: new Date().toISOString(), updatedBy: sub });
     auditEvent(req, { action: 'centre.cert.renewal', targetType: 'sslCertificate', targetId: cert.id, detail: { fields: Object.keys(fields), renewalStatus: saved.renewalStatus } });
     return res.json(certView(saved));
-  });
+  }, 'centre.cert.renewal');
 
   // Sends no mail; the timer job owns notices.
   const checkCertificate = handler('ssl-certificates', 'ssl-edit', async (req, res, sub) => {
@@ -198,7 +207,7 @@ function createInventoryController({ readCert = readCertificate, clock = () => D
     const view = certView(saved);
     auditEvent(req, { action: 'centre.cert.check', targetType: 'sslCertificate', targetId: cert.id, detail: { status: view.status } });
     return res.json(view);
-  });
+  }, 'centre.cert.check');
 
   return { listUrls, createUrl, updateUrl, deleteUrl, listCertificates, updateRenewal, checkCertificate };
 }

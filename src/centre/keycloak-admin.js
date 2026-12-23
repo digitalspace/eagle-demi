@@ -8,6 +8,7 @@
 const config = require('../config');
 const { centre } = require('./settings');
 const { clientCredentialsToken } = require('../services/keycloak-client-token');
+const { missingGrant } = require('./keycloak-grants');
 const { logger } = require('../utils/logger');
 
 const CACHE_MS = 300 * 1000;
@@ -107,6 +108,10 @@ function createKeycloakAdmin({ fetch = (...args) => globalThis.fetch(...args), n
     // The realm can end a cached token early; mint once more, then a 401 is real.
     if (res.status === 401) res = await send(true);
     if (allow404 && res.status === 404) return null;
+    // A 403 here is the realm refusing the service account, never the caller: the caller's own
+    // authorization was settled before this call. Naming the grant turns an opaque 403 into the one
+    // thing it can be - see src/centre/keycloak-grants.js.
+    if (res.status === 403) throw failure(op, 403, missingGrant(kind));
     if (!res.ok) throw failure(op, res.status);
     return res.status === 204 ? null : res.json();
   }

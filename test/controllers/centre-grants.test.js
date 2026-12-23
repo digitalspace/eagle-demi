@@ -10,6 +10,7 @@ const keycloakManage = require('../../src/centre/keycloak-manage');
 const mail = require('../../src/centre/mail');
 const accessRequests = require('../../src/repositories/access-requests');
 const audit = require('../../src/utils/audit');
+const rateLimit = require('../../src/centre/rate-limit');
 const { logger } = require('../../src/utils/logger');
 const { mockRes } = require('../helpers/mock-res');
 const { captureFetch } = require('../helpers/capture-fetch');
@@ -74,6 +75,8 @@ function setup(t, {
     DEMI_CENTRE_MAIL: 'true',
     ...env
   });
+  // Process-wide windows: without this each case inherits the previous one's count.
+  rateLimit.overWriteLimit.reset();
   const members = new Map([
     [TRACK_ADMIN, [G.track, G.trackAdmin]],
     [PUBLIC_ADMIN, [G.publicAdmin]],

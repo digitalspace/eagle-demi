@@ -690,8 +690,14 @@ var coreClientSecretUri = contains(optionalSecretNames, 'core-client-secret')
 var edgeBanPolicySecretUri = contains(optionalSecretNames, 'edge-ban-policy')
   ? '${secretUriBase}edge-ban-policy'
   : ''
-var centreKcReadSecretUri = empty(centreKcReadClientId) ? '' : '${secretUriBase}centre-kc-read-secret'
-var centreKcManageSecretUri = empty(centreKcManageClientId) ? '' : '${secretUriBase}centre-kc-manage-secret'
+// The client id is still the switch - empty id, empty URI, empty app setting - and the name has to be
+// in optionalSecretNames as well, so preflight has checked the secret exists before a deploy wires it.
+var centreKcReadSecretUri = empty(centreKcReadClientId)
+  ? ''
+  : (deployFoundation ? keyVault!.outputs.centreKcReadSecretUri : (contains(optionalSecretNames, 'centre-kc-read-secret') ? '${secretUriBase}centre-kc-read-secret' : ''))
+var centreKcManageSecretUri = empty(centreKcManageClientId)
+  ? ''
+  : (deployFoundation ? keyVault!.outputs.centreKcManageSecretUri : (contains(optionalSecretNames, 'centre-kc-manage-secret') ? '${secretUriBase}centre-kc-manage-secret' : ''))
 // Plain URI, not a reference: the checker reads it and its -standby twin from the vault itself.
 var apimGatewaySecretUri = deployApim ? '${secretUriBase}${apimGatewaySecretName}' : ''
 
