@@ -34,7 +34,7 @@
     "node": ">=24.15.0 <25.0.0"
   },
   "dependencies": {
-    "@azure/cosmos": "^4.10.3",
+    "@azure/cosmos": "^4.10.4",
     "@azure/functions": "^4.17.1",
     "@azure/identity": "^4.14.1",
     "@azure/monitor-opentelemetry": "^1.21.0",
@@ -50,7 +50,7 @@
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
-    "eslint": "^10.16.0",
+    "eslint": "^10.17.0",
     "exceljs": "4.4.0",
     "globals": "^17.15.0"
   }
