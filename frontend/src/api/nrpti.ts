@@ -121,7 +121,7 @@ export interface NrptiMine {
   permitNumber: string | null;
 }
 
-interface NrptiDocument {
+export interface NrptiDocument {
   id: string;
   fileName: string;
   url: string;

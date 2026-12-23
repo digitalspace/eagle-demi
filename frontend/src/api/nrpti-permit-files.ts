@@ -1,13 +1,19 @@
 import { useQuery } from '@tanstack/react-query';
 import { trackException } from '../telemetry';
-import { MINE_DATASET, publicDocuments, search, text, toDocument, uniqueById, type Row } from './nrpti';
+import {
+  MINE_DATASET,
+  publicDocuments,
+  search,
+  text,
+  toDocument,
+  uniqueById,
+  type NrptiDocument,
+  type Row,
+} from './nrpti';
 import { isAbortError } from './search';
 
 /** One public NRPTI file. `issuedOn` is date-only (YYYY-MM-DD), or null. */
-export interface PermitFile {
-  id: string;
-  fileName: string;
-  url: string;
+export interface PermitFile extends NrptiDocument {
   issuedOn: string | null;
 }
 
