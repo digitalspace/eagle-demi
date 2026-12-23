@@ -599,6 +599,10 @@ html, body {
   border-bottom: none;
 }
 
+.ps-permits tr:has(+ tr > td[colspan]) {
+  border-bottom: none;
+}
+
 .ps-permits :is(th, td) {
   padding: var(--layout-padding-small) var(--layout-padding-medium) var(--layout-padding-small) 0;
   vertical-align: baseline;
