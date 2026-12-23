@@ -405,10 +405,24 @@ test('the phase sequence with a catalog', async (t) => {
   });
 
   await t.test('phases with no stage that start after every dated stage go before undated stages, one with no date last', () => {
-    const track = [trackPhase('No date', 90, null, true), trackPhase('Later', 91, '2023-01-01', true),
-      trackPhase('Late', 92, '2022-01-01', true), trackPhase('Early Engagement', 11, '2020-01-01', true)];
+    const track = [trackPhase('No date', 90, null, true), { ...trackPhase('Later', 91, '2023-01-01', true), sortOrder: 1 },
+      { ...trackPhase('Late', 92, '2022-01-01', true), sortOrder: 2 }, trackPhase('Early Engagement', 11, '2020-01-01', true)];
     assert.deepStrictEqual(names(phases2018({ track, block: { phaseHistory: [PLANNING] } })),
       ['Early Engagement', 'Late', 'Later', 'Process Planning', 'No date']);
+  });
+
+  await t.test('a dated phase with no stage goes after the staged phases when none of them has a date', () => {
+    const block = { phaseHistory: [fx.PHASES.earlyEngagement.id, PLANNING] };
+    const documentPhases = [documentsPhase('Project Designation', null, '2020-06-01')];
+    assert.deepStrictEqual(names(phases2018({ documentPhases, block })), ['Early Engagement', 'Process Planning', 'Project Designation']);
+  });
+
+  await t.test('a phase with no stage after a current first phase is planned', () => {
+    const documentPhases = [documentsPhase('Early Engagement', 'Early Engagement', '2020-01-01'),
+      documentsPhase('Project Designation', null, '2020-06-01'), documentsPhase('Readiness Decision', 'Readiness Decision', '2020-10-01')];
+    const block = { currentPhaseName: { _id: fx.PHASES.earlyEngagement.id, name: 'Early Engagement' } };
+    assert.deepStrictEqual(phases2018({ documentPhases, block }).map(phase => [phase.name, phase.status]),
+      [['Early Engagement', 'current'], ['Project Designation', 'planned'], ['Readiness Decision', 'planned']]);
   });
 
   await t.test('a current phase on no listed phase counts the phases with no stage before its place as done', () => {

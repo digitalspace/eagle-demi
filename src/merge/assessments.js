@@ -209,15 +209,14 @@ const bySequence = (a, b) => a.stageRank - b.stageRank || finiteOr(a.order, Infi
 
 /**
  * Staged phases in `compare` order. A phase with no stage goes before the first staged phase that starts
- * later, else after the last dated phase; one with no date goes last.
+ * later, else after the last dated phase, else after the undated staged ones; one with no date goes last.
  */
 function placePhases(phases, compare) {
   const sorted = [...phases].sort(compare);
   const placed = sorted.filter(phase => phase.stage);
   const unstaged = sorted.filter(phase => !phase.stage);
   const start = (phase) => timeOf(phase.startDate);
-  // Ascending, so each lands after the ones placed before it.
-  for (const phase of unstaged.filter(one => start(one) !== null).sort((a, b) => start(a) - start(b))) {
+  for (const phase of unstaged.filter(one => start(one) !== null)) {
     const next = placed.findIndex(one => start(one) > start(phase));
     const end = placed.findLastIndex(one => start(one) !== null) + 1 || placed.length;
     placed.splice(next < 0 ? end : next, 0, phase);
