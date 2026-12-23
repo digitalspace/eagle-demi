@@ -2,12 +2,13 @@
 
 /**
  * Map entitlements from the caller's Keycloak groups: `MAP/CONSULTATION` (level 1) and `MAP/ADMIN`
- * (level 2) form one ladder. The base map needs no group, so only map routes that gate on these read them.
+ * (level 2) form one ladder. Consultation areas also need an IDIR sign-in; the base map needs neither.
  */
 
 const kc = require('../centre/keycloak-admin');
 const { appLevels, canAdminApp } = require('../centre/access-model');
 const { resolveAccess } = require('../helpers/access-sql');
+const { isIdirSignIn } = require('../helpers/idir');
 const { logger } = require('../utils/logger');
 
 const MAP_APP = 'epic_map';
@@ -26,13 +27,16 @@ async function groupsOf(user) {
   }
 }
 
-/** `{ level, consultation, admin }` for the caller. Never rejects. */
+/** The group half of the consultation rule; reading the areas also takes an IDIR sign-in. */
+const inConsultationGroup = ({ level, admin }) => admin || level >= CONSULTATION_LEVEL;
+
+/** `{ level, consultation, admin }` for the caller. Only `consultation` opens consultation areas. Never rejects. */
 async function mapAccessOf(req) {
   const groups = await groupsOf(req.user);
   const entry = appLevels(groups)[MAP_APP];
   const level = entry ? entry.level : 0;
   const admin = canAdminApp(groups, MAP_APP) || resolveAccess(req).roles.includes('sysadmin');
-  return { level, consultation: admin || level >= CONSULTATION_LEVEL, admin };
+  return { level, consultation: inConsultationGroup({ level, admin }) && isIdirSignIn(req.user), admin };
 }
 
 /** Guard for the admin map routes; mount after authMiddleware. */
@@ -46,4 +50,4 @@ async function requireMapAdmin(req, res, next) {
 /** `handler` behind requireMapAdmin, so a route registered with authMiddleware alone still refuses. */
 const mapAdminOnly = handler => (req, res) => requireMapAdmin(req, res, () => handler(req, res));
 
-module.exports = { mapAccessOf, requireMapAdmin, mapAdminOnly };
+module.exports = { CONSULTATION_LEVEL, inConsultationGroup, mapAccessOf, requireMapAdmin, mapAdminOnly };

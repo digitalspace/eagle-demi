@@ -1,6 +1,7 @@
 'use strict';
 
-// GET /map/layers and GET /map/features/:layer/:id, called as handlers. Fixtures are synthetic.
+// GET /map/layers and GET /map/features/:layer/:id, called as handlers, and who gets no consultation
+// areas on those two and POST /map/whats-here. Fixtures are synthetic.
 
 process.env.NODE_ENV = 'test';
 
@@ -14,6 +15,8 @@ const { useEnv } = require('../helpers/sync-out-eagle');
 const { mapStore } = require('../helpers/map-store');
 const { stubDelegationKeys } = require('../helpers/delegation-key');
 const { getMapLayers, getMapFeature } = require('../../src/controllers/map/layers');
+const { postWhatsHere } = require('../../src/controllers/map/whats-here');
+const { logger } = require('../../src/utils/logger');
 
 const FOOTPRINTS = 'eao-project-features';
 const AREAS = 'pip-consultation-areas';
@@ -46,14 +49,16 @@ function world(t, { groups = [], projects = [{ id: 'p1', read: ['staff'] }] } = 
   });
   store.features.set(`${AREAS}:load-2:G1`, {
     id: `${AREAS}:load-2:G1`, layer: AREAS, loadId: 'load-2', sourceId: 'G1', label: 'Test Area',
-    contacts: [{ contactName: 'Test Contact' }], read: ['staff'],
+    contacts: [{ contactName: 'Test Contact' }], read: ['staff'], geometry: { type: 'Point', coordinates: [-123, 49] },
     _etag: '"f0"', _rid: 'rid', _self: 'self', _ts: 1, _attachments: 'attachments/'
   });
   return { store, audits };
 }
 
 const caller = (user, params = {}) => ({ user: { sub: SUB, ...user }, query: {}, params });
-const staff = params => caller({ realm_access: { roles: ['staff'] } }, params);
+const IDIR = { iss: config.ssoIssuer, identity_provider: 'idir' };
+/** A staff caller signed in with IDIR. */
+const staff = params => caller({ ...IDIR, realm_access: { roles: ['staff'] } }, params);
 
 async function manifest(req) {
   const res = mockRes();
@@ -127,7 +132,7 @@ test('a layer rebuilding for a caller withholds its style, and a team member sti
   Object.assign(store.layers.get(AREAS), { style: STYLE, archiveProjects: ['p1'] });
   const withheld = await areasEntry(staff());
   assert.deepStrictEqual([withheld.status, withheld.style], ['rebuilding', null]);
-  const sent = await areasEntry(caller({ realm_access: { roles: ['staff', 'project:p1'] } }));
+  const sent = await areasEntry(caller({ ...IDIR, realm_access: { roles: ['staff', 'project:p1'] } }));
   assert.deepStrictEqual(sent.style, STYLE);
 });
 
@@ -147,20 +152,87 @@ test('a style on the footprints record is never returned', async (t) => {
   assert.deepStrictEqual([entry.layer, entry.status, entry.style], [FOOTPRINTS, 'ready', null]);
 });
 
-test('without consultation access the manifest omits consultation areas and their detail is 404', async (t) => {
-  world(t);
-  const { layers } = (await manifest(staff())).body;
-  assert.deepStrictEqual(layers.map(entry => entry.layer), [FOOTPRINTS]);
-  assert.strictEqual((await feature(staff({ layer: AREAS, id: 'G1' }))).statusCode, 404);
-});
-
-test('the consultation entry carries its stored style only for a caller with consultation access', async (t) => {
+test('the consultation entry carries its link and stored style for a caller with the group and an IDIR sign-in', async (t) => {
   const { store } = world(t, { groups: [CONSULTATION] });
   store.layers.get(AREAS).style = STYLE;
-  assert.deepStrictEqual((await areasEntry(staff())).style, STYLE);
-  t.mock.method(kc, 'userGroups', async () => []);
-  const without = (await manifest(staff())).body.layers;
-  assert.deepStrictEqual(without.map(entry => [entry.layer, entry.style]), [[FOOTPRINTS, null]]);
+  const entry = await areasEntry(staff());
+  assert.strictEqual(new URL(entry.url).pathname, `/tiles/${AREAS}/load-2/staff.pmtiles`);
+  assert.deepStrictEqual(entry.style, STYLE);
+});
+
+const MAP_ADMIN = { id: 'g-a', name: 'ADMIN', path: '/MAP/ADMIN', attributes: { level: ['2'] } };
+const DST_ADMIN = { id: 'g-s', name: 'SUPER_USER', path: '/CENTRE/SUPER_USER', attributes: {} };
+const LOCAL_SUB = '0b0b0b0b-0000-4000-8000-000000000009';
+const person = (claims, roles = ['staff']) => ({ sub: SUB, iss: config.ssoIssuer, ...claims, realm_access: { roles } });
+const NOT_IDIR = { identity_provider: 'bceidbasic' };
+
+/** Callers who get no consultation areas: `[who, groups, user]`. */
+const REFUSED = [
+  ['a group member with a non-IDIR sign-in', [CONSULTATION], person(NOT_IDIR)],
+  ['a group member with no identity claim, as a service account has', [CONSULTATION], person({})],
+  ['a group member listed in DEMI_CENTRE_LOCAL_USERS', [CONSULTATION], person({ sub: LOCAL_SUB })],
+  ['a map admin with a non-IDIR sign-in', [MAP_ADMIN], person(NOT_IDIR)],
+  ['the DST admin with a non-IDIR sign-in', [DST_ADMIN], person(NOT_IDIR)],
+  ['sysadmin with a non-IDIR sign-in', [], person(NOT_IDIR, ['staff', 'sysadmin'])],
+  ['an API key with sysadmin', [], { preferred_username: 'key:sample', keyId: 'k-1', realm_access: { roles: ['sysadmin'] } }],
+  ['an IDIR sign-in without a map group', [], person({ identity_provider: 'idir' })]
+];
+
+/** `world` with a consultation style stored and LOCAL_SUB a local centre user. */
+function refusedWorld(t, groups) {
+  const held = config.centreLocalUsers;
+  config.centreLocalUsers = [LOCAL_SUB];
+  t.after(() => { config.centreLocalUsers = held; });
+  const w = world(t, { groups });
+  w.store.layers.get(AREAS).style = STYLE;
+  return w;
+}
+
+for (const [who, groups, user] of REFUSED) {
+  test(`GET /map/layers leaves consultation areas out for ${who}`, async (t) => {
+    refusedWorld(t, groups);
+    const res = await manifest({ user, query: {}, params: {} });
+    assert.strictEqual(res.statusCode, 200);
+    assert.deepStrictEqual(res.body.layers.map(entry => [entry.layer, entry.style]), [[FOOTPRINTS, null]]);
+  });
+
+  test(`GET /map/features answers an area as an unknown id, with no audit, for ${who}`, async (t) => {
+    const { audits } = refusedWorld(t, groups);
+    const area = await feature({ user, query: {}, params: { layer: AREAS, id: 'G1' } });
+    const unknown = await feature({ user, query: {}, params: { layer: FOOTPRINTS, id: 'NONE' } });
+    assert.strictEqual(area.statusCode, 404);
+    assert.deepStrictEqual(area.body, unknown.body);
+    assert.deepStrictEqual(audits, []);
+  });
+
+  test(`POST /map/whats-here drops the consultation target and selection for ${who}`, async (t) => {
+    refusedWorld(t, groups);
+    const lasso = { geometry: { type: 'Polygon', coordinates: [[[-123.1, 48.9], [-122.9, 48.9], [-122.9, 49.1], [-123.1, 48.9]]] } };
+    const res = mockRes();
+    await postWhatsHere({ user, query: {}, body: { selections: [lasso, { layer: AREAS, id: 'G1' }], layers: [AREAS, FOOTPRINTS] } }, res);
+    assert.strictEqual(res.statusCode, 200);
+    assert.deepStrictEqual(res.body.layers.map(result => result.layer), [FOOTPRINTS]);
+    assert.deepStrictEqual(res.body.unavailableSelections, [1]);
+  });
+}
+
+test('a group member without an IDIR sign-in is logged by sub and reason only', async (t) => {
+  world(t, { groups: [CONSULTATION] });
+  const info = t.mock.method(logger, 'info', () => {});
+  const named = { ...NOT_IDIR, name: 'Sample Person', preferred_username: 'sample', email: 'sample@example.test' };
+  await manifest({ user: person(named), query: {}, params: {} });
+  assert.deepStrictEqual(info.mock.calls.map(call => call.arguments),
+    [['[map] consultation areas withheld', { sub: SUB, reason: 'not-idir' }]]);
+});
+
+test('no withheld line for a caller who sees the layer, one without the group, or a key', async (t) => {
+  world(t, { groups: [CONSULTATION] });
+  const info = t.mock.method(logger, 'info', () => {});
+  await manifest(staff());
+  kc.userGroups.mock.mockImplementation(async () => []);
+  await manifest({ user: person(NOT_IDIR), query: {}, params: {} });
+  await manifest({ user: { keyId: 'k-1', realm_access: { roles: ['sysadmin'] } }, query: {}, params: {} });
+  assert.strictEqual(info.mock.callCount(), 0);
 });
 
 test('a contacts read with consultation access writes one audit event', async (t) => {
@@ -179,7 +251,7 @@ test('a feature read returns no Cosmos system field', async (t) => {
 
 test('a level-3 caller sees no contacts and writes no contacts audit', async (t) => {
   const { audits } = world(t, { groups: [CONSULTATION] });
-  const res = await feature(caller({ identity_provider: 'idir', realm_access: { roles: [] } }, { layer: AREAS, id: 'G1' }));
+  const res = await feature(caller({ ...IDIR, realm_access: { roles: [] } }, { layer: AREAS, id: 'G1' }));
   assert.strictEqual(res.body && res.body.contacts, undefined);
   assert.strictEqual(audits.length, 0);
 });

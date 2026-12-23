@@ -253,7 +253,7 @@ const config = {
   environmentName:       process.env.ENVIRONMENT || 'dev',
   // Keycloak clients (azp) allowed at all. Empty admits every client; see the boot guard below.
   allowedClients:        (process.env.DEMI_ALLOWED_CLIENTS || '').split(',').map(s => s.trim()).filter(Boolean),
-  // Read by middleware/centre-auth.js. Local users count as IDIR: test only, see the boot guard below.
+  // Read by middleware/centre-auth.js. Local users pass centre sign-in only: test only, see the boot guard below.
   centreEnabled:         process.env.DEMI_CENTRE_ENABLED === 'true',
   centreClients:         principalsFromEnv('DEMI_CENTRE_CLIENTS'),
   centreAudiences:       principalsFromEnv('DEMI_CENTRE_AUDIENCES'),

@@ -8,6 +8,8 @@ const { selectWhere, selectFor, eq } = require('./_sql');
 const { readForLevel } = require('../helpers/access-sql');
 const { hiddenProjectIdsFor } = require('./parent-gate');
 const mapLayers = require('./map-layers');
+const { CONSULTATION_LEVEL } = require('../map/access');
+const { LAYERS } = require('../map/settings');
 const { logger } = require('../utils/logger');
 
 const CONTAINER = 'mapFeatures';
@@ -91,16 +93,20 @@ async function deleteRows(layer, ids) {
   if (result.failed > 0) throw new Error(`[map] ${result.failed} of ${ids.length} row deletes failed for ${layer}`);
 }
 
-/** Does the caller hold the map entitlement (`requiredMapLevel`) this layer descriptor asks for? */
-function mayReadLayer(descriptor, mapAccess) {
-  const required = descriptor.requiredMapLevel || 0;
-  return required === 0 || Boolean(mapAccess && (mapAccess.admin || mapAccess.level >= required));
+/**
+ * May the caller read this layer? The higher of the configured and the stored `requiredMapLevel` counts,
+ * so a stored record with no level opens nothing. Map admin alone is not enough.
+ */
+function mayReadLayer(layer, descriptor, mapAccess) {
+  const required = Math.max(LAYERS[layer].requiredMapLevel, descriptor?.requiredMapLevel ?? 0);
+  if (required === 0) return true;
+  return required <= CONSULTATION_LEVEL && Boolean(mapAccess && mapAccess.consultation);
 }
 
 /** The layer's current version, or null when there is none or the caller lacks the layer's entitlement. */
 async function readableVersion(layer, mapAccess) {
   const descriptor = await mapLayers.readDescriptor(layer);
-  if (!descriptor || !descriptor.currentVersion || !mayReadLayer(descriptor, mapAccess)) return null;
+  if (!descriptor || !descriptor.currentVersion || !mayReadLayer(layer, descriptor, mapAccess)) return null;
   return descriptor.currentVersion;
 }
 

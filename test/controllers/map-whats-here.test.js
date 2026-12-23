@@ -53,7 +53,10 @@ function world(t, { groups = [], projects = [{ id: 'p1', read: ['staff'] }], row
   return { store, audits };
 }
 
-const staff = body => ({ user: { sub: SUB, realm_access: { roles: ['staff'] } }, query: {}, body });
+/** A staff caller signed in with IDIR. Callers without one: map-layers.test.js. */
+const staff = body => ({
+  user: { sub: SUB, iss: config.ssoIssuer, identity_provider: 'idir', realm_access: { roles: ['staff'] } }, query: {}, body
+});
 
 async function ask(req) {
   const res = mockRes();

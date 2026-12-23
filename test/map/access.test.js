@@ -23,7 +23,9 @@ const CONSULTATION = group('MAP/CONSULTATION', { level: 1, display_name: 'Consul
 const MAP_ADMIN = group('MAP/ADMIN', { level: 2, display_name: 'Map admin' });
 const DST_ADMIN = group('CENTRE/SUPER_USER');
 
-const staff = (roles = ['staff']) => ({ user: { sub: SUB, realm_access: { roles } } });
+const signedIn = (roles, claims) => ({ user: { sub: SUB, iss: 'https://keycloak.example.test', realm_access: { roles }, ...claims } });
+/** A staff caller signed in with IDIR. */
+const staff = (roles = ['staff']) => signedIn(roles, { identity_provider: 'idir' });
 
 /** Read client on; `userGroups` answers `groups`, or runs it when it is a function. */
 function keycloak(t, groups) {
@@ -55,6 +57,16 @@ test('the DST admin and the sysadmin role each get consultation access and map a
   assert.deepStrictEqual(await check(staff()), { consultation: true, admin: true });
   kc.userGroups.mock.mockImplementation(async () => []);
   assert.deepStrictEqual(await check(staff(['staff', 'sysadmin'])), { consultation: true, admin: true });
+});
+
+test('without an IDIR sign-in a map admin, the DST admin and sysadmin stay map admins but read no consultation areas', async (t) => {
+  const claims = { identity_provider: 'bceidbasic' };
+  keycloak(t, [MAP_ADMIN]);
+  assert.deepStrictEqual(await check(signedIn(['staff'], claims)), { consultation: false, admin: true });
+  kc.userGroups.mock.mockImplementation(async () => [DST_ADMIN]);
+  assert.deepStrictEqual(await check(signedIn(['staff'], claims)), { consultation: false, admin: true });
+  kc.userGroups.mock.mockImplementation(async () => []);
+  assert.deepStrictEqual(await check(signedIn(['staff', 'sysadmin'], claims)), { consultation: false, admin: true });
 });
 
 test('a staff role with no map group gets neither', async (t) => {
