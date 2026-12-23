@@ -10,7 +10,8 @@ const { labelColumns, nameOf } = require('./bcgw-labels');
 
 const HOST = 'openmaps.gov.bc.ca';
 const OBJECT_NAME = /^[A-Z0-9_]{1,64}\.[A-Z0-9_]{1,128}$/;
-const FEATURE_ID_SUFFIX = /^[A-Za-z0-9_-]{1,100}$/;
+// Some layers key features by name, spaces included. A comma would start a second id in the warehouse's list.
+const FEATURE_ID_SUFFIX = /^[^,\p{Cc}]{1,100}$/u;
 // The geometry column name goes into a CQL filter, so it must be a bare identifier.
 const COLUMN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 

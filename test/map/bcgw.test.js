@@ -65,6 +65,15 @@ test('a feature id from another layer is refused before any call', async (t) => 
   assert.equal(fetch.mock.callCount(), 0);
 });
 
+test('a feature id with a comma, a control character or over 100 characters is refused before any call', async (t) => {
+  const fetch = t.mock.method(globalThis, 'fetch', async (url, init) => warehouse(url, init));
+  // The warehouse reads a comma as the end of one id and the start of the next.
+  await assert.rejects(bcgw.featureBounds('WHSE_A.OWN', 'WHSE_A.OWN.7,WHSE_A.OWN.8'), { reason: 'invalid' });
+  await assert.rejects(bcgw.featureBounds('WHSE_A.OWN', 'WHSE_A.OWN.North\nCoast'), { reason: 'invalid' });
+  await assert.rejects(bcgw.featureBounds('WHSE_A.OWN', `WHSE_A.OWN.${'a'.repeat(101)}`), { reason: 'invalid' });
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
 test('an outline with a non-number position is refused before any call', async (t) => {
   const fetch = t.mock.method(globalThis, 'fetch', async (url, init) => warehouse(url, init));
   const outline = [[-123, 49], ['-122)) OR 1=1 --', 49], [-122, 50], [-123, 49]];

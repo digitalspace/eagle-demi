@@ -58,11 +58,20 @@ test('a color that is not #rrggbb answers 400', async (t) => {
   assert.equal(fetch.mock.callCount(), 0);
 });
 
-test('a full SCHEMA.OBJECT.<id> featureId is accepted; one with another layer\'s prefix answers 400', async (t) => {
+test('a featureId holding spaces and an ampersand reaches the warehouse whole', async (t) => {
   const fetch = t.mock.method(globalThis, 'fetch', async () => pngAnswer());
-  assert.equal((await getTile({ bbox: VICTORIA, featureId: `${LAYER}.fid-7_a` })).statusCode, 200);
+  const featureId = `${LAYER}.North Island & Central Coast District`;
+  assert.equal((await getTile({ bbox: VICTORIA, featureId })).statusCode, 200);
+  assert.equal(sentParams(fetch).get('FEATUREID'), featureId);
+});
+
+test('a featureId with another layer\'s prefix, a comma, a control character or over 100 characters answers 400', async (t) => {
+  const fetch = t.mock.method(globalThis, 'fetch', async () => pngAnswer());
   assert.equal((await getTile({ bbox: VICTORIA, featureId: 'WHSE_B.TILES.7' })).statusCode, 400);
-  assert.equal(fetch.mock.callCount(), 1);
+  assert.equal((await getTile({ bbox: VICTORIA, featureId: `${LAYER}.7,${LAYER}.8` })).statusCode, 400);
+  assert.equal((await getTile({ bbox: VICTORIA, featureId: `${LAYER}.North\nCoast` })).statusCode, 400);
+  assert.equal((await getTile({ bbox: VICTORIA, featureId: `${LAYER}.${'a'.repeat(101)}` })).statusCode, 400);
+  assert.equal(fetch.mock.callCount(), 0);
 });
 
 test('upstream image over 2 MB answers 502', async (t) => {

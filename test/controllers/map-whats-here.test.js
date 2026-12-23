@@ -265,18 +265,31 @@ test('a hosted layer answers timeout once the budget is spent', async (t) => {
   assert.strictEqual(res.body.layers[0].status, 'timeout');
 });
 
-test('a consultation target is skipped without consultation access', async (t) => {
-  world(t);
-  const res = await ask(staff({ selections: [LASSO], layers: [AREAS, FOOTPRINTS] }));
+test('a consultation target is skipped, and not audited, without consultation access', async (t) => {
+  const { audits } = world(t);
+  const res = await ask(staff({ selections: [LASSO, { layer: AREAS, id: 'G1' }], layers: [AREAS, FOOTPRINTS] }));
   assert.deepStrictEqual(res.body.layers.map(r => r.layer), [FOOTPRINTS]);
+  assert.deepStrictEqual(audits, []);
 });
 
-test('a consultation match carries no contacts or row ACL and writes no contacts audit', async (t) => {
+test('a consultation match carries no contacts or row ACL, and its audit event names only the layer', async (t) => {
   const { audits } = world(t, { groups: [CONSULTATION] });
   const res = await ask(staff({ selections: [LASSO], layers: [AREAS] }));
   const [area] = res.body.layers[0].features;
   assert.deepStrictEqual([area.sourceId, area.contacts, area.read], ['G1', undefined, undefined]);
-  assert.strictEqual(audits.length, 0);
+  assert.deepStrictEqual(audits, [{ action: 'map.areas.search', targetType: 'mapLayer', targetId: AREAS, detail: { layer: AREAS } }]);
+});
+
+test('a consultation area used only as a selection is audited', async (t) => {
+  const { audits } = world(t, { groups: [CONSULTATION] });
+  await ask(staff({ selections: [{ layer: AREAS, id: 'G1' }], layers: [FOOTPRINTS] }));
+  assert.deepStrictEqual(audits.map(e => [e.action, e.targetId]), [['map.areas.search', AREAS]]);
+});
+
+test('a search that reads no consultation area is not audited', async (t) => {
+  const { audits } = world(t, { groups: [CONSULTATION] });
+  await ask(staff({ selections: [LASSO], layers: [FOOTPRINTS] }));
+  assert.deepStrictEqual(audits, []);
 });
 
 const SCHEMA = JSON.stringify({ featureTypes: [{ properties: [{ name: 'SHAPE', type: 'gml:MultiPolygon' }, { name: 'NAME', type: 'xsd:string' }] }] });
