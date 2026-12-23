@@ -17,6 +17,7 @@ const audit = require('../utils/audit');
 const { personName, actorDetail, targetDetail, failureDetail } = require('../centre/audit-people');
 const { sendError } = require('../helpers/response');
 const { auditRefusal } = require('../centre/refusal');
+const { overWriteLimit, WINDOW_SECONDS } = require('../centre/rate-limit');
 const { keycloakFailed, appGroupOrNull, userIdOf, isCentreUser, isPlainObject } = require('./centre');
 const { logger } = require('../utils/logger');
 
@@ -32,8 +33,16 @@ const OWN_CENTRE = 'You cannot revoke your own EPIC.centre access.';
 const DECIDED = 'This access request has already been handled.';
 const NO_REQUEST = 'Access request not found.';
 const CONCURRENT = 'Another change to this user\'s access ran at the same time. Check their access and try again.';
+const TOO_MANY = 'Too many access changes. Try again in a minute.';
 
 const callerOf = req => String(req.user.sub).toLowerCase();
+
+/** Load shedding, not a refusal: nothing was attempted, so there is no action to record. */
+function tooManyWrites(req, res, route, sub) {
+  logger.warn(`[demi-api] centre ${route} write limited sub=${sub}`);
+  res.setHeader('Retry-After', WINDOW_SECONDS);
+  return sendError(res, TOO_MANY, 429);
+}
 // Both id shapes (`pending:<app>:<user>` and a uuid) fit; Cosmos refuses '/', '\', '#' and '?' in an id.
 const isRequestId = value => typeof value === 'string' && /^[\w:-]{1,200}$/.test(value);
 // Keycloak paths start with '/'; any group below the app group is one of its subgroups, the app group itself is not.
@@ -215,6 +224,7 @@ exports.grantAccess = async (req, res) => {
   const sub = callerOf(req);
   const input = grantInput(req.params, req.body);
   if (input.error) return sendError(res, input.error, 400);
+  if (overWriteLimit(sub)) return tooManyWrites(req, res, 'grant', sub);
   const { userId, app, groupName, accessRequestId } = input;
 
   try {
@@ -266,6 +276,7 @@ exports.revokeAccess = async (req, res) => {
   if (!userId) return sendError(res, 'The user id is not valid.', 400);
   const app = MANAGED_APPS.get(req.params.appName);
   if (!app) return sendError(res, 'Unknown application.', 400);
+  if (overWriteLimit(sub)) return tooManyWrites(req, res, 'revoke', sub);
 
   try {
     const revokeEvent = userEvent('centre.access.revoke', userId, { appName: app.name });

@@ -10,6 +10,7 @@ const kcManage = require('../centre/keycloak-manage');
 const { APPS } = require('../centre/catalog');
 const { appLevels, canAdminApp, isDstAdmin, grantableLevels } = require('../centre/access-model');
 const { auditRefusal } = require('../centre/refusal');
+const { overListLimit, overWriteLimit, WINDOW_SECONDS } = require('../centre/rate-limit');
 const { keycloakFailed, appGroupOrNull, userIdOf, isIdirName, isCentreUser } = require('./centre');
 const { auditEvent } = require('../utils/audit');
 const { actorDetail, targetDetail, failureDetail } = require('../centre/audit-people');
@@ -19,9 +20,6 @@ const SEARCH_MAX = 100;
 // The minimum screens-access.md specifies, enforced here and not only in the SPA: searchUsers('')
 // omits the filter, so the list has to refuse a term too short to be one.
 const SEARCH_MIN = 3;
-// Search-as-you-type waits for 3 letters and a 300 ms pause, so a person stays well under this.
-const LIST_LIMIT = 30;
-const LIST_WINDOW_MS = 60 * 1000;
 const GROUPED_APPS = APPS.filter(app => app.group);
 
 /** `event` names the action that was refused; without one the refusal is logged but not audited. */
@@ -31,6 +29,13 @@ function refuse(req, res, route, reason, error, event = {}) {
 }
 
 const NOT_ADMIN = 'Only an application admin may do this.';
+
+/** Load shedding, not a refusal: nothing was attempted, so there is no action to record. */
+function tooManyWrites(req, res, route) {
+  logger.warn(`[demi-api] centre ${route} write limited sub=${req.user.sub}`);
+  res.setHeader('Retry-After', WINDOW_SECONDS);
+  return res.status(429).json({ error: 'Too many changes. Try again in a minute.' });
+}
 
 const notConfigured = res => res.status(503).json({ error: 'User management is not configured.' });
 const userNotFound = res => res.status(404).json({ error: 'User not found.' });
@@ -80,26 +85,6 @@ async function memberGroups(apps) {
   return byUser;
 }
 
-/**
- * Per-`sub` fixed window over the list, which fans out to Keycloak once per subgroup.
- * The window is per Function instance, so each added instance raises the real limit.
- */
-const listWindows = new Map();
-
-function overListLimit(sub) {
-  const now = Date.now();
-  if (listWindows.size > 1000) {
-    for (const [key, window] of listWindows) if (now - window.start >= LIST_WINDOW_MS) listWindows.delete(key);
-  }
-  const window = listWindows.get(sub);
-  if (!window || now - window.start >= LIST_WINDOW_MS) {
-    listWindows.set(sub, { start: now, count: 1 });
-    return false;
-  }
-  window.count += 1;
-  return window.count > LIST_LIMIT;
-}
-
 /** GET /centre/users?search= */
 exports.listUsers = async (req, res) => {
   try {
@@ -116,7 +101,7 @@ exports.listUsers = async (req, res) => {
     }
     if (overListLimit(String(req.user.sub))) {
       logger.warn(`[demi-api] centre users limited sub=${req.user.sub}`);
-      res.setHeader('Retry-After', String(LIST_WINDOW_MS / 1000));
+      res.setHeader('Retry-After', WINDOW_SECONDS);
       return res.status(429).json({ error: 'Too many user searches. Try again in a minute.' });
     }
     const apps = managedApps(await kc.userGroups(req.user.sub));
@@ -160,6 +145,7 @@ exports.setUserEnabled = async (req, res) => {
     if (!kc.isConfigured('read') || !kc.isConfigured('manage')) return notConfigured(res);
     const userId = userIdParam(req);
     if (!userId) return userNotFound(res);
+    if (overWriteLimit(String(req.user.sub))) return tooManyWrites(req, res, 'user-enabled');
     const refusedEvent = { action: enableAction(req.body), targetType: 'user', targetId: userId };
     if (isSelf(req, userId)) return refuse(req, res, 'user-enabled', 'self', 'You cannot turn your own account on or off.', refusedEvent);
     if (!isDstAdmin(await kc.userGroups(req.user.sub))) return refuse(req, res, 'user-enabled', 'not-admin', 'Only a DST admin may turn accounts on or off.', refusedEvent);

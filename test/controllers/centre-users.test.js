@@ -6,6 +6,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 const config = require('../../src/config');
 const kc = require('../../src/centre/keycloak-admin');
+const rateLimit = require('../../src/centre/rate-limit');
 const kcManage = require('../../src/centre/keycloak-manage');
 const { logger } = require('../../src/utils/logger');
 const { AUDIT_STREAM } = require('../../src/utils/audit');
@@ -36,6 +37,9 @@ const token = (sub, preferredUsername) => ({ sub, preferred_username: preferredU
 
 /** A Keycloak stand-in: `memberships` maps user id to direct groups; Keycloak writes are recorded. */
 function directory(t, memberships) {
+  // Process-wide windows: without this each case inherits the previous one's count.
+  rateLimit.overListLimit.reset();
+  rateLimit.overWriteLimit.reset();
   useEnv(t, { DEMI_CENTRE_KC_READ_CLIENT_ID: 'demi-centre-read', DEMI_CENTRE_KC_MANAGE_CLIENT_ID: 'demi-centre-manage' });
   t.mock.method(logger, 'warn', () => {});
   const users = [ADMIN, TARGET, SERVICE, LOCAL];
