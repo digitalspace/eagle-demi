@@ -291,6 +291,10 @@ resource documentsContainer 'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/
           {
             path: '/pdfTitle/lease/expiresAt/?'
           }
+          {
+            // sharedKeys in pdf-title.js filters with ARRAY_CONTAINS(@keys, c.s3Key).
+            path: '/s3Key/?'
+          }
           // Intake sweep paths. A new path reindexes the container online, even where intake is off.
           {
             path: '/scanStatus/?'
