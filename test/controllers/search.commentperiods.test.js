@@ -9,6 +9,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 
 const { logger } = require('../../src/utils/logger');
+const projectsRepo = require('../../src/repositories/projects');
 const {
   PROJECT_EAGLE_ID, PERIOD_EAGLE_ID, PUBLIC_ACL, PRIVATE_ACL, PROJECT_ROW,
   stubCosmos, stubPeriods, specsFor, boundValues, bound, get, getAsStaff, periodRow
@@ -194,6 +195,14 @@ test('GET /search?dataset=CommentPeriod&and[status]=open', async (t) => {
     }
   });
 
+  await t.test('the closed count leaves out a period whose parent the public cannot read', async () => {
+    stubPeriods(t, [CLOSED, { ...CLOSED, id: 'CP-hidden', eagleId: 'CP-hidden', projectId: '999' }]);
+
+    const { body } = await get(OPEN);
+
+    assert.strictEqual(body[0].closedCount, 1);
+  });
+
   await t.test('closedCount is omitted by every branch that did not measure one', async () => {
     stubPeriods(t, [OPEN_NOW]);
 
@@ -267,8 +276,8 @@ test('GET /search?dataset=CommentPeriod&and[status]=open', async (t) => {
 
     assert.deepStrictEqual(body[0].searchResults.map(r => r.projectName),
       [PROJECT_ROW.name, other.name, PROJECT_ROW.name]);
-    assert.strictEqual(specsFor(seen, 'projects').length, 1,
-      'three rows over two projects are still one projects read');
+    assert.strictEqual(specsFor(seen, 'projects').length, 2,
+      'one read for the three rows, one for the parents the closed count keeps to');
   });
 
   // AN UNKNOWN STATUS IS THE DANGEROUS ONE: falling through would answer the whole corpus under a
@@ -318,6 +327,21 @@ test('GET /search?dataset=CommentPeriod with no project lists every period', asy
 
     assert.deepStrictEqual(body[0].searchResults.map(r => r._id), ['CP-a', 'CP-b'], 'a full page');
     assert.strictEqual(body[0].count, ROWS.length);
+  });
+
+  await t.test('the last of more than 200 parents still has its period listed and counted', async () => {
+    const projects = Array.from({ length: 201 }, (_, i) => ({ ...PROJECT_ROW, id: `P-${i}`, eagleId: `E-${i}` }));
+    stubCosmos(t, {
+      projects,
+      commentPeriods: projects.map(({ id }) => periodRow({ id: `CP-${id}`, eagleId: `CP-${id}`, projectId: id }))
+    });
+    // `stubCosmos` ignores an id list, so one batch would answer every parent.
+    t.mock.method(projectsRepo, 'listByIds', async (access, ids) => projects.filter(p => ids.includes(p.id)));
+
+    const { body } = await get(`${LIST}&pageNum=2&pageSize=100`);
+
+    assert.deepStrictEqual(body[0].searchResults.map(r => r._id), ['CP-P-200']);
+    assert.strictEqual(body[0].count, 201);
   });
 
   await t.test('staff still page and count a period whose parent does not resolve', async () => {

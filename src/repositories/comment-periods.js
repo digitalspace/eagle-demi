@@ -269,9 +269,9 @@ async function listOpen(access, { limit, now } = {}) {
  * Periods closed since `since`. `closed` complements `listOpen`'s `open` only when both get the same `now`
  * (`openPeriods` in `controllers/search/periods.js`), so no period counts as both.
  */
-async function countClosedSince(access, since, now) {
+async function countClosedSince(access, since, now, parentIds) {
   return countMatching(access, [
-    ...listCriteria(access, { status: 'closed', now }),
+    ...listCriteria(access, { status: 'closed', parentIds, now }),
     { clause: 'c.dateCompleted >= @since', params: [{ name: '@since', value: new Date(since).toISOString() }] }
   ]);
 }

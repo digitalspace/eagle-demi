@@ -22,7 +22,8 @@ async function openPeriods({ access, pageSize }) {
   const since = new Date(now.getTime() - CLOSED_WINDOW_DAYS * DAY_MS);
   const [rows, closedCount] = await Promise.all([
     commentPeriodsRepo.listOpen(access, { limit: pageSize, now }),
-    commentPeriodsRepo.countClosedSince(access, since, now)
+    readableParentIds(access).then(parentIds =>
+      commentPeriodsRepo.countClosedSince(access, since, now, parentIds))
   ]);
   const searchResults = await periodRows(access, rows);
   return { searchResults, count: searchResults.length, closedCount, applied: ['status'] };
