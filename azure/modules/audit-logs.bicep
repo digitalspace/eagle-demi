@@ -434,6 +434,9 @@ resource auditDropAlert 'Microsoft.Insights/scheduledQueryRules@2022-06-15' = if
           // sequence is split. At this volume the indexed-lookup advantage of `has` is worth
           // nothing, and an alert that silently never matches is worse than no alert — this one is
           // the entire reason fire-and-forget is defensible.
+          //
+          // The token is the DROPPED constant in src/utils/audit.js, which every audit-loss line is
+          // built from; test/utils/audit-dropped-token.test.js fails if the two drift apart.
           query: 'AppTraces | where Message contains "[Audit] dropped"'
           timeAggregation: 'Count'
           operator: 'GreaterThan'

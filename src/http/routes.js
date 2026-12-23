@@ -364,6 +364,8 @@ if (isDevOrTest(config.environmentName)) {
 
 // Not mounted unless DEMI_CENTRE_ENABLED is true, so these paths 404 like any unknown path.
 if (config.centreEnabled) {
+  // Throws rather than mount routes whose audit rows have nowhere to go; see src/centre/audit-guard.js.
+  require('../centre/audit-guard').assertAuditDelivery();
   routes.push(...require('./routes-centre'));
 }
 
