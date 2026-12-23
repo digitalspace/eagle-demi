@@ -14,6 +14,7 @@ const MAIN = read('main.bicep');
 const API_MODULE = read('modules', 'api-function-flex.bicep');
 const TEST_PARAMS = read('main.test.bicepparam');
 const PROD_PARAMS = read('main.prod.bicepparam');
+const KEY_VAULT = read('modules', 'key-vault.bicep');
 
 const CENTRE_BOOLS = ['deployCentreData', 'centreEnabled', 'centreMail'];
 const CENTRE_STRINGS = [
@@ -67,12 +68,26 @@ for (const [setting, clientId, uri, secretName] of [
   ['DEMI_CENTRE_KC_MANAGE_CLIENT_SECRET', 'centreKcManageClientId', 'centreKcManageSecretUri', 'centre-kc-manage-secret'],
 ]) {
   test(`${setting} carries no Key Vault reference while ${clientId} is empty`, () => {
-    assert.match(MAIN, new RegExp(`^var ${uri} = empty\\(${clientId}\\) \\? '' : '\\$\\{secretUriBase\\}${secretName}'$`, 'm'),
+    // The client id stays the outer switch, whatever the vault holds.
+    assert.match(MAIN, new RegExp(`^var ${uri} = empty\\(${clientId}\\)\\n\\s+\\? ''\\n`, 'm'),
       `${uri} must be empty while ${clientId} is empty`);
     assert.match(MAIN, new RegExp(`^\\s+${uri}: ${uri}$`, 'm'), `${uri} is never passed to the API module`);
     assert.strictEqual(settingValue(API_MODULE, setting),
       `empty(${uri}) ? '' : '@Microsoft.KeyVault(SecretUri=\${${uri}})'`,
       `${setting} must be empty, not a reference, while ${uri} is empty`);
+  });
+
+  test(`${secretName} is in the checked secret list and has a key-vault output`, () => {
+    // scripts/infra-preflight.sh reads optionalSecretNames out of the param file and checks the live
+    // vault against it. A name absent from the list is a secret nothing verifies exists, and a
+    // reference to a missing secret leaves the app setting unresolved - which reads as an empty
+    // secret, not as an error, so every write mints a token that 401s.
+    assert.match(TEST_PARAMS, new RegExp(`^\\s+'${secretName}'$`, 'm'),
+      `${secretName} must be named in test's optionalSecretNames`);
+    assert.match(KEY_VAULT, new RegExp(`^output ${uri} string = contains\\(optionalSecretNames, '${secretName}'\\)`, 'm'),
+      `key-vault.bicep must output ${uri}, composed in the one place that composes secret URIs`);
+    assert.match(MAIN, new RegExp(`keyVault!\\.outputs\\.${uri}`),
+      `main.bicep must take ${uri} from the key-vault module rather than composing a second copy`);
   });
 }
 

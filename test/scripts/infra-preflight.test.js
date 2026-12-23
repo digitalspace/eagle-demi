@@ -57,7 +57,9 @@ const VAULT_NAMES = [
   'eagle-sync-out-client-secret',
   'edge-ban-policy',
   'extraction-job-api-key',
-  'core-client-secret'
+  'core-client-secret',
+  'centre-kc-read-secret',
+  'centre-kc-manage-secret'
 ];
 
 const GOOD_KEY = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI0 demo';

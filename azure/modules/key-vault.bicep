@@ -169,6 +169,11 @@ output notifyApiKeySecretUri string = contains(optionalSecretNames, 'notify-api-
 // Same rule: empty means X-Edge-Secret is ignored, which is what an environment with no Front Door
 // in front of it wants.
 output edgeSecretUri string = contains(optionalSecretNames, 'edge-secret') ? '${secretUriBase}edge-secret' : ''
+// The two eagle-centre Keycloak clients. Named in the list above so infra-preflight.sh checks the
+// live vault holds them: the manage client is the privileged realm identity, and an unresolved
+// reference reads as an empty secret, which fails every centre write with a 401 rather than loudly.
+output centreKcReadSecretUri string = contains(optionalSecretNames, 'centre-kc-read-secret') ? '${secretUriBase}centre-kc-read-secret' : ''
+output centreKcManageSecretUri string = contains(optionalSecretNames, 'centre-kc-manage-secret') ? '${secretUriBase}centre-kc-manage-secret' : ''
 // Empty on prod, which runs ungated. Not named ...PasswordSecretUri: the linter reads "password"
 // in an output name as a secret value.
 output accessGateSecretUri string = contains(optionalSecretNames, 'access-gate-password') ? '${secretUriBase}access-gate-password' : ''

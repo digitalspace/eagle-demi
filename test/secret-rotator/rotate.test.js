@@ -445,6 +445,38 @@ test('renew', async (t) => {
     assert.deepStrictEqual(h.vault.writes, []);
   });
 
+  await t.test('leaves a manually rotated secret\'s expiry alone', async (tt) => {
+    // renew() writes the same value back with the exp pushed to +89 d, and it runs hourly against
+    // anything expiring inside 40 d. For a credential only its issuer can change, that keeps the exp
+    // permanently ahead of the vault's 30-day SecretNearExpiry alert, so the one signal that it has
+    // gone stale could never fire. The tag opts a secret out and lets its real expiry stand.
+    const h = harness({ env: renewEnv, secrets: {
+      'centre-kc-manage-secret': { value: 'k', expiresOn: new Date(T0 + 5 * DAY), tags: { rotation: 'manual' } },
+      'centre-kc-read-secret': { value: 'r', expiresOn: new Date(T0 + 5 * DAY), tags: { rotation: 'manual', owner: 'demi' } }
+    } });
+    await h.at(T0);
+    assert.deepStrictEqual(h.vault.writes, [], 'a manual secret must keep the expiry it was given');
+    await tt.test('while an untagged secret beside it is still renewed', async () => {
+      const other = harness({ env: renewEnv, secrets: {
+        'centre-kc-manage-secret': { value: 'k', expiresOn: new Date(T0 + 5 * DAY), tags: { rotation: 'manual' } },
+        'docling-api-key': { value: 'd', expiresOn: new Date(T0 + 5 * DAY) }
+      } });
+      await other.at(T0);
+      assert.deepStrictEqual(other.vault.writes, ['docling-api-key'],
+        'only the untagged secret is renewed, so the filter is the tag and not a blanket stop');
+    });
+  });
+
+  await t.test('another rotation tag value does not opt a secret out', async () => {
+    // Fail closed on a typo: only the exact value stops a renew, so a mistyped tag keeps the old
+    // behaviour and is visible, rather than silently freezing a secret nothing then renews.
+    const h = harness({ env: renewEnv, secrets: {
+      'docling-api-key': { value: 'd', expiresOn: new Date(T0 + 5 * DAY), tags: { rotation: 'Manual' } }
+    } });
+    await h.at(T0);
+    assert.deepStrictEqual(h.vault.writes, ['docling-api-key']);
+  });
+
   await t.test('a secret gone between the list and the read is skipped, not failed', async () => {
     const h = harness({ env: renewEnv, secrets: {} });
     h.vault.list = async () => [{ name: 'gone-key', enabled: true, managed: false, expiresOn: new Date(T0 + DAY), tags: {} }];
