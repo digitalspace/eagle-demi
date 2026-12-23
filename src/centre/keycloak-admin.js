@@ -20,6 +20,8 @@ const USER_SEARCH_MAX = 2000;
 const CHILDREN_MAX = 100;
 // Short, so a membership change made outside DEMI shows within a minute.
 const MEMBERS_CACHE_MS = 60 * 1000;
+// How long a person removed from a group can keep what the group let them see.
+const USER_GROUPS_CACHE_MS = 60 * 1000;
 
 // Keycloak mints user and group ids as UUIDs. encodeURIComponent leaves '.' and '..' alone, so the
 // shape check is what keeps caller text from moving a path.
@@ -47,10 +49,9 @@ const isConfigured = kind => Boolean(credentials(kind).clientId);
 
 const enc = encodeURIComponent;
 
-/** One instance per process; tests build their own with a fake `fetch` and clock. */
-function createKeycloakAdmin({ fetch = (...args) => globalThis.fetch(...args), now = () => Date.now() } = {}) {
+/** One instance per process; tests build their own with a fake `fetch`, clock and cache. */
+function createKeycloakAdmin({ fetch = (...args) => globalThis.fetch(...args), now = () => Date.now(), cache = new Map() } = {}) {
   const tokens = new Map();
-  const cache = new Map();
 
   function failure(op, status, cause) {
     const line = `centre keycloak ${op} failed status=${status}`;
@@ -120,7 +121,11 @@ function createKeycloakAdmin({ fetch = (...args) => globalThis.fetch(...args), n
     const hit = cache.get(key);
     if (hit && hit.expiresAt > now()) return hit.value;
     const value = await load();
-    if (value !== null) cache.set(key, { value, expiresAt: now() + ms });
+    if (value !== null) {
+      // Per-person keys would otherwise pile up for the life of the process.
+      for (const [heldKey, held] of cache) if (held.expiresAt <= now()) cache.delete(heldKey);
+      cache.set(key, { value, expiresAt: now() + ms });
+    }
     return value;
   }
 
@@ -134,6 +139,12 @@ function createKeycloakAdmin({ fetch = (...args) => globalThis.fetch(...args), n
 
   /** The groups the user is a direct member of, with attributes (level, display_name, hide_in_centre). */
   const userGroups = async sub => read('user-groups', `/users/${keycloakId('user id', sub)}/groups?briefRepresentation=false`);
+
+  /** `userGroups` kept 60 s per user, for what a person may view. A check that guards a write or a grant uses `userGroups`. */
+  const recentUserGroups = async sub => cached(`user-groups:${sub}`, () => userGroups(sub), USER_GROUPS_CACHE_MS);
+
+  /** Drops the user's kept groups; call it after adding them to a group or removing them from one. */
+  const forgetUserGroups = (sub) => { cache.delete(`user-groups:${sub}`); };
 
   /** A top-level app group with `subGroups` holding its children with attributes; cached 300 s. A missing group rejects with status 404. */
   const appGroup = name => cached(`group:${name}`, async () => {
@@ -160,7 +171,9 @@ function createKeycloakAdmin({ fetch = (...args) => globalThis.fetch(...args), n
   /** Drops the cached members of a group; call it after adding or removing a member. */
   const forgetGroupMembers = groupId => { cache.delete(`members:${groupId}`); };
 
-  return { clientToken, adminCall, userGroups, appGroup, searchUsers, getUser, groupMembers, forgetGroupMembers };
+  return {
+    clientToken, adminCall, userGroups, recentUserGroups, forgetUserGroups, appGroup, searchUsers, getUser, groupMembers, forgetGroupMembers
+  };
 }
 
 module.exports = { KEYCLOAK_ID, keycloakId, isConfigured, createKeycloakAdmin, ...createKeycloakAdmin() };

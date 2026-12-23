@@ -131,7 +131,7 @@ test('GET /centre/me without the read client grants ssl-view from the token with
 
 test('GET /centre/me lists every administered app for the DST admin', async (t) => {
   readClientOn(t);
-  t.mock.method(kc, 'userGroups', async () => [group('/CENTRE/SUPER_USER')]);
+  t.mock.method(kc, 'recentUserGroups', async () => [group('/CENTRE/SUPER_USER')]);
   // A realm role of the same name is not the epic-centre client role.
   const body = await callMe(['ai_search_user']);
   assert.deepStrictEqual(body.capabilities, ['access-admin', 'dst-admin']);
@@ -166,7 +166,7 @@ test('GET /centre/me gives a DEMI_CENTRE_LOCAL_USERS user with no recognised rol
 
 test('GET /centre/me grants ai-search from the epic-centre client role in the token', async (t) => {
   readClientOn(t);
-  t.mock.method(kc, 'userGroups', async () => [group('/TRACK/INSTANCE_ADMIN')]);
+  t.mock.method(kc, 'recentUserGroups', async () => [group('/TRACK/INSTANCE_ADMIN')]);
   const body = await callMe([], centreRoles('ai_search_user'));
   assert.deepStrictEqual(body.capabilities, ['access-admin', 'ai-search']);
   assert.deepStrictEqual(body.adminApps, ['epic_track']);

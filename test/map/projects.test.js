@@ -144,6 +144,12 @@ test('a query parameter is refused', async () => {
   assert.strictEqual(res.statusCode, 400);
 });
 
+test('the feed query has no TOP, which the SDK would page 10 rows at a time', async (t) => {
+  const query = fakeWhereQuery(t, [project('1')]);
+  await feed(STAFF);
+  assert.doesNotMatch(query.mock.calls[0].arguments[1].query, /\bTOP\b/i);
+});
+
 test('a feed over the cap answers 500, not a cut list', async (t) => {
   t.mock.method(cosmos, 'query', async () => ({ items: Array.from({ length: MAP_CAP + 1 }, (_, i) => project(String(i))) }));
   const res = await feed(STAFF);

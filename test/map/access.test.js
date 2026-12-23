@@ -27,10 +27,12 @@ const signedIn = (roles, claims) => ({ user: { sub: SUB, iss: 'https://keycloak.
 /** A staff caller signed in with IDIR. */
 const staff = (roles = ['staff']) => signedIn(roles, { identity_provider: 'idir' });
 
-/** Read client on; `userGroups` answers `groups`, or runs it when it is a function. */
+/** Read client on; both group reads answer `groups`, or run it when it is a function. */
 function keycloak(t, groups) {
   useEnv(t, { DEMI_CENTRE_KC_READ_CLIENT_ID: 'demi-centre-read' });
-  t.mock.method(kc, 'userGroups', typeof groups === 'function' ? groups : async () => groups);
+  const read = typeof groups === 'function' ? groups : async () => groups;
+  t.mock.method(kc, 'userGroups', read);
+  t.mock.method(kc, 'recentUserGroups', read);
 }
 
 /** Consultation access and whether requireMapAdmin lets the request through. */
@@ -55,7 +57,7 @@ test('a MAP/ADMIN member reads consultation areas and is a map admin', async (t)
 test('the DST admin and the sysadmin role each get consultation access and map admin', async (t) => {
   keycloak(t, [DST_ADMIN]);
   assert.deepStrictEqual(await check(staff()), { consultation: true, admin: true });
-  kc.userGroups.mock.mockImplementation(async () => []);
+  keycloak(t, []);
   assert.deepStrictEqual(await check(staff(['staff', 'sysadmin'])), { consultation: true, admin: true });
 });
 
@@ -63,9 +65,9 @@ test('without an IDIR sign-in a map admin, the DST admin and sysadmin stay map a
   const claims = { identity_provider: 'bceidbasic' };
   keycloak(t, [MAP_ADMIN]);
   assert.deepStrictEqual(await check(signedIn(['staff'], claims)), { consultation: false, admin: true });
-  kc.userGroups.mock.mockImplementation(async () => [DST_ADMIN]);
+  keycloak(t, [DST_ADMIN]);
   assert.deepStrictEqual(await check(signedIn(['staff'], claims)), { consultation: false, admin: true });
-  kc.userGroups.mock.mockImplementation(async () => []);
+  keycloak(t, []);
   assert.deepStrictEqual(await check(signedIn(['staff', 'sysadmin'], claims)), { consultation: false, admin: true });
 });
 
@@ -83,6 +85,12 @@ test('a Keycloak read that throws gives no consultation access and no error', as
   const warn = t.mock.method(logger, 'warn', () => {});
   assert.deepStrictEqual(await mapAccessOf(staff()), { level: 0, consultation: false, admin: false });
   assert.strictEqual(warn.mock.callCount(), 1);
+});
+
+test('a map admin removed in the last minute still views, but an admin write is refused', async (t) => {
+  keycloak(t, []);
+  t.mock.method(kc, 'recentUserGroups', async () => [MAP_ADMIN]);
+  assert.deepStrictEqual(await check(staff()), { consultation: true, admin: false });
 });
 
 test('the epic_map access levels list Consultation areas (1) and Map admin (2) for a map admin', async (t) => {

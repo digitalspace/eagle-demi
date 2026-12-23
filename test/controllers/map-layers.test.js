@@ -31,7 +31,7 @@ function world(t, { groups = [], projects = [{ id: 'p1', read: ['staff'] }] } = 
   const held = config.enrichmentSources;
   config.enrichmentSources = [FOOTPRINTS, AREAS];
   t.after(() => { config.enrichmentSources = held; });
-  t.mock.method(kc, 'userGroups', async () => groups);
+  t.mock.method(kc, 'recentUserGroups', async () => groups);
   stubDelegationKeys(t);
   const audits = [];
   t.mock.method(audit, 'auditEvent', (req, event) => audits.push(event));
@@ -229,7 +229,7 @@ test('no withheld line for a caller who sees the layer, one without the group, o
   world(t, { groups: [CONSULTATION] });
   const info = t.mock.method(logger, 'info', () => {});
   await manifest(staff());
-  kc.userGroups.mock.mockImplementation(async () => []);
+  kc.recentUserGroups.mock.mockImplementation(async () => []);
   await manifest({ user: person(NOT_IDIR), query: {}, params: {} });
   await manifest({ user: { keyId: 'k-1', realm_access: { roles: ['sysadmin'] } }, query: {}, params: {} });
   assert.strictEqual(info.mock.callCount(), 0);

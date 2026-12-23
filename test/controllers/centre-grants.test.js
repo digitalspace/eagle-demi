@@ -127,6 +127,9 @@ function setup(t, {
   });
   const forgotten = [];
   t.mock.method(keycloakAdmin, 'forgetGroupMembers', (groupId) => { forgotten.push(groupId); });
+  // The users whose groups the API holds a kept answer for.
+  const kept = new Set(members.keys());
+  t.mock.method(keycloakAdmin, 'forgetUserGroups', (userId) => { kept.delete(userId); });
 
   t.mock.method(accessRequests, 'findById', async (id, appName) => {
     targetReads.push(`request ${id}`);
@@ -161,7 +164,7 @@ function setup(t, {
 
   const held = userId => members.get(userId).map(g => g.path).sort();
   const stopFailing = () => { failOn = null; };
-  return { held, writes, forgotten, targetReads, audits, sent, warnings, store, submitCalls, stopFailing };
+  return { held, writes, forgotten, kept, targetReads, audits, sent, warnings, store, submitCalls, stopFailing };
 }
 
 const caller = sub => ({ sub, preferred_username: 'First', azp: 'eagle-admin-console' });
@@ -201,6 +204,18 @@ test('a grant leaves the user in only the chosen subgroup of that app and keeps 
   assert.deepStrictEqual(writes, [`remove ${G.trackViewer.id}`, `add ${G.trackEditor.id}`]);
   assert.deepStrictEqual(forgotten, [G.trackViewer.id, G.trackEditor.id]);
   assert.deepStrictEqual(audits.map(event => [event.action, event.targetId]), [['centre.access.grant', STAFF]]);
+});
+
+test('a grant to a user with no level in the app drops that user\'s kept groups and no one else\'s', async (t) => {
+  const { kept } = setup(t, { staffGroups: [] });
+  await grant(TRACK_ADMIN, STAFF, { appName: 'epic_track', groupName: 'EDITOR' });
+  assert.deepStrictEqual([kept.has(STAFF), kept.has(OTHER_STAFF)], [false, true]);
+});
+
+test('a revoke drops the user\'s kept groups', async (t) => {
+  const { kept } = setup(t);
+  await revoke(TRACK_ADMIN, STAFF, 'epic_track');
+  assert.strictEqual(kept.has(STAFF), false);
 });
 
 test('a grant row names the admin and the user from Keycloak, not from the token', async (t) => {
