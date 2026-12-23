@@ -58,10 +58,9 @@ param minioKeyPrefix = ''
 //
 // A name here says `demi-kv-prod` holds that secret; naming one it does not hold points the app
 // setting at nothing. `edge-secret` is the Front Door shared secret, set by hand in the vault.
-// `access-gate-password` is not named: prod runs ungated.
+// `notify-api-key` is not named: prod DEMI does not call eagle-notify, so the vault has none.
+// `access-gate-password` is not named either: prod runs ungated.
 param optionalSecretNames = [
-  // The function key eagle-notify accepts; see the eagle-notify section below.
-  'notify-api-key'
   'edge-secret'
   // The PDF title worker's own key; see the PDF title worker section below.
   'pdf-title-worker-api-key'
@@ -289,10 +288,9 @@ param assessmentPass = true
 param roleSyncClientId = 'demi-role-sync'
 
 // ── eagle-notify ──────────────────────────────────────────────────────────────────────────────
-// The key is the vault's `notify-api-key`, named in optionalSecretNames above. The first run after
-// wiring announces only Updates published in the last 7 days (NOTIFY_WINDOW_MS).
-param notifyApiBase = 'https://epic-notify-api-fc-prod.azurewebsites.net'
-// Reader links stay off: linkBaseUrl serves the Angular site, which has no /updates route.
+// Empty: no announce timer and no notification claim. Wired later, it announces only Updates
+// published in the last 7 days (NOTIFY_WINDOW_MS), not every published Update.
+param notifyApiBase = ''
 
 // ── Public site access curtain ─────────────────────────────────────────────────────────────────
 // Prod runs ungated, so `access-gate-password` is not named in optionalSecretNames above and
