@@ -1,8 +1,7 @@
 'use strict';
 
 // The centre half of audit-cud-coverage.test.js, which imports no /centre/* controller: every
-// privileged centre write records one row when it lands and one when it is refused. Rows are
-// collected through the real transport seam, so a row that never reaches a stream fails here.
+// privileged centre write records one row when it lands and one when it is refused.
 
 process.env.NODE_ENV = 'test';
 // Both, before src/config is first required: the writer is inert without them (utils/audit.js), so

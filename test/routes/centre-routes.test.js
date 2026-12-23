@@ -59,8 +59,7 @@ const CENTRE_ROUTES = [
 const CENTRE_PATHS = CENTRE_ROUTES.map(([, path]) => path);
 
 /** The route table as built with `enabled`; config is read once, when routes.js loads. */
-// An enabled slice needs an audit destination or the table refuses to build (src/centre/audit-guard.js),
-// so the enabled case configures one. `dcr: false` is the deploy that guard exists for.
+// An enabled slice needs an audit destination or the table refuses to build; `dcr: false` is that deploy.
 function tableWith(enabled, { dcr = true } = {}) {
   const saved = {
     centreEnabled: config.centreEnabled,

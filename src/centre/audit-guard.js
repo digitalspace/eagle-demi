@@ -1,12 +1,10 @@
 'use strict';
 
 /**
- * Keeps the centre slice from running without its audit trail. Not in src/config.js: the comment on
- * `auditDcrEndpoint` there still holds, and refusing to start is not the same as failing a request.
- *
- * Called from src/http/routes.js, which already decides the slice is on, not from api/index.js,
- * which is exactly on the recorded 400-line cap; so it throws as the route table is first built.
+ * Keeps the centre slice from running without its audit trail. Not in src/config.js, whose
+ * `auditDcrEndpoint` comment still holds: refusing to start is not the same as failing a request.
  */
+// Called from src/http/routes.js, not api/index.js, which is on the recorded 400-line cap.
 
 const config = require('../config');
 
