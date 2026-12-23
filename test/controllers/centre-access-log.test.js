@@ -328,3 +328,15 @@ test('a reject row names the requester from the detail and never returns the hid
   assert.ok(!JSON.stringify(entry).includes('10.0.x.x'));
   assert.ok(!JSON.stringify(entry).includes('c-1'));
 });
+
+test('a refused row reads as refused, not as a change that was made', async (t) => {
+  setup(t, {
+    groups: TRACK_ADMIN,
+    answers: [[row(ID_A, '2026-12-20T10:00:00.000Z', { reason: 'target-dst-admin' }, { Outcome: 'refused' })]]
+  });
+
+  const [entry] = (await get()).body.rows;
+
+  // The whole point of recording a refusal: 'succeeded' here would read as "this access was granted".
+  assert.deepStrictEqual([entry.result, entry.reason], ['refused', 'target-dst-admin']);
+});

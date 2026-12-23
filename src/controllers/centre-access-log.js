@@ -36,6 +36,10 @@ const EVENT_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$
 const MAX_CURSOR_IDS = 1000;
 const CONTROL = /[\p{Cc}\p{Cf}\u2028\u2029]/u;
 
+// Outcomes that are not a success. A refused attempt reading as 'succeeded' would be worse than
+// not recording it at all, so anything unrecognised stays out of this table rather than in it.
+const RESULTS = { failure: 'failed', refused: 'refused' };
+
 const UNAVAILABLE = 'The access log is not available.';
 const REFUSED = 'You cannot read the access log of this application.';
 
@@ -153,7 +157,7 @@ function viewOf(row) {
       granted: action === 'approve' || action === 'grant' ? text(detail.groupName) : null
     },
     accessRequestId: isReject ? text(row.TargetId) : text(detail.accessRequestId),
-    result: row.Outcome === 'failure' ? 'failed' : 'succeeded',
+    result: RESULTS[row.Outcome] || 'succeeded',
     reason: text(detail.reason),
     status: Number.isInteger(detail.status) ? detail.status : null
   };

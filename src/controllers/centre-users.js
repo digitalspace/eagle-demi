@@ -9,7 +9,7 @@ const kc = require('../centre/keycloak-admin');
 const kcManage = require('../centre/keycloak-manage');
 const { APPS } = require('../centre/catalog');
 const { appLevels, canAdminApp, isDstAdmin, grantableLevels } = require('../centre/access-model');
-const { logRefusal } = require('../middleware/centre-auth');
+const { auditRefusal } = require('../centre/refusal');
 const { keycloakFailed, appGroupOrNull, userIdOf, isIdirName, isCentreUser } = require('./centre');
 const { auditEvent } = require('../utils/audit');
 const { actorDetail, targetDetail, failureDetail } = require('../centre/audit-people');
@@ -21,8 +21,9 @@ const LIST_LIMIT = 30;
 const LIST_WINDOW_MS = 60 * 1000;
 const GROUPED_APPS = APPS.filter(app => app.group);
 
-function refuse(req, res, route, reason, error) {
-  logRefusal(route, req.user, reason);
+/** `event` names the action that was refused; without one the refusal is logged but not audited. */
+function refuse(req, res, route, reason, error, event = {}) {
+  auditRefusal(req, { route, reason, ...event });
   return res.status(403).json({ error: `Forbidden. ${error}` });
 }
 
@@ -140,14 +141,21 @@ exports.getUser = async (req, res) => {
 const isEnabledBody = body => Boolean(body) && typeof body === 'object' && !Array.isArray(body) &&
   Object.keys(body).length === 1 && typeof body.enabled === 'boolean';
 
+/**
+ * The action a refused account change is recorded against, so it sits with the successes under the
+ * access log's `account` filter. A body that never named one reads as disable, the stricter label.
+ */
+const enableAction = body => (isEnabledBody(body) && body.enabled ? 'centre.user.enable' : 'centre.user.disable');
+
 /** PATCH /centre/users/:userId with `{enabled}` */
 exports.setUserEnabled = async (req, res) => {
   try {
     if (!kc.isConfigured('read') || !kc.isConfigured('manage')) return notConfigured(res);
     const userId = userIdParam(req);
     if (!userId) return userNotFound(res);
-    if (isSelf(req, userId)) return refuse(req, res, 'user-enabled', 'self', 'You cannot turn your own account on or off.');
-    if (!isDstAdmin(await kc.userGroups(req.user.sub))) return refuse(req, res, 'user-enabled', 'not-admin', 'Only a DST admin may turn accounts on or off.');
+    const refusedEvent = { action: enableAction(req.body), targetType: 'user', targetId: userId };
+    if (isSelf(req, userId)) return refuse(req, res, 'user-enabled', 'self', 'You cannot turn your own account on or off.', refusedEvent);
+    if (!isDstAdmin(await kc.userGroups(req.user.sub))) return refuse(req, res, 'user-enabled', 'not-admin', 'Only a DST admin may turn accounts on or off.', refusedEvent);
     if (!isEnabledBody(req.body)) {
       return res.status(400).json({ error: 'The body must be {"enabled": true} or {"enabled": false} and nothing else.' });
     }
@@ -157,7 +165,8 @@ exports.setUserEnabled = async (req, res) => {
 
     const { enabled } = req.body;
     if (!enabled && isDstAdmin(await kc.userGroups(userId))) {
-      return refuse(req, res, 'user-enabled', 'target-dst-admin', 'Another DST admin\'s account cannot be turned off.');
+      return refuse(req, res, 'user-enabled', 'target-dst-admin', 'Another DST admin\'s account cannot be turned off.',
+        { ...refusedEvent, detail: targetDetail(user) });
     }
     const event = {
       action: enabled ? 'centre.user.enable' : 'centre.user.disable',
