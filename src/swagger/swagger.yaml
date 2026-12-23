@@ -362,7 +362,9 @@ paths:
             `trackWorkId`. A phase `source` is `documents`, `eagle`, `track`, `sheet` or `demi`. On 1996 and
             2002 assessments the sheet's known dates win: a documents phase or Eagle milestone whose
             dates came from the sheet carries `dateSource: sheet`, as does each sheet milestone
-            added to `milestones`.
+            added to `milestones`. Phases come in the Act's stage order; a phase whose `stage` is null
+            comes before the first staged phase that starts later, else after the last dated phase, and
+            one with no start date comes last.
         '400':
           description: >-
             Unknown dataset (also when a `project` filter is sent), unsupported query parameter,
