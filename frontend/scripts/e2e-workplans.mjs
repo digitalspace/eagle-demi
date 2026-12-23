@@ -94,6 +94,18 @@ export async function checkActs(context, base, timeout) {
   return reasons;
 }
 
+/** Runs in the page before the app: `read` gives each Act's axis labels by section id, `first` holds those of the first draw. */
+const watchAxes = (ids) => {
+  const read = () => Object.fromEntries(ids.map((id) => [id, [...document.querySelectorAll(`#${id} .wp-ov-tkl`)].map((el) => el.textContent).join(' | ')]));
+  window.axes = { read, first: null };
+  new MutationObserver((_, observer) => {
+    const got = read();
+    if (!Object.values(got).some(Boolean)) return;
+    window.axes.first = got;
+    observer.disconnect();
+  }).observe(document, { childList: true, subtree: true });
+};
+
 /**
  * Each Act's axis labels by section id, once every Act named in `equal` shows those labels and every one in `differ`
  * shows others. Which labels fit follows the track width the Overview last measured.
@@ -101,18 +113,18 @@ export async function checkActs(context, base, timeout) {
 const axisLabels = (page, timeout, { equal = {}, differ = {} } = {}) =>
   page
     .waitForFunction(
-      ({ ids, equal, differ }) => {
-        const got = Object.fromEntries(ids.map((id) => [id, [...document.querySelectorAll(`#${id} .wp-ov-tkl`)].map((el) => el.textContent).join(' | ')]));
+      ({ equal, differ }) => {
+        const got = window.axes.read();
         return Object.keys(equal).every((id) => got[id] === equal[id]) && Object.keys(differ).every((id) => got[id] !== differ[id]) && got;
       },
-      { ids: ACT_IDS, equal, differ },
+      { equal, differ },
       { timeout }
     )
     .then((handle) => handle.jsonValue());
 
 /**
  * Reasons a window resize with the 2018 Act minimized fails to lay out the other Acts' axes as a fresh load at the
- * new width does, or the 2018 axis once it reopens. A hidden Act measures 0 px wide, so measuring it would keep the old width.
+ * new width does, or the 2018 axis once it reopens. Measuring a hidden Act that has no layout (0 px) would keep the old width.
  */
 export async function checkResize(context, base, timeout) {
   const [from, to] = [1440, 1100];
@@ -120,10 +132,24 @@ export async function checkResize(context, base, timeout) {
   const page = await context.newPage();
   try {
     await page.clock.setFixedTime(FIXTURE_TODAY);
+    await page.addInitScript(watchAxes, ACT_IDS);
     const load = async (width) => {
       await page.setViewportSize({ width, height: 900 });
       await page.goto(new URL('/workplans', base).toString(), { waitUntil: 'domcontentloaded' });
-      await page.locator('#act-1996 .wp-ov-tkl').first().waitFor({ timeout });
+      // The Overview first draws at a placeholder width, then redraws every Act at the measured one.
+      const redrawn = () => {
+        const { first, read } = window.axes;
+        const got = read();
+        return first !== null && Object.keys(first).some((id) => got[id] !== first[id]);
+      };
+      await page.waitForFunction(redrawn, null, { timeout }).catch(async () => {
+        const first = await page.evaluate(() => window.axes.first);
+        throw new Error(
+          first
+            ? `the axis labels at ${width}px never changed from the first draw, so the check cannot tell a measured draw from the placeholder; change the widths`
+            : `the axis labels never rendered at ${width}px`
+        );
+      });
     };
     const trackPx = () => page.locator('#act-2002 .wp-ov-tlx').evaluate((box) => box.clientWidth - 368);
 
