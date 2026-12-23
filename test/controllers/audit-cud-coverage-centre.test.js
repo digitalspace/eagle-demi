@@ -265,7 +265,7 @@ test('every service-inventory write is audited, refusals included', async (t) =>
   });
 
   await t.test('a read refused for want of a role writes no row', async () => {
-    // Reads are finding 17, deliberately out of this change: the log line is still the only trace.
+    // Auditing reads is a separate change; here the log line is still the only trace of one.
     const noRoles = { sub: STAFF, preferred_username: 'b1guid@idir', resource_access: { 'epic-centre': { roles: [] } } };
     const { res, rows: written } = await rowsFrom(r => controller.listUrls({ user: noRoles, headers: BEARER, params: {} }, r));
     assert.strictEqual(res.statusCode, 403);

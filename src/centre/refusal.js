@@ -15,7 +15,7 @@ const { auditEvent } = require('../utils/audit');
  * @param {object} req      Express request. Supplies the actor, which is read from the token only.
  * @param {object} refusal  { route, reason, sub?, action?, targetType?, targetId?, detail? }
  *   `action` is the action that was refused, named exactly as its successful form, so the row sorts
- *   beside the successes. Omit it for a read: those are finding 17, not this one.
+ *   beside the successes. Omit it for a read, which is logged only.
  */
 function auditRefusal(req, { route, reason, sub, action, targetType = 'user', targetId = '', detail }) {
   logRefusal(route, { sub: sub || (req && req.user && req.user.sub) }, reason);
