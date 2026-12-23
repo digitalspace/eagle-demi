@@ -10,7 +10,7 @@ const PAGE_SIZE = 1000;
 // Stops a runaway query; no business project needs a second page today.
 const MAX_PAGES = 5;
 
-const MINE_DATASET = 'MineBCMI';
+export const MINE_DATASET = 'MineBCMI';
 
 /** Business list of projects with NRPTI data, by Eagle id. Names are for the reader only. */
 const NRPTI_PROJECTS: Record<string, string> = {
@@ -121,7 +121,7 @@ export interface NrptiMine {
   permitNumber: string | null;
 }
 
-interface NrptiDocument {
+export interface NrptiDocument {
   id: string;
   fileName: string;
   url: string;
@@ -148,7 +148,7 @@ interface RecordSet {
   truncated: NrptiTruncation[];
 }
 
-type Row = Record<string, unknown>;
+export type Row = Record<string, unknown>;
 
 interface SearchResult {
   rows: Row[];
@@ -156,7 +156,7 @@ interface SearchResult {
   complete: boolean;
 }
 
-const text = (value: unknown): string => (typeof value === 'string' ? value.trim() : '');
+export const text = (value: unknown): string => (typeof value === 'string' ? value.trim() : '');
 const isPublic = (item: Row): boolean => Array.isArray(item['read']) && item['read'].includes('public');
 const isWebUrl = (value: unknown): boolean => /^https?:\/\//i.test(text(value));
 
@@ -179,7 +179,7 @@ async function searchPage(params: SearchParams, pageNum: number, signal?: AbortS
 }
 
 /** Pages until NRPTI's total is reached or a page comes back short, at most MAX_PAGES. */
-async function search(params: SearchParams, signal?: AbortSignal): Promise<SearchResult> {
+export async function search(params: SearchParams, signal?: AbortSignal): Promise<SearchResult> {
   const rows: Row[] = [];
   let total: number | null = null;
   for (let pageNum = 0; pageNum < MAX_PAGES; pageNum++) {
@@ -216,26 +216,30 @@ function toMine(row: Row): NrptiMine {
   };
 }
 
+/** A row's documents that are public and have a web link. */
+export const publicDocuments = (row: Row): Row[] =>
+  (Array.isArray(row['documents']) ? (row['documents'] as unknown[]) : [])
+    .filter((doc): doc is Row => !!doc && typeof doc === 'object' && isWebUrl((doc as Row)['url']))
+    .filter(isPublic);
+
+export const toDocument = (doc: Row): NrptiDocument => ({
+  id: text(doc['_id']) || text(doc['url']),
+  fileName: text(doc['fileName']) || 'Document',
+  url: text(doc['url']),
+});
+
 /** `issuedTo` is never read: it can hold a person's name. */
 function toRecord(row: Row): NrptiRecord {
   const schema = text(row['_schemaName']);
   const kind = RECORD_KINDS[schema] ?? schema;
   const agencyCode = text(row['issuingAgency']);
-  const documents = (Array.isArray(row['documents']) ? (row['documents'] as unknown[]) : [])
-    .filter((doc): doc is Row => !!doc && typeof doc === 'object' && isWebUrl((doc as Row)['url']))
-    .filter(isPublic)
-    .map((doc) => ({
-      id: text(doc['_id']) || text(doc['url']),
-      fileName: text(doc['fileName']) || 'Document',
-      url: text(doc['url']),
-    }));
   return {
     id: text(row['_id']),
     kind,
     title: text(row['recordName']) || kind,
     dateIssued: text(row['dateIssued']) || null,
     agency: AGENCIES[agencyCode] ?? agencyCode.replace(/^AGENCY_/, ''),
-    documents,
+    documents: publicDocuments(row).map(toDocument),
   };
 }
 
@@ -249,7 +253,7 @@ async function searchRecords(filter: SearchParams, signal?: AbortSignal): Promis
 }
 
 /** Rows without an id are dropped: they cannot be told apart. */
-const uniqueById = <T extends { id: string }>(items: T[]): T[] => [
+export const uniqueById = <T extends { id: string }>(items: T[]): T[] => [
   ...new Map(items.filter((item) => item.id).map((item) => [item.id, item])).values(),
 ];
 

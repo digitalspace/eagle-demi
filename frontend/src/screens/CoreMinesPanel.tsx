@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { ApiError } from '../api/client';
 import { useCoreMines, type CoreMine, type CorePermit } from '../api/core-mines';
+import { useNrptiPermitFiles, type PermitFile, type PermitFiles } from '../api/nrpti-permit-files';
 import { dayMonthYear } from '../dates';
 
 const UNFOLDED_UP_TO = 10;
@@ -31,26 +32,65 @@ function StatusPill({ status }: { status: CorePermit['status'] }) {
   return <Missing />;
 }
 
-/** `data-label` stands in for the column header on a phone, short enough for both dates to share a line. */
-function PermitRow({ permit }: { permit: CorePermit }) {
+function FileRow({ permitNo, files }: { permitNo: string; files: PermitFile[] }) {
   return (
     <tr>
-      <th scope="row">{permit.permitNo || <Missing />}</th>
-      <td>
-        <StatusPill status={permit.status} />
+      <td colSpan={5}>
+        <details className="ps-sources">
+          <summary className="ps-sources__summary">
+            {files.length} {files.length === 1 ? 'file' : 'files'} for {permitNo}
+          </summary>
+          <ul className="ps-list ps-list--nested">
+            {files.map((file) => (
+              <li key={file.id} className="ps-list__row">
+                <span className="ps-list__date">{dayMonthYear(file.issuedOn) || <Missing />}</span>
+                {/* Some file names are one unbroken word, wider than a phone. */}
+                <span className="cell__mono--wrap">
+                  <a className="ps-card__link" href={file.url} target="_blank" rel="noopener noreferrer">
+                    {file.fileName}
+                    <span className="visually-hidden"> (opens in a new tab)</span>
+                  </a>
+                </span>
+              </li>
+            ))}
+          </ul>
+        </details>
       </td>
-      <td className="cell--nowrap" data-label="Issued">
-        {dayMonthYear(permit.firstIssuedAt) || <Missing />}
-      </td>
-      <td className="cell--nowrap" data-label="Ends">
-        {dayMonthYear(permit.authorizationEndDate) || <Missing />}
-      </td>
-      <td data-label="Permittee">{permit.permittee || <Missing />}</td>
     </tr>
   );
 }
 
-function Permits({ permits, mineName }: { permits: CorePermit[]; mineName: string }) {
+/** `data-label` stands in for the column header on a phone, short enough for both dates to share a line. */
+function PermitRow({ permit, files }: { permit: CorePermit; files: PermitFile[] }) {
+  return (
+    <>
+      <tr>
+        <th scope="row">{permit.permitNo || <Missing />}</th>
+        <td>
+          <StatusPill status={permit.status} />
+        </td>
+        <td className="cell--nowrap" data-label="Issued">
+          {dayMonthYear(permit.firstIssuedAt) || <Missing />}
+        </td>
+        <td className="cell--nowrap" data-label="Ends">
+          {dayMonthYear(permit.authorizationEndDate) || <Missing />}
+        </td>
+        <td data-label="Permittee">{permit.permittee || <Missing />}</td>
+      </tr>
+      {permit.permitNo && files.length > 0 && <FileRow permitNo={permit.permitNo} files={files} />}
+    </>
+  );
+}
+
+function filesStatus(files: PermitFiles | undefined, anyListed: boolean): string {
+  if (!files) return 'Loading permit files from NRPTI…';
+  if (!anyListed) return 'No permit files are available from NRPTI.';
+  return 'Files come from NRPTI, which does not have them all. The newest may be missing.';
+}
+
+function Permits({ permits, mineNo, mineName }: { permits: CorePermit[]; mineNo: string; mineName: string }) {
+  const { files, isError } = useNrptiPermitFiles(mineNo);
+  const filesOf = (permit: CorePermit) => files?.get(permit.permitNo ?? '') ?? [];
   // Decided once when the mine mounts, so a refetch never snaps an open list shut.
   const [open, setOpen] = useState(permits.length <= UNFOLDED_UP_TO);
   const openCount = permits.filter((permit) => permit.status === 'open').length;
@@ -72,10 +112,20 @@ function Permits({ permits, mineName }: { permits: CorePermit[]; mineName: strin
         </thead>
         <tbody>
           {inOrder(permits).map((permit, i) => (
-            <PermitRow key={i} permit={permit} />
+            <PermitRow key={i} permit={permit} files={filesOf(permit)} />
           ))}
         </tbody>
       </table>
+      {isError && (
+        <p className="ps-list__text" role="alert">
+          Permit files could not be loaded from NRPTI.
+        </p>
+      )}
+      {!isError && (
+        <p className="ps-list__text" role="status">
+          {filesStatus(files, permits.some((permit) => filesOf(permit).length > 0))}
+        </p>
+      )}
     </details>
   );
 }
@@ -87,7 +137,7 @@ function MineCard({ mine }: { mine: CoreMine }) {
       <h3 className="ps-card__title">{name}</h3>
       <p className="ps-card__text">Mine number {mine.mineNo}</p>
       {mine.permits.length > 0 ? (
-        <Permits permits={mine.permits} mineName={name} />
+        <Permits permits={mine.permits} mineNo={mine.mineNo} mineName={name} />
       ) : (
         <p className="ps-card__text">CORE lists no permits for this mine.</p>
       )}

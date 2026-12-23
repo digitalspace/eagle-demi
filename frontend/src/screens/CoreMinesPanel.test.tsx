@@ -2,11 +2,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import { CoreMinesPanel } from './CoreMinesPanel';
 import type { CoreMine, CorePermit } from '../api/core-mines';
+import { useNrptiPermitFiles } from '../api/nrpti-permit-files';
 import { trackException } from '../telemetry';
 import { json, respond } from '../test-http';
 import { queryWrapper, testQueryClient, withQueryClient } from '../test-query';
 
 vi.mock('../telemetry', () => ({ trackException: vi.fn() }));
+vi.mock('../api/nrpti-permit-files', () => ({ useNrptiPermitFiles: vi.fn() }));
 
 const permit = (permitNo: string, over: Partial<CorePermit> = {}): CorePermit => ({
   permitNo,
@@ -37,7 +39,10 @@ const rowsOf = (table: HTMLElement) =>
     .slice(1)
     .map((row) => [...(row as HTMLTableRowElement).cells].map((cell) => cell.textContent));
 
-beforeEach(() => vi.mocked(trackException).mockClear());
+beforeEach(() => {
+  vi.mocked(trackException).mockClear();
+  vi.mocked(useNrptiPermitFiles).mockReset().mockReturnValue({ files: new Map(), isError: false });
+});
 afterEach(() => vi.unstubAllGlobals());
 
 describe('CoreMinesPanel', () => {
@@ -98,6 +103,71 @@ describe('CoreMinesPanel', () => {
 
     expect(await screen.findByRole('heading', { name: 'Unnamed mine' })).toBeInTheDocument();
     expect(screen.getByText('CORE lists no permits for this mine.')).toBeInTheDocument();
+  });
+
+  it('lists NRPTI files under the permit they belong to, as new-tab links in the order given', async () => {
+    const files = new Map([
+      [
+        'M-1',
+        [
+          { id: 'd1', fileName: 'Amendment 2.pdf', url: 'https://files.test/d1', issuedOn: '2023-08-01' },
+          { id: 'd2', fileName: 'Amendment 1.pdf', url: 'https://files.test/d2', issuedOn: null },
+        ],
+      ],
+      ['M-3', [{ id: 'd3', fileName: 'Permit.pdf', url: 'https://files.test/d3', issuedOn: '2020-02-02' }]],
+    ]);
+    vi.mocked(useNrptiPermitFiles).mockReturnValue({ files, isError: false });
+    respond(json([mine({ permits: [permit('M-1'), permit('M-2'), permit('M-3')] })]));
+
+    renderPanel();
+
+    const fold = (await screen.findByText('2 files for M-1')).closest('details')!;
+    expect(fold).not.toHaveAttribute('open');
+    expect(fold.closest('tr')!.previousElementSibling).toHaveTextContent(/^M-1Open/);
+    expect(screen.queryByText(/files? for M-2/)).not.toBeInTheDocument();
+    expect(screen.getByText('1 file for M-3')).toBeInTheDocument();
+    const items = within(fold).getAllByRole('listitem', { hidden: true });
+    expect(items.map((item) => item.textContent)).toEqual([
+      '1 Aug 2023Amendment 2.pdf (opens in a new tab)',
+      '—Not recordedAmendment 1.pdf (opens in a new tab)',
+    ]);
+    const link = within(items[0]).getByRole('link', { hidden: true });
+    expect(link).toHaveAttribute('href', 'https://files.test/d1');
+    expect(link).toHaveAttribute('target', '_blank');
+    expect(screen.getByRole('status')).toHaveTextContent('The newest may be missing.');
+    expect(useNrptiPermitFiles).toHaveBeenCalledWith('0000001');
+  });
+
+  it('says the permit files are loading until NRPTI answers', async () => {
+    vi.mocked(useNrptiPermitFiles).mockReturnValue({ files: undefined, isError: false });
+    respond(json([mine()]));
+
+    renderPanel();
+
+    expect(await screen.findByRole('status')).toHaveTextContent('Loading permit files from NRPTI…');
+  });
+
+  it('says there are no files when NRPTI has some only for a permit CORE does not list', async () => {
+    const files = new Map([
+      ['M-9', [{ id: 'd1', fileName: 'Permit.pdf', url: 'https://files.test/d1', issuedOn: '2020-02-02' }]],
+    ]);
+    vi.mocked(useNrptiPermitFiles).mockReturnValue({ files, isError: false });
+    respond(json([mine()]));
+
+    renderPanel();
+
+    expect(await screen.findByRole('status')).toHaveTextContent('No permit files are available from NRPTI.');
+  });
+
+  it('still shows the permits when their files could not be loaded, and says so', async () => {
+    vi.mocked(useNrptiPermitFiles).mockReturnValue({ files: undefined, isError: true });
+    respond(json([mine()]));
+
+    renderPanel();
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Permit files could not be loaded from NRPTI.');
+    expect(screen.getByRole('rowheader', { name: 'M-1' })).toBeInTheDocument();
+    expect(screen.queryByRole('link', { hidden: true })).not.toBeInTheDocument();
   });
 
   it('leaves out mines from any other source', async () => {
