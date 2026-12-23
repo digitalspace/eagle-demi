@@ -11603,10 +11603,12 @@ paths:
         Routed on `dev` and `test`, and elsewhere only when the map store is configured (`MAP_STORAGE_ACCOUNT` set).
         Signed-in staff (`authMiddleware`); a
         project-scoped key or a caller above level 2 gets 403 before any read. A read sent as POST because
-        the body holds geometry; it writes nothing. Each target answers on its own, so one failure never
-        fails the others. Matches carry no geometry and no contacts; the detail is
-        `GET /api/map/features/{layer}/{id}`. `pip-consultation-areas` needs a map group or the `sysadmin`
-        role, and an IDIR sign-in, as in `GET /api/map/layers`. For anyone else it is left out as a target,
+        the body holds geometry. An answered request that names `pip-consultation-areas`, as a target or a
+        selection, for a caller allowed to read it writes one `map.areas.search` audit event holding only
+        the layer key. Each target answers on its own, so one failure never fails the others. Matches carry
+        no geometry and no contacts; the detail is `GET /api/map/features/{layer}/{id}`.
+        `pip-consultation-areas` needs a map group or the `sysadmin` role, and an IDIR sign-in, as in
+        `GET /api/map/layers`. For anyone else it is left out as a target,
         and an area sent as a selection is listed in `unavailableSelections`. No query parameters.
       security:
         - ApiKeyAuth: []
@@ -11854,8 +11856,8 @@ paths:
           in: query
           required: false
           description: >-
-            Draw only this feature: the object name, a dot, then 1 to 100 letters, digits, `_` or `-`, as
-            `id` from `POST /api/map/catalogue/identify` gives it.
+            Draw only this feature: the object name, a dot, then 1 to 100 characters, none of them a comma or a
+            control character, as `id` from `POST /api/map/catalogue/identify` gives it.
           schema: { type: string }
         - name: color
           in: query
@@ -13019,8 +13021,9 @@ components:
             Set when `failed` or `refused`. From the import job: `unsupported-type`, `too-large`,
             `bad-zip`, `unsafe-zip-member`, `zip-too-large`, `not-one-shapefile`, `unreadable-file`,
             `bad-layer-name`, `too-many-features` (over 50,000), `outside-bc` (no feature touches B.C.),
-            `no-features`, `bad-source`. From the API: `scan-timeout`, `build-timeout`, `too-large` (over 50 MB), and
-            on `refused` the scan reason (`malicious`, `not-scanned`, `scan-error`, `unknown-result`).
+            `no-features`, `cannot-build` (the map files could not be written), `bad-source`.
+            From the API: `scan-timeout`, `build-timeout`, `too-large` (over 50 MB), and on `refused` the
+            scan reason (`malicious`, `not-scanned`, `scan-error`, `unknown-result`).
         message: { type: string, nullable: true, description: Short text for the owner. }
         counts:
           type: object

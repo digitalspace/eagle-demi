@@ -40,9 +40,10 @@ def run(upload, blobs=None):
 def fgb_features(data, tmp_path):
     fgb = tmp_path / "out.fgb"
     fgb.write_bytes(data)
-    out = subprocess.run(["ogr2ogr", "-f", "GeoJSONSeq", "/vsistdout/", str(fgb)],
+    # Without the option GDAL parses JSON text back into a list, which would hide how the value is stored.
+    out = subprocess.run(["ogr2ogr", "-f", "GeoJSON", "-lco", "AUTODETECT_JSON_STRINGS=NO", "/vsistdout/", str(fgb)],
                          check=True, capture_output=True, text=True).stdout
-    return [json.loads(line) for line in out.splitlines() if line]
+    return json.loads(out)["features"]
 
 
 def fgb_index_values(data, tmp_path):
@@ -95,6 +96,28 @@ def test_every_imported_point_is_in_the_lowest_zoom_tiles(tmp_path):
                          check=True, capture_output=True, text=True).stdout
     [tile] = json.loads(out)["features"]
     assert sorted(f["properties"][imports.INDEX_FIELD] for f in tile["features"][0]["features"]) == [0, 1, 2, 3, 4]
+
+
+@pytest.mark.parametrize("value", [
+    ["road", "bridge"], [1, 2], [1.5, 2.25], [True, False], ["Côte", 1, None], {"kind": "road", "lanes": 2},
+], ids=["text", "whole", "decimal", "true-false", "mixed", "object"])
+def test_list_or_object_value_is_kept_as_json_text(tmp_path, value):
+    r = run(geojson(tmp_path / "sites.geojson", [point(-120.4, 52.25, name="site", tags=value)]))
+    assert r.message["status"] == "ready"
+    [feature] = fgb_features(r.blobs.files[("imports", f"{IMPORT_ID}/features.fgb")], tmp_path)
+    assert feature["properties"]["tags"] == json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+
+@pytest.mark.parametrize("writer", ["write_tiles", "write_fgb"])
+def test_file_the_writers_refuse_fails_on_the_first_run_with_fixed_text(tmp_path, monkeypatch, writer):
+    def refuse(*args, **kwargs):
+        raise RuntimeError("tool output")
+
+    monkeypatch.setattr(imports, writer, refuse)
+    r = run(geojson(tmp_path / "sites.geojson", [point(-123.0, 49.0)]))
+    assert (r.message["status"], r.message["reason"]) == ("failed", "cannot-build")
+    assert "tool output" not in r.message["message"]
+    assert r.queue.messages == []
 
 
 def test_repeat_message_resends_the_result_and_leaves_served_outputs_alone(tmp_path):

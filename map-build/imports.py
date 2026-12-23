@@ -113,6 +113,11 @@ def features_of(path, layer, out, driver):
         raise BuildError("unreadable-file", f"layer {layer!r} cannot be read as {driver}") from e
 
 
+def flat(value):
+    """A list or object as JSON text, because FlatGeobuf has no list type; any other value as it is."""
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":")) if isinstance(value, (list, dict)) else value
+
+
 def convert(path, driver, work):
     """Writes tiles.pmtiles and features.fgb into work. Returns (counts, bounds)."""
     tiles, query_rows, boxes, dropped, repaired, in_bc, off_globe = [], [], [], 0, 0, False, False
@@ -132,7 +137,7 @@ def convert(path, driver, work):
             in_bc = in_bc or full.intersects(BC_BBOX)
             repaired += was_repaired
             boxes.append(full.bounds)
-            props = {**(f.get("properties") or {}), INDEX_FIELD: len(tiles)}
+            props = {**{k: flat(v) for k, v in (f.get("properties") or {}).items()}, INDEX_FIELD: len(tiles)}
             tiles.append({"type": "Feature", "geometry": mapping(full), "properties": props})
             query_rows.append({"type": "Feature", "geometry": mapping(query), "properties": props})
     # Like the browser preview, a file with only off-globe positions (lat and lon swapped) is outside BC.
@@ -140,8 +145,12 @@ def convert(path, driver, work):
         raise BuildError("no-features", "no feature has usable geometry")
     if not in_bc:
         raise BuildError("outside-bc", "the layer lies entirely outside BC")
-    write_tiles(TILE_LAYER, tiles, work, name="tiles.pmtiles")
-    write_fgb(query_rows, work)
+    try:
+        write_tiles(TILE_LAYER, tiles, work, name="tiles.pmtiles")
+        write_fgb(query_rows, work)
+    except RuntimeError as e:
+        log.info("the import outputs were not written: %s", e)
+        raise BuildError("cannot-build", "a map layer cannot be built from this file") from e
     bounds = [round(min(b[0] for b in boxes), 7), round(min(b[1] for b in boxes), 7),
               round(max(b[2] for b in boxes), 7), round(max(b[3] for b in boxes), 7)]
     return {"features": len(tiles), "dropped": dropped, "repaired": repaired}, bounds

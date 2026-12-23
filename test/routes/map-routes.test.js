@@ -90,3 +90,18 @@ test('in test a staff GET of a catalogue wms tile answers the upstream PNG bytes
     assert.deepEqual(Buffer.from(await res.arrayBuffer()), png);
   });
 });
+
+test('in test a feature id with encoded spaces in the bounds path reaches the warehouse decoded once', async (t) => {
+  useConfig(t, { keycloakEnabled: false });
+  const featureId = 'WHSE_TEST.SAMPLE_LAYER.North Island & Central Coast District';
+  const fetch = t.mock.method(globalThis, 'fetch', async () => new Response(JSON.stringify({
+    features: [{ id: featureId, properties: {}, geometry: { type: 'Point', coordinates: [-123, 49] } }]
+  })));
+  const token = jwt.sign({ sub: 'kc-1', realm_access: { roles: ['staff'] } }, 'suite-only');
+  await withServer(async (call) => {
+    const res = await call(`/api/map/catalogue/WHSE_TEST.SAMPLE_LAYER/features/${encodeURIComponent(featureId)}/bounds`,
+      { headers: { authorization: `Bearer ${token}` } });
+    assert.deepEqual(await res.json(), { bounds: [-123, 49, -123, 49] });
+    assert.equal(new URL(fetch.mock.calls[0].arguments[0]).searchParams.get('featureID'), featureId);
+  });
+});
