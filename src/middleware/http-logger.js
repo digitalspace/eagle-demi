@@ -7,11 +7,16 @@ const config = require('../config');
 /** Fixed text so one KQL `has` filter finds every line; the variable parts go in path and reason. */
 const EDGE_GATE_MESSAGE = '[demi-api] edge gate: request did not come through Front Door';
 
-// A bulk-download job id is a bearer capability and a suggest query a per-keystroke prefix, so this
-// request line omits both; the Functions host's own request telemetry is not covered here.
+/**
+ * The part of a URL that may be logged: the path, with a bulk-download job id masked out.
+ *
+ * The query string never is: search terms are caller-typed text about people, and demi-logs-<env> has
+ * a wider read grant and no masking — the same reason src/utils/audit.js strips names out of a
+ * dropped audit row. A job id is a bearer capability, so it is masked wherever it appears. The
+ * Functions host's own request telemetry is not covered here.
+ */
 function maskIds(url) {
-  const masked = String(url).replace(/\/bulk-downloads\/[^/?]+/, '/bulk-downloads/<id>');
-  return /^(?:\/api)?\/suggest[/]*(\?|$)/.test(masked) ? masked.split('?')[0] : masked;
+  return String(url).split('?')[0].replace(/\/bulk-downloads\/[^/]+/, '/bulk-downloads/<id>');
 }
 
 // Called by the dispatcher once the response is complete;
@@ -41,7 +46,7 @@ function logRequest(req, res, durationMs) {
   const meta = {
     evt: 'request',
     method,
-    path: String(originalUrl).split('?')[0],
+    path: originalUrl,
     status: statusCode,
     durationMs: Number(timeMs),
     bytes: Number(contentLength),

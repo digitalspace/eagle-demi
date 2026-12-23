@@ -59,9 +59,12 @@ async function call(handler, user, { params = {}, query = {}, body } = {}) {
 
 const appNames = row => row.access.map(access => access.appName);
 
+// Every list call needs a term now: an empty search returned the whole IDIR directory.
+const LIST = { query: { search: 'lee' } };
+
 test('a caller who administers no app cannot list users', async (t) => {
   directory(t, { [ADMIN.id]: [TRACK_USER] });
-  const res = await call(listUsers, token(ADMIN.id, ADMIN.username));
+  const res = await call(listUsers, token(ADMIN.id, ADMIN.username), LIST);
   assert.strictEqual(res.statusCode, 403);
   assert.strictEqual(kc.searchUsers.mock.callCount(), 0);
 });
@@ -71,16 +74,16 @@ test('the user list answers 429 past 30 calls a minute per caller, then serves a
   directory(t, { [sub]: [TRACK_ADMIN] });
   t.mock.timers.enable({ apis: ['Date'], now: 5_000_000 });
   const caller = token(sub, 'limited09@idir');
-  const first = await Promise.all(Array.from({ length: 30 }, () => call(listUsers, caller)));
+  const first = await Promise.all(Array.from({ length: 30 }, () => call(listUsers, caller, LIST)));
   assert.deepStrictEqual([...new Set(first.map(res => res.statusCode))], [200]);
-  assert.strictEqual((await call(listUsers, caller)).statusCode, 429);
+  assert.strictEqual((await call(listUsers, caller, LIST)).statusCode, 429);
   t.mock.timers.tick(60_000);
-  assert.strictEqual((await call(listUsers, caller)).statusCode, 200);
+  assert.strictEqual((await call(listUsers, caller, LIST)).statusCode, 200);
 });
 
 test('the user list holds only @idir usernames, each row with its Keycloak id', async (t) => {
   directory(t, { [ADMIN.id]: [TRACK_ADMIN] });
-  const res = await call(listUsers, token(ADMIN.id, ADMIN.username));
+  const res = await call(listUsers, token(ADMIN.id, ADMIN.username), LIST);
   assert.strictEqual(res.statusCode, 200);
   assert.deepStrictEqual(res.body.map(row => [row.id, row.username]),
     [[ADMIN.id, ADMIN.username], [TARGET.id, TARGET.username]]);
@@ -88,7 +91,7 @@ test('the user list holds only @idir usernames, each row with its Keycloak id', 
 
 test('an app admin sees list rows only for the apps they administer', async (t) => {
   directory(t, { [ADMIN.id]: [TRACK_ADMIN], [TARGET.id]: [TRACK_USER, SUBMIT_STAFF] });
-  const res = await call(listUsers, token(ADMIN.id, ADMIN.username));
+  const res = await call(listUsers, token(ADMIN.id, ADMIN.username), LIST);
   const row = res.body.find(r => r.id === TARGET.id);
   assert.deepStrictEqual(row.access, [{ appName: 'epic_track', groupName: 'USER', displayName: 'User', level: 1 }]);
 });
@@ -244,4 +247,29 @@ test('access levels answer 404 for an app whose group the realm lacks', async (t
   directory(t, { [ADMIN.id]: [DST_ADMIN] });
   const res = await call(accessLevels, token(ADMIN.id, ADMIN.username), { params: { app: 'epic_public' } });
   assert.strictEqual(res.statusCode, 404);
+});
+
+test('the user list requires a search of at least three characters', async (t) => {
+  // The minimum screens-access.md specifies, enforced on the server: a shorter term is answered 400
+  // and the Keycloak search is never reached, so it cannot run unfiltered.
+  directory(t, { [ADMIN.id]: [TRACK_ADMIN] });
+  const caller = token(ADMIN.id, ADMIN.username);
+
+  for (const search of ['', '  ', 'l', 'le', ' le ']) {
+    const res = await call(listUsers, caller, { query: { search } });
+    assert.strictEqual(res.statusCode, 400, `search=${JSON.stringify(search)} should be refused`);
+    assert.match(res.body.error, /at least 3 characters/);
+  }
+  // No search parameter behaves as the empty one, not as "no filter".
+  assert.strictEqual((await call(listUsers, caller, { query: {} })).statusCode, 400);
+
+  assert.strictEqual(kc.searchUsers.mock.callCount(), 0, 'a refused search must not reach Keycloak');
+});
+
+test('three characters are enough, and the term is trimmed before it is sent', async (t) => {
+  directory(t, { [ADMIN.id]: [TRACK_ADMIN] });
+  const res = await call(listUsers, token(ADMIN.id, ADMIN.username), { query: { search: '  lee  ' } });
+
+  assert.strictEqual(res.statusCode, 200);
+  assert.deepStrictEqual(kc.searchUsers.mock.calls[0].arguments, ['lee']);
 });

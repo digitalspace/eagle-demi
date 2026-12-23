@@ -6,7 +6,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 
 const { logger } = require('../../src/utils/logger');
-const { logRequest } = require('../../src/middleware/http-logger');
+const { logRequest, maskIds } = require('../../src/middleware/http-logger');
 
 function res(statusCode = 200) {
   return { statusCode, get: () => 0 };
@@ -31,45 +31,36 @@ test('access log', async (t) => {
     assert.strictEqual(meta.path, '/api/bulk-downloads/<id>');
   });
 
-  await t.test('the request line for suggest carries the path only, not the typed prefix', () => {
-    // Suggest runs per keystroke; its query would log every half-typed word beside the caller's IP.
-    // The router strips trailing slashes, so `/api/suggest//` reaches the same handler; bare `/suggest` too.
-    for (const path of ['/api/suggest', '/api/suggest/', '/api/suggest//', '/suggest', '/suggest/']) {
+  await t.test('no path carries its query string into the line or the metadata', () => {
+    // Search terms are caller-typed text about people, so no route may put one in the request line.
+    // Asserted for every path, not just the search routes: a rule that holds for one path is a rule
+    // the next route has to remember, and routes whose names merely contain "suggest" are included.
+    const paths = [
+      '/api/suggest', '/api/suggest/', '/api/suggest//', '/suggest', '/suggest/',
+      '/api/projects/suggest', '/api/suggestions',
+      '/api/centre/users', '/api/centre/access-log', '/api/documents'
+    ];
+    for (const path of paths) {
       const info = t.mock.method(logger, 'info', () => {});
 
-      logRequest({ method: 'GET', originalUrl: `${path}?kind=projects&q=site%20c&limit=8`, headers: {} }, res(), 4);
+      logRequest({ method: 'GET', originalUrl: `${path}?kind=projects&q=mcgregor&search=lee&limit=8`, headers: {} }, res(), 4);
 
       const [message, meta] = info.mock.calls[0].arguments;
       assert.ok(message.startsWith(`GET ${path} 200 `), message);
-      assert.ok(!/[?]|site|kind=/.test(message), `the query survived into the line: ${message}`);
+      assert.ok(!/[?]|mcgregor|lee|kind=/.test(message), `the query survived into the line: ${message}`);
       assert.strictEqual(meta.path, path);
-      assert.ok(!JSON.stringify(meta).includes('site'), 'the query survived into the metadata');
+      assert.ok(!JSON.stringify(meta).includes('mcgregor'), 'the query survived into the metadata');
       info.mock.restore();
     }
   });
 
-  await t.test('a path that ends in suggest under another route keeps its query in the line', () => {
-    const info = t.mock.method(logger, 'info', () => {});
-
-    logRequest({ method: 'GET', originalUrl: '/api/projects/suggest?q=site', headers: {} }, res(), 4);
-
-    assert.ok(info.mock.calls[0].arguments[0].startsWith('GET /api/projects/suggest?q=site 200 '));
-  });
-
-  await t.test('a path that only starts with suggest keeps its query in the line', () => {
-    const info = t.mock.method(logger, 'info', () => {});
-
-    logRequest({ method: 'GET', originalUrl: '/api/suggestions?q=site', headers: {} }, res(), 4);
-
-    assert.ok(info.mock.calls[0].arguments[0].startsWith('GET /api/suggestions?q=site 200 '));
-  });
-
-  await t.test('every other path is logged as it was requested', () => {
-    const info = t.mock.method(logger, 'info', () => {});
-
-    logRequest({ method: 'GET', originalUrl: '/api/documents?project=207', headers: {} }, res(), 3);
-
-    assert.strictEqual(info.mock.calls[0].arguments[1].path, '/api/documents');
+  await t.test('maskIds masks a job id under any route and keeps the rest of the path', () => {
+    // The id mask is still precise about where it fires: it is the path that identifies the job,
+    // and a path that merely contains the word keeps every segment it had.
+    assert.strictEqual(maskIds('/api/bulk-downloads/6f1c4b9e-0d2a/zip?token=x'), '/api/bulk-downloads/<id>/zip');
+    assert.strictEqual(maskIds('/api/projects/suggest?q=site'), '/api/projects/suggest');
+    assert.strictEqual(maskIds('/api/suggestions?q=site'), '/api/suggestions');
+    assert.strictEqual(maskIds('/api/documents?project=207'), '/api/documents');
   });
 
   await t.test('a HEAD logs 0 bytes, not the size of the file it describes', () => {

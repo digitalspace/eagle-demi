@@ -16,6 +16,9 @@ const { actorDetail, targetDetail, failureDetail } = require('../centre/audit-pe
 const { logger } = require('../utils/logger');
 
 const SEARCH_MAX = 100;
+// The minimum screens-access.md specifies, enforced here and not only in the SPA: searchUsers('')
+// omits the filter, so the list has to refuse a term too short to be one.
+const SEARCH_MIN = 3;
 // Search-as-you-type waits for 3 letters and a 300 ms pause, so a person stays well under this.
 const LIST_LIMIT = 30;
 const LIST_WINDOW_MS = 60 * 1000;
@@ -107,6 +110,10 @@ exports.listUsers = async (req, res) => {
     if (typeof search !== 'string' || search.length > SEARCH_MAX) {
       return res.status(400).json({ error: `search must be one value of at most ${SEARCH_MAX} characters.` });
     }
+    const term = search.trim();
+    if (term.length < SEARCH_MIN) {
+      return res.status(400).json({ error: `search must be at least ${SEARCH_MIN} characters.` });
+    }
     if (overListLimit(String(req.user.sub))) {
       logger.warn(`[demi-api] centre users limited sub=${req.user.sub}`);
       res.setHeader('Retry-After', String(LIST_WINDOW_MS / 1000));
@@ -114,7 +121,7 @@ exports.listUsers = async (req, res) => {
     }
     const apps = managedApps(await kc.userGroups(req.user.sub));
     if (!apps.length) return refuse(req, res, 'users', 'not-admin', NOT_ADMIN);
-    const [users, byUser] = await Promise.all([kc.searchUsers(search.trim()), memberGroups(apps)]);
+    const [users, byUser] = await Promise.all([kc.searchUsers(term), memberGroups(apps)]);
     return res.json(users.filter(isIdirName).map(user => userRow(user, accessIn(apps, byUser.get(user.id) || []))));
   } catch (err) {
     return keycloakFailed(res, err, '[demi-api] centre users list failed');
