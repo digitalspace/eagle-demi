@@ -446,10 +446,8 @@ test('renew', async (t) => {
   });
 
   await t.test('leaves a manually rotated secret\'s expiry alone', async (tt) => {
-    // renew() writes the same value back with the exp pushed to +89 d, and it runs hourly against
-    // anything expiring inside 40 d. For a credential only its issuer can change, that keeps the exp
-    // permanently ahead of the vault's 30-day SecretNearExpiry alert, so the one signal that it has
-    // gone stale could never fire. The tag opts a secret out and lets its real expiry stand.
+    // renew() rewrites the same value with exp +89 d hourly, which for a credential only its issuer
+    // can change sits permanently ahead of the 30-day SecretNearExpiry alert. The tag opts it out.
     const h = harness({ env: renewEnv, secrets: {
       'centre-kc-manage-secret': { value: 'k', expiresOn: new Date(T0 + 5 * DAY), tags: { rotation: 'manual' } },
       'centre-kc-read-secret': { value: 'r', expiresOn: new Date(T0 + 5 * DAY), tags: { rotation: 'manual', owner: 'demi' } }
@@ -468,8 +466,7 @@ test('renew', async (t) => {
   });
 
   await t.test('another rotation tag value does not opt a secret out', async () => {
-    // Fail closed on a typo: only the exact value stops a renew, so a mistyped tag keeps the old
-    // behaviour and is visible, rather than silently freezing a secret nothing then renews.
+    // Only the exact value opts out, so a mistyped tag stays visible rather than freezing a secret.
     const h = harness({ env: renewEnv, secrets: {
       'docling-api-key': { value: 'd', expiresOn: new Date(T0 + 5 * DAY), tags: { rotation: 'Manual' } }
     } });

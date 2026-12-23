@@ -117,10 +117,7 @@ function checkLimiter(clock) {
 function createInventoryController({ readCert = readCertificate, clock = () => Date.now() } = {}) {
   const takeCheck = checkLimiter(clock);
 
-  /**
-   * Answers the refusal and returns false unless the caller holds `capability`. `action` names the
-   * write that was refused, so it is recorded; a read has none and is logged only.
-   */
+  /** False unless the caller holds `capability`. `action` names the refused write; a read has none. */
   function permitted(req, res, route, capability, action) {
     if (capabilities([], centreClientRoles(req.user)).includes(capability)) return true;
     auditRefusal(req, { route, reason: 'role', action, targetType: action ? TARGET_TYPES[action] : 'user', targetId: (req.params || {}).id || '' });

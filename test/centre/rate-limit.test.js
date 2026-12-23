@@ -1,7 +1,6 @@
 'use strict';
 
-// The per-sub window the centre routes share. The read path had one; the Keycloak writes - grant,
-// revoke and enable/disable - had none, and they are the damaging direction.
+// The per-sub window the centre routes share: the read path had one, the Keycloak writes had none.
 
 process.env.NODE_ENV = 'test';
 
@@ -35,7 +34,7 @@ test('the window reopens once it has passed', () => {
 });
 
 test('callers are forgotten once their window has expired', () => {
-  // Without the sweep the map grows for the life of the instance, one entry per caller ever seen.
+  // Without the sweep the map grows for the life of the instance, one entry per caller seen.
   const over = fixedWindow(5);
   for (let i = 0; i < 1100; i++) over(`sub-${i}`, 1_000_000);
   // A later call past the window sweeps the expired entries rather than keeping every caller.
@@ -43,7 +42,7 @@ test('callers are forgotten once their window has expired', () => {
 });
 
 test('the write limit leaves a person room and still caps a loop', () => {
-  // One admin action is one call. The numbers are asserted so a later change has to be deliberate.
+  // Asserted so a later change to either number has to be deliberate.
   assert.strictEqual(WRITE_LIMIT, 20);
   assert.strictEqual(LIST_LIMIT, 30);
   assert.strictEqual(WINDOW_MS, 60_000);
@@ -52,15 +51,13 @@ test('the write limit leaves a person room and still caps a loop', () => {
 });
 
 test('grant, revoke and enable share one window', () => {
-  // The three are separate handlers in two controllers. A window per handler would let one caller
-  // spend WRITE_LIMIT on each and step between them, which is the loop this is here to bound.
+  // A window per handler would let one caller spend WRITE_LIMIT on each and step between them.
   const { overWriteLimit: again } = require('../../src/centre/rate-limit');
   assert.strictEqual(again, overWriteLimit, 'every route must share the one instance');
 });
 
 test('the write window is shared across the grant, revoke and account handlers', async (t) => {
-  // End to end through the real handlers: 20 writes land, the 21st is a 429 with Retry-After, and the
-  // count carries from one route to the next rather than restarting.
+  // End to end: 20 writes land, the 21st is 429, and the count carries from one route to the next.
   const keycloakAdmin = require('../../src/centre/keycloak-admin');
   const keycloakManage = require('../../src/centre/keycloak-manage');
   const submit = require('../../src/centre/submit');

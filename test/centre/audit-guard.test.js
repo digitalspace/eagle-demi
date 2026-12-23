@@ -1,9 +1,7 @@
 'use strict';
 
-// The centre slice does not boot without somewhere to put its audit rows. With the slice on and the
-// DCR unset, the API serves grants, revokes and account disables normally and discards every row,
-// and /centre/access-log answers an empty list — "no changes were made" rather than "there is no
-// trail". Nothing alerts, because no row is ever attempted.
+// The centre slice does not start without somewhere to put its audit rows: with the DCR unset it
+// would serve every write normally, discard the rows, and show an empty access log with no alert.
 
 process.env.NODE_ENV = 'test';
 
@@ -38,8 +36,7 @@ test('the guard only speaks for the centre slice', () => {
 });
 
 test('the route table runs the guard before it mounts a centre route', () => {
-  // In a module nobody calls, the guard is decoration. It has to run where the slice is switched on,
-  // and before the routes go in, so a bad deploy refuses rather than serving writes it cannot record.
+  // In a module nobody calls the guard is decoration: it has to run where the slice is switched on.
   const routes = fs.readFileSync(path.join(__dirname, '..', '..', 'src', 'http', 'routes.js'), 'utf8');
   const guard = routes.indexOf('assertAuditDelivery()');
   const mount = routes.indexOf("require('./routes-centre')");

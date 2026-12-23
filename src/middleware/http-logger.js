@@ -8,12 +8,8 @@ const config = require('../config');
 const EDGE_GATE_MESSAGE = '[demi-api] edge gate: request did not come through Front Door';
 
 /**
- * The part of a URL that may be logged: the path, with a bulk-download job id masked out.
- *
- * The query string never is: search terms are caller-typed text about people, and demi-logs-<env> has
- * a wider read grant and no masking — the same reason src/utils/audit.js strips names out of a
- * dropped audit row. A job id is a bearer capability, so it is masked wherever it appears. The
- * Functions host's own request telemetry is not covered here.
+ * The part of a URL that may be logged: the path, with a bulk-download job id masked out. Never the
+ * query, which is caller-typed text about people; demi-logs-<env> has a wide read grant and no masking.
  */
 function maskIds(url) {
   return String(url).split('?')[0].replace(/\/bulk-downloads\/[^/]+/, '/bulk-downloads/<id>');

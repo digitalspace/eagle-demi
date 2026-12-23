@@ -1,11 +1,8 @@
 'use strict';
 
 /**
- * Per-`sub` fixed windows for the centre routes.
- *
- * Each window is per Function instance, so every added instance raises the real limit; these are a
- * ceiling on one caller's loop, not a quota. A gateway policy keyed on the token `sub` is the other
- * half of this and is not in place yet.
+ * Per-`sub` fixed windows for the centre routes. Each is per Function instance, so these are a ceiling
+ * on one caller's loop rather than a quota; a gateway policy keyed on the token `sub` is still open.
  */
 
 const WINDOW_MS = 60 * 1000;
@@ -15,11 +12,8 @@ const WINDOW_SECONDS = String(WINDOW_MS / 1000);
 // 300 ms pause, so a person stays well under this.
 const LIST_LIMIT = 30;
 
-// Grant, revoke and enable/disable share one window per caller, so a loop cannot spread itself
-// across the three. Each is one Keycloak write against a realm shared with every other EPIC app.
-// One admin action is one call: an admin working down a prepared list of new starters manages a
-// handful a minute, so this leaves several times the headroom a person needs while putting a
-// ceiling on an automated loop well inside what a human reading the trail can follow.
+// Shared by grant, revoke and enable/disable, so a loop cannot spread itself across the three. One
+// admin action is one call, and a person working down a list manages a handful a minute.
 const WRITE_LIMIT = 20;
 
 // Above this many tracked callers, expired windows are swept before a new one is added.
@@ -47,14 +41,12 @@ function fixedWindow(limit, windowMs = WINDOW_MS) {
     window.count += 1;
     return window.count > limit;
   };
-  // Test seam. These instances are process-wide, so a suite that drives many actions as one caller
-  // starts each case from an empty window rather than inheriting the previous one's count.
+  // Test seam: the instances are process-wide, so a suite starts each case from an empty window.
   over.reset = () => windows.clear();
   return over;
 }
 
-// One instance each, shared by every route that uses them: a per-controller instance would give the
-// writes a separate window per controller and let a loop alternate between them.
+// One instance each: a per-controller instance would let a loop alternate between the controllers.
 const overListLimit = fixedWindow(LIST_LIMIT);
 const overWriteLimit = fixedWindow(WRITE_LIMIT);
 

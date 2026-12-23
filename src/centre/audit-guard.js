@@ -1,26 +1,18 @@
 'use strict';
 
 /**
- * The boot guard that keeps the centre slice from running without its audit trail.
+ * Keeps the centre slice from running without its audit trail. Not in src/config.js: the comment on
+ * `auditDcrEndpoint` there still holds, and refusing to start is not the same as failing a request.
  *
- * Not in src/config.js, where the other boot guards live: the comment on `auditDcrEndpoint` there is
- * deliberate and still holds — an audit call must never fail a *request*. Refusing to start is a
- * different thing from failing a request.
- *
- * Called from src/http/routes.js, the one place that already decides the slice is on, rather than
- * from api/index.js: that file sits exactly on the 400-line cap the size freeze records, and the
- * route table is the next thing the host builds. The throw therefore lands when the table is first
- * built rather than at host start — every request then 500s with this reason in the log and no
- * centre route ever serves a write, which is the fail-closed behaviour this guard is for.
+ * Called from src/http/routes.js, which already decides the slice is on, not from api/index.js,
+ * which is exactly on the recorded 400-line cap; so it throws as the route table is first built.
  */
 
 const config = require('../config');
 
 /**
- * Throws when the centre slice is on and the audit DCR is unset. That pairing serves grants,
- * revokes and account disables normally, all 204, and discards every row; GET /centre/access-log
- * then answers an empty list, which reads as "no changes were made" rather than "there is no
- * trail". Nothing alerts, because no row was ever attempted.
+ * Throws when the slice is on and the audit DCR is unset: that pairing serves every write normally
+ * and discards the rows, and an empty access log reads as "nothing changed", with no alert.
  */
 function assertAuditDelivery(settings = config) {
   if (!settings.centreEnabled) return;

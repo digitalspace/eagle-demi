@@ -78,10 +78,8 @@ for (const [setting, clientId, uri, secretName] of [
   });
 
   test(`${secretName} is in the checked secret list and has a key-vault output`, () => {
-    // scripts/infra-preflight.sh reads optionalSecretNames out of the param file and checks the live
-    // vault against it. A name absent from the list is a secret nothing verifies exists, and a
-    // reference to a missing secret leaves the app setting unresolved - which reads as an empty
-    // secret, not as an error, so every write mints a token that 401s.
+    // infra-preflight.sh checks the live vault against this list. An unlisted name is a secret
+    // nothing verifies exists, and an unresolved reference reads as an empty secret, not an error.
     assert.match(TEST_PARAMS, new RegExp(`^\\s+'${secretName}'$`, 'm'),
       `${secretName} must be named in test's optionalSecretNames`);
     assert.match(KEY_VAULT, new RegExp(`^output ${uri} string = contains\\(optionalSecretNames, '${secretName}'\\)`, 'm'),

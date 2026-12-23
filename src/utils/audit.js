@@ -27,10 +27,8 @@ const buffers = new Map([
   [EVENTS_STREAM, []]
 ]);
 
-// Every line that means audit rows were lost starts with this, and the alert in
-// azure/modules/audit-logs.bicep matches on it. A new loss path inherits the alert by using the
-// token; widening the alert instead would have left the contract in a file that only an infra
-// deploy changes. test/utils/audit-dropped-token.test.js pins the two together.
+// Every line meaning rows were lost starts with this, and audit-logs.bicep alerts on it, so a new
+// loss path inherits the alert; test/utils/audit-dropped-token.test.js pins the two together.
 const DROPPED = '[Audit] dropped';
 
 let flushTimer = null;

@@ -1,8 +1,7 @@
 'use strict';
 
-// Audit loss is alerted on one token. The alert query lives in bicep and changes only on an infra
-// deploy, while audit.js changes with the app, so the two are pinned together here: a new loss path
-// that invents its own prefix, or an alert query that stops matching the token, fails this file.
+// Audit loss is alerted on one token. The bicep query moves only on an infra deploy and audit.js
+// moves with the app, so the two are pinned together: either one drifting fails this file.
 
 process.env.NODE_ENV = 'test';
 
@@ -25,9 +24,8 @@ test('the alert in audit-logs.bicep matches the token audit.js emits', () => {
 });
 
 test('every warn or error audit.js logs builds its message from the token', () => {
-  // In this file a warn or an error means rows were lost, so each one has to carry the token the
-  // alert matches. The four paths the review found were four different prefixes, of which the alert
-  // caught one: this is the assertion that keeps a fifth from being a fifth prefix.
+  // Here a warn or an error means rows were lost, so each must carry the token the alert matches.
+  // Four prefixes once existed and the alert caught one; this keeps a fifth from being a fifth.
   const calls = [...SRC.matchAll(/logger\.(warn|error)\(\s*(`[^`]*`|[^;]*?)[,)]/gs)]
     .map(([, level, message]) => ({ level, message }));
 
@@ -42,8 +40,7 @@ test('every warn or error audit.js logs builds its message from the token', () =
 });
 
 test('the success line stays a debug line and out of the alert', () => {
-  // `[Audit] flushed` is health, not loss. It must not pick up the token, or the alert pages on
-  // every successful batch under LOG_LEVEL=debug.
+  // Health, not loss: with the token it would page on every batch under LOG_LEVEL=debug.
   const [, flushed] = SRC.match(/logger\.debug\(\s*(`[^`]*`)/) || [];
   assert.ok(flushed && flushed.includes('flushed'), 'audit.js should log its one success line at debug');
   assert.ok(!flushed.includes('${DROPPED}'), 'the success line must not carry the loss token');

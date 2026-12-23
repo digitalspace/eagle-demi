@@ -254,8 +254,7 @@ test('access levels answer 404 for an app whose group the realm lacks', async (t
 });
 
 test('the user list requires a search of at least three characters', async (t) => {
-  // The minimum screens-access.md specifies, enforced on the server: a shorter term is answered 400
-  // and the Keycloak search is never reached, so it cannot run unfiltered.
+  // screens-access.md's minimum, on the server: a short term is a 400 and never reaches Keycloak.
   directory(t, { [ADMIN.id]: [TRACK_ADMIN] });
   const caller = token(ADMIN.id, ADMIN.username);
 
