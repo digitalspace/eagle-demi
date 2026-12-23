@@ -114,9 +114,10 @@ describe('CoreMinesPanel', () => {
           { id: 'd2', fileName: 'Amendment 1.pdf', url: 'https://files.test/d2', issuedOn: null },
         ],
       ],
+      ['M-3', [{ id: 'd3', fileName: 'Permit.pdf', url: 'https://files.test/d3', issuedOn: '2020-02-02' }]],
     ]);
     vi.mocked(useNrptiPermitFiles).mockReturnValue({ files, isError: false });
-    respond(json([mine({ permits: [permit('M-1'), permit('M-2')] })]));
+    respond(json([mine({ permits: [permit('M-1'), permit('M-2'), permit('M-3')] })]));
 
     renderPanel();
 
@@ -124,6 +125,7 @@ describe('CoreMinesPanel', () => {
     expect(fold).not.toHaveAttribute('open');
     expect(fold.closest('tr')!.previousElementSibling).toHaveTextContent(/^M-1Open/);
     expect(screen.queryByText(/files? for M-2/)).not.toBeInTheDocument();
+    expect(screen.getByText('1 file for M-3')).toBeInTheDocument();
     const items = within(fold).getAllByRole('listitem', { hidden: true });
     expect(items.map((item) => item.textContent)).toEqual([
       '1 Aug 2023Amendment 2.pdf (opens in a new tab)',
@@ -134,6 +136,27 @@ describe('CoreMinesPanel', () => {
     expect(link).toHaveAttribute('target', '_blank');
     expect(screen.getByRole('status')).toHaveTextContent('The newest may be missing.');
     expect(useNrptiPermitFiles).toHaveBeenCalledWith('0000001');
+  });
+
+  it('says the permit files are loading until NRPTI answers', async () => {
+    vi.mocked(useNrptiPermitFiles).mockReturnValue({ files: undefined, isError: false });
+    respond(json([mine()]));
+
+    renderPanel();
+
+    expect(await screen.findByRole('status')).toHaveTextContent('Loading permit files from NRPTI…');
+  });
+
+  it('says there are no files when NRPTI has some only for a permit CORE does not list', async () => {
+    const files = new Map([
+      ['M-9', [{ id: 'd1', fileName: 'Permit.pdf', url: 'https://files.test/d1', issuedOn: '2020-02-02' }]],
+    ]);
+    vi.mocked(useNrptiPermitFiles).mockReturnValue({ files, isError: false });
+    respond(json([mine()]));
+
+    renderPanel();
+
+    expect(await screen.findByRole('status')).toHaveTextContent('No permit files are available from NRPTI.');
   });
 
   it('still shows the permits when their files could not be loaded, and says so', async () => {
