@@ -24,7 +24,8 @@ app.setup({ enableHttpStream: true });
 module.exports = {
   reconcileEagle, reconcileEngage, syncTrackTeams, syncTrackProjects, syncNrpti, bulkDownloadWorker,
   cleanupBulkDownloads, restampChunksWorker, searchDefinitionsWorker, syncOutWorker, centreSslRun,
-  announceUpdates, edgeBan, intakeScanSweep, backupSweep, backupSweepFull, storeSync, storeSyncFull
+  announceUpdates, edgeBan, intakeScanSweep, backupSweep, backupSweepFull, storeSync, storeSyncFull,
+  documentResend
 };
 
 // A recycle loses the audit buffer (its flush timer is unref()'d); appTerminate, graceful only,
@@ -128,6 +129,7 @@ if (process.env.SYNC_OUT_QUEUE) {
     connection: 'AzureWebJobsStorage',
     handler: syncOutWorker
   });
+  app.timer('documentResend', { schedule: '0 */15 * * * *', runOnStartup: false, handler: documentResend });
 }
 
 if (process.env.BULK_CLEANUP_SCHEDULE) {
@@ -184,19 +186,11 @@ if (process.env.BACKUP_SWEEP_FULL_SCHEDULE) {
 }
 
 if (process.env.STORE_SYNC_SCHEDULE) {
-  app.timer('storeSync', {
-    schedule: '%STORE_SYNC_SCHEDULE%',
-    runOnStartup: false,
-    handler: storeSync
-  });
+  app.timer('storeSync', { schedule: '%STORE_SYNC_SCHEDULE%', runOnStartup: false, handler: storeSync });
 }
 
 if (process.env.STORE_SYNC_FULL_SCHEDULE) {
-  app.timer('storeSyncFull', {
-    schedule: '%STORE_SYNC_FULL_SCHEDULE%',
-    runOnStartup: false,
-    handler: storeSyncFull
-  });
+  app.timer('storeSyncFull', { schedule: '%STORE_SYNC_FULL_SCHEDULE%', runOnStartup: false, handler: storeSyncFull });
 }
 
 if (require('../src/centre/settings').centre.sslCheckSchedule) {
@@ -269,6 +263,10 @@ async function storeSync() {
 
 async function storeSyncFull() {
   await runJobPass('store-sync', { full: true });
+}
+
+async function documentResend() {
+  await runJobPass('document-resend', {});
 }
 
 async function centreSslRun() {

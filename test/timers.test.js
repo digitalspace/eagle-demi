@@ -12,8 +12,8 @@ const Module = require('node:module');
 const { logger } = require('../src/utils/logger');
 const { loadIndex } = require('./helpers/load-index');
 
-/** Each row: the module the handler requires, and how a stand-in `run` is exported from it. `entry` names
- *  the `loadIndex` result that holds the handler, `index` when omitted. */
+/** Per timer: the module its handler requires and how a stand-in `run` is exported from it. `entry`: the `loadIndex`
+ *  result holding the handler, else `index`. `schedule`: set where `setting` only turns the timer on. */
 const TIMERS = [
   {
     name: 'reconcileEagle',
@@ -111,6 +111,15 @@ const TIMERS = [
     exportsFor: run => ({ run }),
     args: [{}],
     failure: { message: '[centre-ssl-run] run failed', meta: {} }
+  },
+  {
+    name: 'documentResend',
+    setting: 'SYNC_OUT_QUEUE',
+    schedule: '0 */15 * * * *',
+    module: '../src/jobs/document-resend',
+    exportsFor: run => ({ run }),
+    args: [{}],
+    failure: { message: '[document-resend] run failed', meta: {} }
   }
 ];
 
@@ -144,13 +153,13 @@ for (const row of TIMERS) {
     assert.deepStrictEqual(registered.timers, []);
   });
 
-  test(`${row.name}: a set ${row.setting} binds the setting name, not its value, and skips startup`, (t) => {
+  test(`${row.name}: a set ${row.setting} binds ${row.schedule ?? 'the setting name, not its value'}, and skips startup`, (t) => {
     const loaded = loadIndex(t, row.setting, SCHEDULE);
     const { registered } = loaded;
 
     assert.deepStrictEqual(registered.timers.map(({ name }) => name), [row.name]);
     assert.deepStrictEqual(pick(registered.timers[0].options, ['schedule', 'runOnStartup', 'handler']), {
-      schedule: `%${row.setting}%`,
+      schedule: row.schedule ?? `%${row.setting}%`,
       runOnStartup: false,
       handler: handlerOf(loaded)
     });

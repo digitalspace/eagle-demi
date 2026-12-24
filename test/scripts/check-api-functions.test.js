@@ -83,6 +83,13 @@ test('check-api-functions.sh', async (t) => {
     assert.match(r.stderr, /azure-deploy-staging-api\.yaml/);
   });
 
+  await t.test('names the one function missing when its setting turns on two', () => {
+    const r = run('test', { settings: { SYNC_OUT_QUEUE: 'sync-out' }, functions: ['api', 'syncOutWorker'] });
+    assert.strictEqual(r.status, 1);
+    assert.match(r.stderr, /documentResend \(turned on by SYNC_OUT_QUEUE\)/);
+    assert.doesNotMatch(r.stderr, /syncOutWorker/);
+  });
+
   await t.test('on prod, names the prod workflow and reads only the prod subscription', () => {
     const sub = subscriptionFor('prod');
     const r = run('prod', { settings: { INTAKE_STORAGE_ACCOUNT: 'acct' }, functions: ['api'] });
@@ -108,7 +115,9 @@ test('check-api-functions.sh', async (t) => {
   });
 
   await t.test('the table covers every setting that registers a trigger', () => {
-    assert.deepStrictEqual(guardedRows().map(([setting]) => setting).sort(), [...SCHEDULE_VARS].sort());
+    // A setting that turns on two functions has two rows.
+    const settings = new Set(guardedRows().map(([setting]) => setting));
+    assert.deepStrictEqual([...settings].sort(), [...SCHEDULE_VARS].sort());
   });
 
   for (const [setting, fn] of guardedRows()) {
