@@ -2,7 +2,8 @@
 
 const assert = require('node:assert');
 const crypto = require('crypto');
-const { Readable } = require('stream');
+const { PassThrough, Readable } = require('stream');
+const { SEALED_TOKEN } = require('../../src/helpers/access-sql');
 
 const NOW = new Date('2026-12-04T12:00:00Z');
 const md5 = buf => crypto.createHash('md5').update(buf).digest('hex');
@@ -80,6 +81,7 @@ function fakeContainer() {
   });
   return {
     blobs, writes,
+    async exists() { return true; },
     getBlockBlobClient: client,
     async *listBlobsFlat({ includeMetadata } = {}) {
       for (const [name, b] of blobs) {
@@ -101,7 +103,10 @@ function fakeContainer() {
   };
 }
 
-/** The NRS bucket through the minio backend's methods. A multipart object's etag is not its md5. */
+/**
+ * The NRS bucket through the minio backend's methods. A multipart object's etag is not its md5. As in the
+ * minio client, a put whose body breaks never settles and stores nothing, and one whose body ends is stored.
+ */
 function fakeNrs() {
   const objects = new Map();
   const writes = [];
@@ -120,7 +125,7 @@ function fakeNrs() {
     async putObjectStream(key, stream) {
       writes.push(['put', key]);
       const chunks = [];
-      for await (const chunk of stream) chunks.push(chunk);
+      for await (const chunk of stream.pipe(new PassThrough({ objectMode: true }))) chunks.push(chunk);
       objects.set(key, { body: Buffer.concat(chunks), etag: md5(Buffer.concat(chunks)) });
     },
     async removeObject(key) {
@@ -139,6 +144,14 @@ function world({ backend = 'azure' } = {}) {
 
 const versionsOf = container => new Map([...container.blobs].map(([name, b]) => [name, `${b.etag}|${b.versionId}`]));
 
+/** `rows` as Cosmos answers `spec`: sealed and deleted rows drop out only where the query filters on them. */
+function answer(rows, { query, parameters }) {
+  const key = parameters.find(p => p.name === '@key');
+  return rows.filter(row => (!key || row.s3Key === key.value) &&
+    !(query.includes('c.read') && (row.read || []).includes(SEALED_TOKEN)) &&
+    !(query.includes('c.isDeleted =') && row.isDeleted === true));
+}
+
 /**
  * One pass over the fakes. Every pass also checks that the documents container saw only content
  * copies and deletes, and that only the keys counted `toAzure` or `azureRemoved` changed etag or version.
@@ -147,9 +160,9 @@ async function pass(run, w, { full = false, rows = [], ...deps } = {}) {
   const before = versionsOf(w.docs);
   const writesBefore = w.docs.writes.length;
   const summary = await run({ full }, {
-    readRows: async () => rows, docs: w.docs, state: w.state, nrs: w.nrs, backend: w.backend,
+    readRows: async spec => answer(rows, spec), docs: w.docs, state: w.state, nrs: w.nrs, backend: w.backend,
     enqueueExtraction: async (row) => { w.enqueued.push(row.id); return true; },
-    now: () => NOW, sleep: async () => {}, timeoutMs: 50, ...deps
+    now: () => NOW, sleep: async () => {}, timeoutMs: 50, copyTimeoutMs: 200, ...deps
   });
   const after = versionsOf(w.docs);
   const changed = [...new Set([...before.keys(), ...after.keys()])].filter(k => before.get(k) !== after.get(k));
