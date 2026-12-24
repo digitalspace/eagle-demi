@@ -13,9 +13,10 @@ const blobs = require('../../intake/blobs');
 const store = require('../../intake/store');
 const { abandon } = require('../../intake/sweep');
 const {
-  UPLOAD_LINK_SECONDS, MAX_SCAN_BYTES, UPDATE_IMAGE_MAX_BYTES, extensionOf
+  UPLOAD_LINK_SECONDS, MAX_SCAN_BYTES, UPDATE_IMAGE_MAX_BYTES
 } = require('../../intake/decision');
 const { parentOf } = require('../../helpers/parent-admit');
+const { takesParent } = require('../../sync-out/eagle-document');
 const { resolveAccess, canRead, capRead, readForLevel, levelOfRead } = require('../../helpers/access-sql');
 const { naturalSortKey } = require('../../helpers/natural-sort');
 const { serverError } = require('../../helpers/response');
@@ -103,6 +104,12 @@ function fileSizeRefusal({ fileSize, fields }) {
   return null;
 }
 
+/** `a.PDF` -> `pdf`, by eagle-api's own rule (`getFileExtension`); '' when none. It ends the object key. */
+function keyExtension(fileName) {
+  const found = /\.([0-9a-z]{1,20})$/i.exec(fileName.trim());
+  return found ? found[1].toLowerCase() : '';
+}
+
 /** The body's error, or null. */
 function refusal(body, access) {
   if (!body || typeof body !== 'object' || Array.isArray(body)) return 'A JSON object body is required.';
@@ -110,6 +117,9 @@ function refusal(body, access) {
   if (unknown.length > 0) return `Unknown body parameter: ${unknown.join(', ')}`;
   if (!isText(body.projectId)) return 'projectId is required.';
   if (!isName(body.fileName)) return `fileName is required, at most ${MAX_FILE_NAME} characters.`;
+  if (!keyExtension(body.fileName)) {
+    return 'fileName must end in a file type such as .pdf: a dot, then 1 to 20 letters or digits.';
+  }
   if (body.publishOnRelease !== undefined && typeof body.publishOnRelease !== 'boolean') {
     return 'publishOnRelease must be true or false.';
   }
@@ -122,12 +132,6 @@ function refusal(body, access) {
  */
 function readableOnceReleased(projectId, requestedRead, access) {
   return canRead({ projectId, read: requestedRead }, access);
-}
-
-/** `.PDF` -> `pdf`; empty unless plain, since it ends the object key. */
-function keyExtension(fileName) {
-  const ext = extensionOf(fileName);
-  return /^[a-z0-9]{1,8}$/.test(ext) ? ext : '';
 }
 
 /** The allowed fields as stored: dates as ISO strings, each List id beside its label. */
@@ -167,6 +171,12 @@ exports.createUpload = async (req, res) => {
     // Release publishes without PUT /documents/:id/level, so the caller must pass that route's check now.
     if (publishOnRelease && !readableOnceReleased(projectId, requestedRead, access)) {
       return res.status(403).json({ error: 'This caller may not publish this document.' });
+    }
+    // A document sync-out could never send would be missing for every reader of eagle-api.
+    if (!(await takesParent(projectId))) {
+      return res.status(409).json({
+        error: 'This project or notification is not in Eagle, so documents cannot be added to it.'
+      });
     }
     const fields = await storedFields(body.fields || {}, access);
 

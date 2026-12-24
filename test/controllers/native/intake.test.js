@@ -28,6 +28,7 @@ const { requireWrite } = require('../../../src/middleware/require-roles');
 const { logger } = require('../../../src/utils/logger');
 const { readForLevel } = require('../../../src/helpers/access-sql');
 const { fakeStore, fakeAccount } = require('../../intake/fakes');
+const { useEnv } = require('../../helpers/sync-out-eagle');
 
 const AUTHED = { 'content-type': 'application/json', 'x-api-key': SUITE_KEY };
 const PROJECT = { id: '207', read: ['staff', 'idir'], region: 'Peace' };
@@ -45,7 +46,7 @@ function wire(t, { account = 'demiintest', project = PROJECT, notification = nul
   t.mock.method(logger, 'info', () => {});
   t.mock.method(projects, 'getById', async (_access, id) => (project && String(id) === project.id ? project : null));
   t.mock.method(cosmos, 'readItem', async (container, id) =>
-    (container === 'notifications' && notification && id === notification.id ? notification : null));
+    [container === 'notifications' ? notification : project].find(row => row && row.id === id) || null);
   t.mock.method(documents, 'upsert', async (row, opts) => {
     seen.rows.push({ row, opts });
     return row;
@@ -601,6 +602,77 @@ test('a scoped key gets 404 on the status of an upload under a notification outs
   wire(t, { project: null, notification: { ...NOTIFICATION, read: readForLevel(4) }, stored: UNDER_NOTIFICATION });
   assert.strictEqual((await statusAs(SCOPED_WRITER, 'u1')).statusCode, 404);
 });
+
+for (const fileName of ['Report', 'Report.', 'Report v1.2 (final)', 'a.pdf~', `a.${'x'.repeat(21)}`]) {
+  test(`the name "${fileName}" has no usable ending: 400, no row and no link`, async (t) => {
+    const seen = wire(t);
+    const res = await createAs(STAFF, { projectId: '207', fileName });
+    assert.strictEqual(res.statusCode, 400);
+    assert.match(res.body.error, /file type/);
+    assert.deepStrictEqual([seen.rows.length, seen.links.length], [0, 0]);
+  });
+}
+
+for (const [fileName, fileExt] of [
+  ['a.Workbook9', 'workbook9'], [`a.${'x'.repeat(20)}`, 'x'.repeat(20)], ['.pdf', 'pdf'], ['a.7z ', '7z']
+]) {
+  test(`the ending of "${fileName}" is kept as ${fileExt}`, async (t) => {
+    const seen = wire(t);
+    assert.strictEqual((await createAs(STAFF, { projectId: '207', fileName })).statusCode, 201);
+    assert.strictEqual(seen.rows[0].row.fileExt, fileExt);
+  });
+}
+
+const EAGLE_ID = '5cf00c03a266b7e1877504db';
+const SYNC_OUT_ON = {
+  SYNC_OUT_EAGLE_ENABLED: 'true', SYNC_OUT_EAGLE_DOCUMENT_ENABLED: 'true', SYNC_OUT_EAGLE_NATIVE_ENABLED: 'true',
+  SYNC_OUT_EAGLE_PROJECT_ENABLED: 'true', SYNC_OUT_EAGLE_NOTIFICATION_ENABLED: 'true'
+};
+const TRACK_ONLY = { project: { ...PROJECT, sourceSystem: 'track', sources: { track: { track_project_id: 207 } } } };
+const DEMI_PROJECT = { project: { ...PROJECT, sourceSystem: 'demi' } };
+const DEMI_NOTIFICATION = { project: null, notification: { ...NOTIFICATION, sourceSystem: 'demi' } };
+const STRAY = { project: {
+  ...DEMI_PROJECT.project, eagleId: EAGLE_ID, syncOut: { eagle: { mintedId: EAGLE_ID, strayEagleId: 'other', status: 'failed' } }
+} };
+
+const uploadUnder = ({ project, notification }) =>
+  createAs(STAFF, { projectId: (project || notification).id, fileName: 'a.pdf' });
+
+for (const [name, parent, env] of [
+  ['a Track project with no Eagle id', TRACK_ONLY],
+  ['a DEMI project while projects are not sent', DEMI_PROJECT, { SYNC_OUT_EAGLE_PROJECT_ENABLED: '' }],
+  ['a DEMI notification while notifications are not sent', DEMI_NOTIFICATION, { SYNC_OUT_EAGLE_NOTIFICATION_ENABLED: '' }],
+  ['a DEMI project while nothing DEMI created is sent', DEMI_PROJECT, { SYNC_OUT_EAGLE_NATIVE_ENABLED: '' }],
+  ['a DEMI project Eagle stored under another id', STRAY],
+  ['an Eagle notification with no Eagle id', { project: null, notification: { ...NOTIFICATION, sourceSystem: 'eagle' } }]
+]) {
+  test(`409, no row and no link under ${name}`, async (t) => {
+    const seen = wire(t, parent);
+    useEnv(t, { ...SYNC_OUT_ON, ...env });
+    const res = await uploadUnder(parent);
+    assert.strictEqual(res.statusCode, 409);
+    assert.match(res.body.error, /not in Eagle/);
+    assert.deepStrictEqual([seen.rows.length, seen.links.length], [0, 0]);
+  });
+}
+
+const KINDS_OFF = { SYNC_OUT_EAGLE_PROJECT_ENABLED: '', SYNC_OUT_EAGLE_NOTIFICATION_ENABLED: '' };
+for (const [name, parent, env] of [
+  ['a project with an Eagle id, its kind not sent', { project: { ...TRACK_ONLY.project, eagleId: EAGLE_ID } }, KINDS_OFF],
+  ['a notification with an Eagle id, its kind not sent',
+    { project: null, notification: { ...NOTIFICATION, sourceSystem: 'eagle', eagleId: EAGLE_ID } }, KINDS_OFF],
+  ['a DEMI project while projects are sent', DEMI_PROJECT],
+  ['a DEMI notification while notifications are sent', DEMI_NOTIFICATION],
+  ['a Track project with no Eagle id while documents are not sent', TRACK_ONLY, { SYNC_OUT_EAGLE_DOCUMENT_ENABLED: '' }],
+  ['a Track project with no Eagle id while sync-out is off', TRACK_ONLY, { SYNC_OUT_EAGLE_ENABLED: '' }]
+]) {
+  test(`201 under ${name}`, async (t) => {
+    const seen = wire(t, parent);
+    useEnv(t, { ...SYNC_OUT_ON, ...env });
+    assert.strictEqual((await uploadUnder(parent)).statusCode, 201);
+    assert.strictEqual(seen.rows.length, 1);
+  });
+}
 
 const ABANDONABLE = {
   id: 'u1', projectId: '207', scanStatus: 'pending', read: [], requestedRead: readForLevel(2),
