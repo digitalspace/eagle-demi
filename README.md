@@ -1733,8 +1733,8 @@ the API's work list and sets one. It is a dry run, listing the work and writing 
 `PDF_TITLE_LIVE` is `true`.
 
 The worker runs on test and prod. `azure/main.test.bicepparam` sets `pdfTitleLive = true`.
-`azure/main.prod.bicepparam` sets it to `false`, so after a prod apply the worker lists work and
-writes nothing.
+`azure/main.prod.bicepparam` keeps it `false` during the document store move, so the worker there
+lists work and writes nothing.
 
 - Code: `pdf-title/`. Infrastructure: `azure/modules/pdf-title-worker.bicep`. Workflows:
   `.github/workflows/azure-deploy-staging-pdf-title.yaml` for test, and the `deploy-pdf-title` job
