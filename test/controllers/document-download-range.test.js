@@ -13,12 +13,14 @@ const assert = require('node:assert');
 const { once } = require('events');
 const { Readable } = require('stream');
 const storage = require('../../src/storage');
+const azureBlob = require('../../src/storage/azureBlob');
 const { logger } = require('../../src/utils/logger');
 const config = require('../../src/config');
 const controller = require('../../src/controllers/nosql/document');
 const audit = require('../../src/utils/audit');
+const { useConfig } = require('../helpers/use-config');
 const {
-  URL_WITH_DISPOSITION, DOC, BYTES, STAT, LAST_MODIFIED, req, res, stored, get, holdOpen
+  URL_WITH_DISPOSITION, DOC, BYTES, STAT, LAST_MODIFIED, PATH, req, res, stored, get, holdOpen
 } = require('../helpers/download-stream');
 
 // A fake value: fromEdge compares the request header against config.edgeSecret.
@@ -324,5 +326,78 @@ test('stream mode caps each answer, not the file', async (t) => {
     assert.equal(r.status, 302);
     assert.equal(r.headers.get('location'), URL_WITH_DISPOSITION);
     assert.equal(open.mock.callCount(), 0);
+  });
+});
+
+test('a download with two stores set up', async (t) => {
+  t.afterEach(() => t.mock.restoreAll());
+  const OTHER_LINK = 'https://other.example/report.pdf';
+  const JSON_PATH = `/api/documents/${DOC.id}/download`;
+  const has = async () => STAT;
+  const missing = async () => null;
+  const refuses = async () => { throw Object.assign(new Error('credentials required'), { code: 'AccessDenied' }); };
+
+  /** NRS as the main store, its stat answered by `main`; Azure's by `other`. */
+  function twoStores(t, { main, other }) {
+    useConfig(t, {
+      azureStorageAccount: 'docsacct', azureStorageContainer: 'documents', storeSyncStateContainer: 'sync-state',
+      minioKeyPrefix: '', minioAccess: 'id', minioSecret: 'value'
+    });
+    t.mock.method(logger, 'warn', () => {});
+    const { presign, open, statObject } = stored(t);
+    statObject.mock.mockImplementation(main);
+    t.mock.method(azureBlob, 'statObject', other);
+    t.mock.method(azureBlob, 'getDownloadUrl', async () => OTHER_LINK);
+    t.mock.method(azureBlob, 'getRangeStream', async (key, offset, length) =>
+      Readable.from([BYTES.subarray(offset, offset + length)]));
+    return { presign, open };
+  }
+
+  async function head() {
+    const out = res();
+    await controller.downloadDocument(req({ method: 'HEAD' }), out);
+    return out;
+  }
+
+  await t.test('a file the main store lacks is linked, streamed and stat from the other', async (t) => {
+    const { presign, open } = twoStores(t, { main: missing, other: has });
+
+    assert.equal(JSON.parse((await get({}, JSON_PATH)).body).url, OTHER_LINK);
+    assert.equal((await get({}, `${JSON_PATH}?redirect=1`)).res.headers.get('location'), OTHER_LINK);
+    const { res: r, body } = await get({ range: 'bytes=0-1023' });
+    assert.equal(r.status, 206);
+    assert.deepEqual(body, BYTES.subarray(0, 1024));
+    const headed = await head();
+    assert.equal(headed.statusCode, 200);
+    assert.equal(headed.headers['content-length'], '4096');
+    assert.equal(presign.mock.callCount() + open.mock.callCount(), 0, 'the main store gave no link and no bytes');
+  });
+
+  await t.test('an inline view over the cap is sent to the store that holds the file', async (t) => {
+    useConfig(t, { downloadStreamMaxBytes: BYTES.length - 1 });
+    t.mock.method(logger, 'info', () => {});
+    twoStores(t, { main: missing, other: has });
+    assert.equal((await get()).res.headers.get('location'), OTHER_LINK);
+  });
+
+  await t.test('a file neither store holds is a 404 in every mode', async (t) => {
+    const { presign } = twoStores(t, { main: missing, other: missing });
+    for (const path of [JSON_PATH, `${JSON_PATH}?redirect=1`, PATH]) {
+      assert.equal((await get({}, path)).res.status, 404, path);
+    }
+    assert.equal((await head()).statusCode, 404);
+    assert.equal(presign.mock.callCount(), 0);
+  });
+
+  await t.test('with both stores down the link is signed on the main one', async (t) => {
+    twoStores(t, { main: reset(), other: reset() });
+    assert.equal(JSON.parse((await get({}, JSON_PATH)).body).url, URL_WITH_DISPOSITION);
+  });
+
+  await t.test('a main store that refuses the secret is a 500 when the other lacks the file', async (t) => {
+    const { presign } = twoStores(t, { main: refuses, other: missing });
+    t.mock.method(logger, 'error', () => {});
+    assert.equal((await get({}, JSON_PATH)).res.status, 500);
+    assert.equal(presign.mock.callCount(), 0);
   });
 });

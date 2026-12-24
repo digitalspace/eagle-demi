@@ -20,6 +20,11 @@ const doc = (id, syncVersion, sentVersion, eagleId = `eagle-${id}`) => ({
 
 const minted = (row, eagle) => ({ ...row, syncOut: { eagle: { mintedId: row.eagleId, ...eagle } } });
 
+const SEALED = {
+  ...doc('native-sealed'), eagleId: null, scanStatus: 'clean', read: ['compliance'], sealedAt: '2026-09-01T00:00:00.000Z',
+  scannedAt: '2026-09-01T00:00:01.000Z', updatedAt: '2026-09-01T00:00:02.000Z'
+};
+
 const ROWS = [
   doc('behind', 2, 1),
   doc('sent', 1, 1),
@@ -29,6 +34,9 @@ const ROWS = [
   minted(doc('minted-landed', 0), { status: 'sent', sentVersion: 0 }),
   { ...doc('native-new'), eagleId: undefined },
   { ...doc('native-unscanned'), eagleId: undefined, scanStatus: 'pending', displayName: 'Not sent' },
+  { ...doc('native-deleted'), eagleId: undefined, scanStatus: 'clean', isDeleted: true },
+  minted({ ...doc('sent-deleted', 2), scanStatus: 'clean', isDeleted: true }, { status: 'sent', sentVersion: 1 }),
+  SEALED,
   doc('untied-raised', 1, 0, null),
   doc('untied-sent', 0, 0, null),
   { ...doc('eagle-owned', 2), sourceSystem: 'eagle' }
@@ -61,10 +69,19 @@ test('documents.listSyncPending', async (t) => {
 
     const rows = await documents.listSyncPending();
 
-    assert.deepStrictEqual(rows.map(row => row.id),
-      ['behind', 'never-sent', 'minted-unlanded', 'native-new', 'native-unscanned', 'untied-raised']);
-    assert.deepStrictEqual(calls.map(c => c.options), [{}, ...[1, 2, 3, 4, 5].map(n => ({ continuationToken: String(n) }))]);
+    assert.deepStrictEqual(rows.map(row => row.id), ['behind', 'never-sent', 'minted-unlanded', 'native-new',
+      'native-unscanned', 'native-deleted', 'sent-deleted', 'native-sealed', 'untied-raised']);
+    assert.deepStrictEqual(calls.map(c => c.options),
+      [{}, ...[1, 2, 3, 4, 5, 6, 7, 8].map(n => ({ continuationToken: String(n) }))]);
     assert.strictEqual(calls[0].container, 'documents');
+  });
+
+  await t.test('a row carries what tells its age and whether it is sealed', async () => {
+    store(t);
+
+    const rows = await documents.listSyncPending();
+
+    assert.deepStrictEqual(rows.find(row => row.id === SEALED.id), SEALED);
   });
 
   await t.test('the listed fields are all the document consumer needs to tell which rows it wants', async (tt) => {
@@ -74,7 +91,8 @@ test('documents.listSyncPending', async (t) => {
     const rows = await documents.listSyncPending();
 
     assert.deepStrictEqual(rows.filter(consumer.wants).map(row => row.id),
-      ['behind', 'never-sent', 'minted-unlanded', 'native-new', 'untied-raised'], 'not the unscanned row');
+      ['behind', 'never-sent', 'minted-unlanded', 'native-new', 'sent-deleted', 'native-sealed', 'untied-raised'],
+      'not the unscanned row, nor the one deleted before its first send');
     assert.ok(rows.every(row => !Object.hasOwn(row, 'displayName')), 'only the named fields are read');
   });
 });
