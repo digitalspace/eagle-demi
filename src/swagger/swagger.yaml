@@ -5189,8 +5189,12 @@ paths:
         Creates a document row with `scanStatus: pending` and an empty `read[]`, and answers a
         15-minute write-only upload link for that document. PUT the file to `uploadUrl` with header
         `x-ms-blob-type: BlockBlob`. The row stays hidden from every read until the scan marks it
-        `clean`; then the file moves to the object store and the row takes `requestedRead`. Any
-        other scan result, or no upload within 6 hours, marks it `rejected`.
+        `clean`; then the file moves to the object store and the row takes `requestedRead`. A
+        failed scan is run again up to twice, and the row stays `pending` meanwhile. The row is
+        marked `rejected` when the last of those scans fails, on any other scan result, when no file
+        has arrived 20 minutes after the row was created, or when a file has no scan result 6 hours
+        after the row was created or the file was last sent for a new scan. The 6-hour limit never
+        rejects a file scanned clean.
       security:
         - ApiKeyAuth: []
         - BearerAuth: []
