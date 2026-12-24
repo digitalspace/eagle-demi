@@ -1289,6 +1289,12 @@ resource apiFunctionApp 'Microsoft.Web/sites@2023-12-01' = {
           name: 'DEMI_CENTRE_KC_READ_CLIENT_SECRET'
           value: empty(centreKcReadSecretUri) ? '' : '@Microsoft.KeyVault(SecretUri=${centreKcReadSecretUri})'
         }
+        // Plain URI, not a reference: src/centre/settings.js reads the value from the vault at use
+        // time, so a secret replaced at Keycloak lands without the restart a reference needs.
+        {
+          name: 'DEMI_CENTRE_KC_READ_SECRET_URI'
+          value: centreKcReadSecretUri
+        }
         {
           name: 'DEMI_CENTRE_KC_MANAGE_CLIENT_ID'
           value: centreKcManageClientId
@@ -1296,6 +1302,10 @@ resource apiFunctionApp 'Microsoft.Web/sites@2023-12-01' = {
         {
           name: 'DEMI_CENTRE_KC_MANAGE_CLIENT_SECRET'
           value: empty(centreKcManageSecretUri) ? '' : '@Microsoft.KeyVault(SecretUri=${centreKcManageSecretUri})'
+        }
+        {
+          name: 'DEMI_CENTRE_KC_MANAGE_SECRET_URI'
+          value: centreKcManageSecretUri
         }
         {
           name: 'DEMI_CENTRE_MAIL'

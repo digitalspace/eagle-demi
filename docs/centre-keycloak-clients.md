@@ -72,6 +72,9 @@ expiry pushed out 89 days on an hourly pass, permanently ahead of the vault's 30
 1. In the Keycloak console, client → **Credentials** → **Regenerate**.
 2. Set the new value in the vault, keeping the tag and setting a real expiry:
    `az keyvault secret set --vault-name demi-kv-<env> --name centre-kc-manage-secret --value <new> --expires <date> --tags rotation=manual`
-3. Restart the Function app. `src/centre/settings.js` reads these straight from `process.env`, which
-   the Functions platform resolves once at start, so centre writes keep using the old value until it
-   restarts.
+3. Nothing more. `src/centre/settings.js` reads both from the vault at use time through
+   `src/utils/rotating-secret.js`, so every instance holds the new value within five minutes and no
+   restart is needed. The vault location comes from the `DEMI_CENTRE_KC_READ_SECRET_URI` and
+   `DEMI_CENTRE_KC_MANAGE_SECRET_URI` app settings, which the Bicep sets beside the Key Vault
+   references. With either one empty that secret falls back to its own app setting, which is how
+   local development reads it.

@@ -2,13 +2,16 @@
 
 // Kept out of src/config.js, which is at its size ceiling. config.js never requires this file.
 const { secretFromEnv, principalsFromEnv, intFromEnv, envTrim } = require('../config');
+const { currentValue } = require('../utils/rotating-secret');
 
 // Getters so tests can set the variables after load. An empty client id is that client off.
+// The read and manage secrets come from the vault at use time, so a replaced value lands without a
+// restart; the app setting counts until the first read succeeds. src/utils/rotating-secret.js.
 const centre = {
   get kcReadClientId() { return envTrim('DEMI_CENTRE_KC_READ_CLIENT_ID'); },
-  get kcReadClientSecret() { return secretFromEnv('DEMI_CENTRE_KC_READ_CLIENT_SECRET').trim(); },
+  get kcReadClientSecret() { return currentValue('DEMI_CENTRE_KC_READ_CLIENT_SECRET').trim(); },
   get kcManageClientId() { return envTrim('DEMI_CENTRE_KC_MANAGE_CLIENT_ID'); },
-  get kcManageClientSecret() { return secretFromEnv('DEMI_CENTRE_KC_MANAGE_CLIENT_SECRET').trim(); },
+  get kcManageClientSecret() { return currentValue('DEMI_CENTRE_KC_MANAGE_CLIENT_SECRET').trim(); },
   get kcSubmitClientId() { return envTrim('DEMI_CENTRE_KC_SUBMIT_CLIENT_ID'); },
   get kcSubmitClientSecret() { return secretFromEnv('DEMI_CENTRE_KC_SUBMIT_CLIENT_SECRET').trim(); },
   get mail() { return envTrim('DEMI_CENTRE_MAIL') === 'true'; },

@@ -24,6 +24,15 @@ const SECRETS = {
   APIM_GATEWAY_SECRET: {
     uri: () => config.apimGatewaySecretUri,
     env: () => config.secretFromEnv('APIM_GATEWAY_SECRET')
+  },
+  // Presented to Keycloak rather than checked against a caller, so these are read with currentValue.
+  DEMI_CENTRE_KC_READ_CLIENT_SECRET: {
+    uri: () => config.vaultSecretUriFromEnv('DEMI_CENTRE_KC_READ_SECRET_URI'),
+    env: () => config.secretFromEnv('DEMI_CENTRE_KC_READ_CLIENT_SECRET')
+  },
+  DEMI_CENTRE_KC_MANAGE_CLIENT_SECRET: {
+    uri: () => config.vaultSecretUriFromEnv('DEMI_CENTRE_KC_MANAGE_SECRET_URI'),
+    env: () => config.secretFromEnv('DEMI_CENTRE_KC_MANAGE_CLIENT_SECRET')
   }
 };
 
@@ -137,4 +146,12 @@ function acceptedValues(name) {
   return env && !isKeyVaultReference(env) ? [env] : [];
 }
 
-module.exports = { ready, acceptedValues };
+/**
+ * The one value to present as `name` (a key of SECRETS): the newest the vault holds, or the app
+ * setting until a read lands. Keycloak keeps a single client secret, so there is nothing to try next.
+ */
+function currentValue(name) {
+  return acceptedValues(name)[0] || '';
+}
+
+module.exports = { ready, acceptedValues, currentValue };
