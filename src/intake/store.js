@@ -63,7 +63,7 @@ async function markPublishRefused(row, reason) {
 /** Rows still pending that were created before `cutoff` (ISO string). */
 async function listStalePending(cutoff) {
   const { items } = await cosmos.query(documents.CONTAINER, {
-    query: 'SELECT c.id, c.projectId, c.createdAt, c.s3Key, c.fileExt FROM c ' +
+    query: 'SELECT c.id, c.projectId, c.createdAt, c.s3Key, c.fileExt, c.scanRewrites FROM c ' +
       'WHERE c.scanStatus = @pending AND c.createdAt < @cutoff',
     parameters: [{ name: '@pending', value: 'pending' }, { name: '@cutoff', value: cutoff }]
   });
@@ -88,7 +88,7 @@ async function listNoUploadSince(since) {
  */
 async function listPending({ pageSize, continuationToken } = {}) {
   const { items, continuationToken: next } = await cosmos.query(documents.CONTAINER, {
-    query: 'SELECT c.id, c.projectId, c.createdAt, c.requestedRead, c.s3Key, c.fileExt FROM c ' +
+    query: 'SELECT c.id, c.projectId, c.createdAt, c.requestedRead, c.s3Key, c.fileExt, c.scanRewrites FROM c ' +
       'WHERE c.scanStatus = @pending ORDER BY c.createdAt ASC',
     parameters: [{ name: '@pending', value: 'pending' }]
   }, { maxItemCount: pageSize, continuationToken });

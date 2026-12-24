@@ -10,6 +10,9 @@ const { finished } = require('stream/promises');
 const { Readable } = require('stream');
 const { once } = require('events');
 const storage = require('../../storage');
+const { locate } = require('../../storage/locate');
+const { withTimeout } = require('../../storage/store-sync');
+const { configured: twoStores } = require('../../jobs/store-sync');
 const { contentDisposition, inlineType } = require('../../storage/content-disposition');
 
 const documents = require('../../repositories/documents');
@@ -57,10 +60,6 @@ const {
 // Anyone holding a presigned link can fetch the object until it expires, so keep the window short.
 const DOWNLOAD_URL_TTL_SECONDS = 5 * 60;
 
-// How long one store stat attempt waits, for HEAD and the stream stat. The SDKs wait far longer than
-// a link checker will; past this HEAD answers from the record, as for any other outage.
-const STAT_TIMEOUT_MS = 3000;
-
 // Edge and browser lifetime of a streamed public file: how long an unpublish takes to reach a cached copy.
 const STREAM_MAX_AGE_SECONDS = 5 * 60;
 
@@ -107,7 +106,7 @@ exports.scanDocuments = async (req, res) => {
 };
 
 const { indexedKind, INDEX_MAPS } = require('../../search/native-index');
-const { projectParentJoin } = require('../../helpers/native-query');
+const { projectParentJoin, isEagleId } = require('../../helpers/native-query');
 const { NOT_DELETED } = require('../../repositories/_sql');
 const { listHandler } = require('./mirror-reads');
 
@@ -200,16 +199,13 @@ function recentUploadsLimit(raw) {
   return { limit: Number(raw) };
 }
 
-/**
- * Newest first, then id: a total order, since Cosmos gives none among equal sort keys and a bulk
- * push stamps whole batches with one instant.
- */
-function byNewestDocument(a, b) {
-  const left = a.dateUploaded || '';
-  const right = b.dateUploaded || '';
+/** Newest first, then `idKey`: a total order, since Cosmos gives none among the equal dates of a bulk push. */
+const byNewest = idKey => (a, b) => {
+  const [left, right] = [a.dateUploaded || '', b.dateUploaded || ''];
   if (left !== right) return left < right ? 1 : -1;
-  return String(a.id) < String(b.id) ? -1 : String(a.id) > String(b.id) ? 1 : 0;
-}
+  const [first, second] = [String(a[idKey]), String(b[idKey])];
+  return first < second ? -1 : Number(first > second);
+};
 
 /**
  * One ranked row as this caller may SEE it, or null. Redacted here, not at the response boundary,
@@ -217,7 +213,7 @@ function byNewestDocument(a, b) {
  */
 function recentUploadRow(rows, project, access) {
   const visibleProject = redactForAccess('projects', project, access);
-  const visible = [...rows].sort(byNewestDocument)
+  const visible = [...rows].sort(byNewest('id'))
     .map(row => redactForAccess('documents', row, access));
   const [newest] = visible;
 
@@ -244,12 +240,6 @@ function recentUploadRow(rows, project, access) {
   };
 }
 
-/** Newest upload first, then project id: a total order, so the same data always ranks the same. */
-function byNewestUpload(a, b) {
-  if (a.dateUploaded !== b.dateUploaded) return a.dateUploaded < b.dateUploaded ? 1 : -1;
-  return a.projectId < b.projectId ? -1 : a.projectId > b.projectId ? 1 : 0;
-}
-
 /**
  * Rank projects by their newest readable upload, one aggregate row per project, so a bulk push
  * cannot fill the list with one project. Fewer than `limit` rows is never padded.
@@ -258,7 +248,7 @@ async function rankRecentUploads(access, limit) {
   const candidates = (await documents.projectUploadMaxima(access))
     .filter(row => row.projectId !== undefined && row.projectId !== null && row.dateUploaded)
     .map(row => ({ projectId: String(row.projectId), dateUploaded: row.dateUploaded }))
-    .sort(byNewestUpload);
+    .sort(byNewest('projectId'));
 
   const ranked = [];
 
@@ -274,9 +264,7 @@ async function rankRecentUploads(access, limit) {
     if (rows.length === 0) continue;
 
     const row = recentUploadRow(rows, project, access);
-    if (!row) continue;
-
-    ranked.push(row);
+    if (row) ranked.push(row);
   }
 
   return ranked;
@@ -325,16 +313,25 @@ exports.getRecentUploads = async (req, res) => {
   }
 };
 
+/** The live row by DEMI id, else by Eagle id: a link made from Eagle's record of a DEMI upload carries that one. */
+async function readDocument(access, id, projectId, opts) {
+  const doc = await documents.getById(access, id, projectId, opts) ||
+    (isEagleId(id) ? await documents.getByEagleId(access, id, projectId, opts) : null);
+  return doc && doc.isDeleted !== true ? doc : null;
+}
+
 exports.getDocument = async (req, res) => {
   try {
     const access = resolveAccess(req);
-    const doc = await documents.getById(access, req.params.id, req.query.project);
-    if (!doc || doc.isDeleted === true) return res.status(404).json({ error: 'Document not found' });
+    const doc = await readDocument(access, req.params.id, req.query.project);
+    if (!doc) return res.status(404).json({ error: 'Document not found' });
     return res.json(redactForAccess('documents', doc, access));
   } catch (err) {
     return serverError(res, err, 'document controller failed');
   }
 };
+
+const noStoredFile = res => res.status(404).json({ error: 'Document has no stored file.' });
 
 /**
  * The visibility gate both download verbs share; a hidden row answers 404 like a missing one.
@@ -344,8 +341,8 @@ exports.getDocument = async (req, res) => {
  */
 async function findStoredFile(req, id, { publicSkipsGate = false } = {}) {
   const access = resolveAccess(req);
-  const doc = await documents.getById(access, id, req.query.project, { publicSkipsGate });
-  if (!doc || doc.isDeleted === true) return { status: 404, body: { error: 'Document not found' } };
+  const doc = await readDocument(access, id, req.query.project, { publicSkipsGate });
+  if (!doc) return { status: 404, body: { error: 'Document not found' } };
   if (!doc.s3Key) return { status: 404, body: { error: 'Document has no stored file.' } };
   return {
     doc,
@@ -378,9 +375,28 @@ async function resolveDownload(req, id, { inline = false, publicSkipsGate = fals
 
 exports.resolveDownload = resolveDownload;
 
-/** The presigned answer for a file `findStoredFile` already cleared. Throws on a failed presign. */
-async function presignDownload(req, { doc, record, fileName }, signedType) {
-  const url = await storage.getDownloadUrl(doc.s3Key, {
+/**
+ * The store to sign a link to `key` on, null when none holds it. With one store there is nothing to choose, so it
+ * is not asked; an outage signs on the main store, as the link may work by the time it is opened.
+ */
+async function storeToSign(key) {
+  if (!twoStores()) return storage;
+  try {
+    const { store, stat } = await locate(key);
+    return stat ? store : null;
+  } catch (err) {
+    if (isBadObjectName(err)) return null;
+    if (!isStoreOutage(err)) throw err;
+    logger.warn(`[Document Controller] store stat failed, signing on the main store: ${err.message}`);
+    return storage;
+  }
+}
+
+/** The answer for a file `findStoredFile` cleared, signed on `from` when already located. Throws on a failed presign. */
+async function presignDownload(req, { doc, record, fileName }, signedType, from) {
+  const store = from || await storeToSign(doc.s3Key);
+  if (!store) return { status: 404, body: { error: 'Document has no stored file.' } };
+  const url = await store.getDownloadUrl(doc.s3Key, {
     expirySeconds: DOWNLOAD_URL_TTL_SECONDS,
     fileName,
     inlineType: signedType
@@ -485,27 +501,6 @@ function isBadObjectName(err) {
   return err.name === 'InvalidObjectNameError' || BAD_OBJECT_NAME.has(storeErrorCode(err));
 }
 
-/** `promise`, rejected with an ETIMEDOUT after `ms`. */
-async function withTimeout(promise, ms, what) {
-  let timer;
-  const timeout = new Promise((resolve, reject) => {
-    timer = setTimeout(() => reject(Object.assign(
-      new Error(`${what} timed out after ${ms} ms`), { code: 'ETIMEDOUT' })), ms);
-  });
-  try {
-    return await Promise.race([promise, timeout]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-const noStoredFile = res => res.status(404).json({ error: 'Document has no stored file.' });
-
-/** `storage.statObject`, rejected with an ETIMEDOUT after `STAT_TIMEOUT_MS`. */
-function statBounded(key) {
-  return withTimeout(storage.statObject(key), STAT_TIMEOUT_MS, 'store stat');
-}
-
 /**
  * HEAD is answered here, never redirected: the presigned URL is signed for GET, so a HEAD that
  * follows a 302 gets a 403. No bytes are sent, so no analytics or audit event.
@@ -522,7 +517,7 @@ async function headDownload(req, res, gate) {
 
   let stat;
   try {
-    stat = await statBounded(doc.s3Key);
+    ({ stat } = await locate(doc.s3Key));
   } catch (err) {
     if (isBadObjectName(err)) {
       stat = null;
@@ -549,7 +544,7 @@ async function headDownload(req, res, gate) {
 }
 
 // `?inline=1` without `redirect=1`: the bytes from this origin, so the link never expires and the
-// edge can cache it. An anonymous edge-stamped caller gets a 404 or 503 where others get the 302.
+// edge can cache it. An anonymous edge-stamped caller gets a 503 where others get the 302.
 async function inlineDownload(req, res, gate) {
   try {
     const found = await findStoredFile(req, req.params.id, gate);
@@ -560,17 +555,20 @@ async function inlineDownload(req, res, gate) {
     const how = { edge, anonymous, ranged: Boolean(req.headers.range), neverRedirect: edge && anonymous && config.downloadStreamMaxBytes > 0 };
     const type = inlineType(found.doc.mimeType, found.fileName);
     let refused = 'off';
+    let store;
     if (how.neverRedirect || (type && config.downloadStreamMaxBytes > 0)) {
-      const stat = await streamableStat(found.doc.s3Key);
-      if (stat === null && how.neverRedirect) return noStoredFile(res);
-      const sent = stat && (stat.size > 0 || how.neverRedirect) ? await sendBytes(req, res, found, type, stat, how) : 'stat';
+      const source = await locateForStream(found.doc.s3Key);
+      if (source && !source.stat) return noStoredFile(res);
+      const canSend = source && streamable(source.stat) && (source.stat.size > 0 || how.neverRedirect);
+      const sent = canSend ? await sendBytes(req, res, found, type, source, how) : 'stat';
       if (typeof sent !== 'string') return sent;
       refused = sent;
+      store = source ? source.store : storage;
     }
     // Past byte 0 the edge has already sent the start of a 200: a 302 would be spliced into it.
     if (how.neverRedirect || midFileEdgePiece(req)) return refuse(res, refused, edge);
-    const { body } = await presignDownload(req, found, type);
-    return res.redirect(302, body.url);
+    const { status, body } = await presignDownload(req, found, type, store);
+    return status === 200 ? res.redirect(302, body.url) : res.status(status).json(body);
   } catch (err) {
     const { status, body } = downloadFailed(err);
     return res.status(status).json(body);
@@ -583,20 +581,20 @@ function refuse(res, reason, edge) {
   return res.set('Retry-After', '5').status(503).type('txt').send('Busy, reload in a few seconds.\n');
 }
 
-/** The store's stat if it has both validators, asked again once on a stall or reset; null when missing; else false. */
-async function streamableStat(key, retried = false) {
-  let stat;
+/** `locate`, asked again once on a stall or reset; null when no store could say. */
+async function locateForStream(key, retried = false) {
   try {
-    stat = await statBounded(key);
+    return await locate(key);
   } catch (err) {
-    if (isBadObjectName(err)) return null;
+    if (isBadObjectName(err)) return { store: storage, stat: null };
     const again = !retried && STAT_RETRY.has(storeErrorCode(err));
     logger.warn(`[Document Controller] ${again ? 'stream stat retry' : 'stream stat failed'}: ${err.message}`);
-    return again ? streamableStat(key, true) : false;
+    return again ? locateForStream(key, true) : null;
   }
-  // Front Door revalidates by Last-Modified only, so no date means no stream.
-  return stat && (stat.lastModified && stat.etag ? stat : false);
 }
+
+// Front Door revalidates by Last-Modified only, so no date means no stream.
+const streamable = stat => Boolean(stat.lastModified && stat.etag);
 
 const midFileEdgePiece = req => Number(RANGE.exec(req.headers.range)?.[1]) > 0 && fromEdge(req.headers);
 // Front Door fetches a file as closed ranges of 8 MiB or less, in turn and fast: no slot for those.
@@ -625,13 +623,13 @@ function takeStreamSlot(pool) {
  * The store read, once its first bytes are in. Null, with the stream released, when it fails or
  * has not started within STREAM_OPEN_TIMEOUT_MS: the caller can still send the 302 then.
  */
-async function openStream(key, offset, length, stat) {
+async function openStream({ store, stat }, key, offset, length) {
   if (length === 0) return Readable.from([]);
   let stream;
   const started = (async () => {
     // Pinned to the stat's version, or in an unversioned store to its etag, so a replace between
     // the stat and the read cannot send bytes the headers do not describe.
-    stream = await storage.getObjectStream(key, { offset, length, versionId: stat.versionId || undefined,
+    stream = await store.getObjectStream(key, { offset, length, versionId: stat.versionId || undefined,
       ifMatch: stat.versionId ? undefined : stat.etag });
     await once(stream, 'readable');
     return stream;
@@ -651,7 +649,8 @@ async function openStream(key, offset, length, stat) {
  * The 200, 206, 304 or 416; else, with no header set, why not (`cap`, `slot` or `open`) for the
  * caller to answer. A null `type` is a file the browser must not show: sent as an attachment.
  */
-async function sendBytes(req, res, { doc, fileName }, type, stat, how) {
+async function sendBytes(req, res, { doc, fileName }, type, source, how) {
+  const { stat } = source;
   const { size } = stat;
   // A rename or a visibility change moves the record, not the object, and Front Door revalidates
   // by date alone.
@@ -692,7 +691,7 @@ async function sendBytes(req, res, { doc, fileName }, type, stat, how) {
     if (!how.neverRedirect) logger.info(`[Document Controller] ${activeStreams.direct} streams open, redirecting`, { edge, ranged, anonymous });
     return 'slot';
   }
-  const body = await openStream(doc.s3Key, start, length, stat);
+  const body = await openStream(source, doc.s3Key, start, length);
   if (!body) {
     release();
     return 'open';
@@ -1664,3 +1663,4 @@ exports.ingestChunks = async (req, res) => {
 
 // Shared with controllers/nosql/sealed.js's own download route, so both quote the same TTL.
 exports.DOWNLOAD_URL_TTL_SECONDS = DOWNLOAD_URL_TTL_SECONDS;
+exports.storeToSign = storeToSign;

@@ -227,7 +227,8 @@ async function countFeatured(projectId, { exceptId } = {}) {
  * Fetch by id, as this caller may read it. `includeUnscanned` is for intake paths only, never a general
  * read. `publicSkipsGate` is for the file link: a row whose `read` is public opens under a hidden notification.
  */
-async function getById(access, id, projectId, { includeUnscanned = false, publicSkipsGate = false } = {}) {
+async function getById(access, id, projectId, opts = {}) {
+  const { includeUnscanned = false, publicSkipsGate = false } = opts;
   // Same helper as the reads: `''` is a real partition and must get the point read.
   const partitionKey = partitionKeyFor(projectId);
   if (partitionKey !== undefined) {
@@ -237,12 +238,23 @@ async function getById(access, id, projectId, { includeUnscanned = false, public
     return canRead(doc, access, PARTITION_FIELD) && await passesNotificationGate(doc, access, publicSkipsGate) ? doc : null;
   }
 
-  const criteria = [eq('id', String(id), '@id')];
-  if (!includeUnscanned) criteria.push(scanCleared());
-  const spec = selectWhere({ access, partitionField: PARTITION_FIELD, criteria });
+  return firstReadable(access, [eq('id', String(id), '@id')], undefined, opts);
+}
+
+/** The DEMI-owned row sync-out tied to this Eagle id, filtered like `getById`. An Eagle-owned row's `id` is its Eagle id. */
+async function getByEagleId(access, eagleId, projectId, opts) {
+  const criteria = [eq('eagleId', String(eagleId), '@eagleId'), ...ownedCriteria()];
+  return firstReadable(access, criteria, partitionKeyFor(projectId), opts);
+}
+
+/** The first row `criteria` match that this caller may read, or null. */
+async function firstReadable(access, criteria, partitionKey, { includeUnscanned = false, publicSkipsGate = false } = {}) {
+  const spec = selectWhere({
+    access, partitionField: PARTITION_FIELD, criteria: includeUnscanned ? criteria : [...criteria, scanCleared()]
+  });
   // Drain every page: a cross-partition page comes back empty when the partitions it reached first
-  // lack the id, and reading only that page reports a live document as deleted.
-  const doc = await cosmos.queryFirst(CONTAINER, spec, {});
+  // lack the row, and reading only that page reports a live document as deleted.
+  const doc = await cosmos.queryFirst(CONTAINER, spec, pageOptions({ partitionKey }));
   return doc && await passesNotificationGate(doc, access, publicSkipsGate) ? doc : null;
 }
 
@@ -432,13 +444,16 @@ async function extractionRowsForProject(access, projectId) {
 
 const OWNED_COPY_FIELDS = ['eagleId', 'projectId', 'read', 'ownRead', 'isDeleted', 'levelHeldAt', 'syncVersion', 'syncOut', 'sources'];
 
+/** COUNT of what `criteria` match across partitions. */
+const countAll = async (access, criteria) =>
+  (await cosmos.queryValue(CONTAINER, countWhere({ access, partitionField: PARTITION_FIELD, criteria }))) || 0;
+
 /** Every DEMI-owned row, taken over or created here, across partitions. No ORDER BY, as in `listSeededIds`. */
 const ownedCriteria = () => [eq('sourceSystem', 'demi', '@sourceSystem')];
 const listOwnedCopies = access => fetchAll(CONTAINER, selectWhere({ access, partitionField: PARTITION_FIELD,
   criteria: ownedCriteria(), select: projectedSelect(OWNED_COPY_FIELDS) }));
 /** COUNT of exactly what `listOwnedCopies` reads: the reconcile's proof that the read ran to the end. */
-const countOwnedCopies = async access => (await cosmos.queryValue(CONTAINER,
-  countWhere({ access, partitionField: PARTITION_FIELD, criteria: ownedCriteria() }))) || 0;
+const countOwnedCopies = access => countAll(access, ownedCriteria());
 /** Ids only of the rows a seed must leave as stored. Unfiltered: a gated read misses a sealed row, and the seed would reopen it. */
 const idsWhere = (clause, parameters) => fetchAll(CONTAINER, { query: `SELECT c.id, c.eagleId FROM c WHERE ${clause}`, parameters });
 const listSeedKeptIds = async () => ({
@@ -480,8 +495,7 @@ async function listSeededIds(access) {
 
 /** COUNT of exactly what listSeededIds reads — the reconcile's proof that it ran to the end. */
 async function countSeededIds(access) {
-  const spec = countWhere({ access, partitionField: PARTITION_FIELD, criteria: seededCriteria() });
-  return (await cosmos.queryValue(CONTAINER, spec)) || 0;
+  return countAll(access, seededCriteria());
 }
 
 /**
@@ -489,13 +503,8 @@ async function countSeededIds(access) {
  * cross-partition DISTINCT rejects it. Null `projectId` is left out, never folded into `''`.
  */
 async function listDistinctProjectIds(access) {
-  const spec = selectWhere({
-    access,
-    partitionField: PARTITION_FIELD,
-    criteria: buildCriteria({ hasProjectId: true }),
-    select: 'DISTINCT VALUE c.projectId'
-  });
-  return fetchAll(CONTAINER, spec);
+  return fetchAll(CONTAINER, selectWhere({ access, partitionField: PARTITION_FIELD,
+    criteria: buildCriteria({ hasProjectId: true }), select: 'DISTINCT VALUE c.projectId' }));
 }
 
 /**
@@ -503,13 +512,8 @@ async function listDistinctProjectIds(access) {
  * that skips them leaves their chunks unstamped. No ORDER BY, same trap as `listSeededIds`.
  */
 async function projectedRowsWithNoProject(access, fields) {
-  const spec = selectWhere({
-    access,
-    partitionField: PARTITION_FIELD,
-    criteria: buildCriteria({ hasProjectId: false }),
-    select: projectedSelect(fields)
-  });
-  return fetchAll(CONTAINER, spec);
+  return fetchAll(CONTAINER, selectWhere({ access, partitionField: PARTITION_FIELD,
+    criteria: buildCriteria({ hasProjectId: false }), select: projectedSelect(fields) }));
 }
 
 /**
@@ -544,13 +548,7 @@ async function listParentFieldsPending(access, { projectId } = {}) {
 
 /** COUNT of what `listParentFieldsPending` reads across every project — the number the drift alert matches on. */
 async function countParentFieldsPending(access) {
-  const spec = countWhere({
-    access,
-    partitionField: PARTITION_FIELD,
-    criteria: buildCriteria({ parentFieldsPending: true })
-  });
-  const value = await cosmos.queryValue(CONTAINER, spec);
-  return value || 0;
+  return countAll(access, buildCriteria({ parentFieldsPending: true }));
 }
 
 /** `toISOString` output only: a patch condition is a raw string with no parameter binding, so
@@ -779,8 +777,10 @@ async function listByIdsUnscoped(access, ids, select, { parentGate = true } = {}
   return items;
 }
 
-/** What the document pending hook and `enqueue` read: `wants`, `inFlight` and the version check. */
-const SYNC_PENDING_FIELDS = ['id', 'projectId', 'sourceSystem', 'eagleId', 'syncVersion', 'syncOut', 'scanStatus'];
+/** What `wants`, `inFlight` and the version check read. */
+const SYNC_REF_FIELDS = ['id', 'projectId', 'sourceSystem', 'eagleId', 'syncVersion', 'syncOut', 'scanStatus', 'isDeleted'];
+/** Those, plus what tells how long a row has waited and whether it is sealed. */
+const SYNC_PENDING_FIELDS = [...SYNC_REF_FIELDS, 'scannedAt', 'updatedAt', 'read', 'sealedAt'];
 
 /**
  * The sync-out pending hook's list, across partitions: DEMI rows holding a version not yet sent, and rows never
@@ -801,7 +801,7 @@ async function listSyncRefs(ids) {
   const unique = Array.from(new Set((ids || []).map(String)));
   if (unique.length === 0) return [];
   const { clause, params } = inList('id', unique, '@ref');
-  const select = [...SYNC_PENDING_FIELDS, 'isDeleted'].map(field => `c.${field}`).join(', ');
+  const select = SYNC_REF_FIELDS.map(field => `c.${field}`).join(', ');
   return fetchAll(CONTAINER, { query: `SELECT ${select} FROM c WHERE ${clause}`, parameters: params });
 }
 
@@ -823,7 +823,7 @@ module.exports = {
   projectUploadMaxima, newestUploads,
   listSealed,
   countFeatured,
-  getById,
+  getById, getByEagleId,
   readForWrite, readForWriteByEagleId, readStored,
   clearMovedFrom,
   listByIds, listByIdsUnscoped,

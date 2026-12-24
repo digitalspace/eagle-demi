@@ -366,6 +366,41 @@ resource sweepSilentAlert 'Microsoft.Insights/scheduledQueryRules@2022-06-15' = 
   }
 }
 
+// Every number in the sweep's attention line counts uploads an operator has to look at.
+resource attentionAlert 'Microsoft.Insights/scheduledQueryRules@2022-06-15' = {
+  name: 'demi-intake-attention-${environmentName}'
+  location: location
+  tags: tags
+  kind: 'LogAlert'
+  properties: {
+    displayName: 'DEMI intake has uploads that need attention'
+    description: 'An "[intake] attention" line from intakeScanSweep in demi-api-fc-${environmentName} had a number above 0: failed, cleanWaiting (a clean file not yet released), awaitingOverHour (no release after an hour) or refusedNotMalicious (a file refused for a reason other than malware). Runbook: docs site page /demi/operations/intake-operations/.'
+    severity: 2
+    enabled: true
+    scopes: [ logsWorkspaceId ]
+    evaluationFrequency: 'PT15M'
+    windowSize: 'PT15M'
+    criteria: {
+      allOf: [
+        {
+          query: 'AppTraces | where Message startswith "[intake] attention " and Message matches regex "=[1-9]"'
+          timeAggregation: 'Count'
+          operator: 'GreaterThan'
+          threshold: 0
+          failingPeriods: {
+            numberOfEvaluationPeriods: 1
+            minFailingPeriodsToAlert: 1
+          }
+        }
+      ]
+    }
+    autoMitigate: true
+    actions: {
+      actionGroups: [ actionGroupId ]
+    }
+  }
+}
+
 output storageAccountName string = intakeStorage.name
 output incomingContainer string = incomingContainer
 output quarantineContainer string = quarantineContainer

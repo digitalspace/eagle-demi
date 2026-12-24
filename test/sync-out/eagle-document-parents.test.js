@@ -10,6 +10,7 @@ const assert = require('node:assert');
 
 const cosmos = require('../../src/db/cosmos-nosql');
 const documents = require('../../src/repositories/documents');
+const notifications = require('../../src/repositories/notifications');
 const minio = require('../../src/storage/minio');
 const aiSearch = require('../../src/search/ai-search');
 const { logger } = require('../../src/utils/logger');
@@ -205,6 +206,23 @@ test('a document create by parent', async (t) => {
     assert.strictEqual(echo.statusCode, 200);
     assert.deepStrictEqual(store.rows('documents').map(row => [row.id, row.sources?.eagle?._id]), [[ROW_ID, calls[0].body._id]]);
   });
+
+  for (const [name, sourceSystem, refusal] of [
+    ['DEMI created and has not sent yet', 'demi', /parent notification \S+ of document \S+ not yet in Eagle$/],
+    ['Eagle sent with no Eagle id', 'eagle', /names records Eagle cannot hold: notification \S+ has no eagleId$/]
+  ]) {
+    await t.test(`under a notification ${name} sends nothing`, async (tt) => {
+      const store = wireRow(tt, { projectId: NOTIFICATION_ID });
+      tt.mock.method(notifications, 'readForWrite', async () => ({ id: NOTIFICATION_ID, sourceSystem, read: STAFF_ACL }));
+      const calls = wireEagle(tt, {});
+
+      await assert.rejects(consumer.send(store.rows('documents')[0], {
+        update: mutate => syncOut.updateRow(kindOf(DOCUMENT).repo, ROW_ID, NOTIFICATION_ID, mutate)
+      }), refusal);
+
+      assert.deepStrictEqual(calls, []);
+    });
+  }
 
   await t.test('puts the file in NRS through the copyToNrs option when one is given', async (tt) => {
     const store = wireRow(tt);

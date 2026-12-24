@@ -306,13 +306,11 @@ param syncTeamsSchedule = '0 0 11 * * *'
 param syncProjectsSchedule = '0 */5 * * * *'
 
 // ── PDF title worker ──────────────────────────────────────────────────────────────────────────
-// Live since 2026-10-08. Set pdfTitleLive to false for a dry run that lists the work and writes
-// nothing. The key is the vault's `pdf-title-worker-api-key`, named in optionalSecretNames
-// above; the principal is that key's registry row id (a key id, not the key). Schedule, rows and
-// minutes keep main.bicep's defaults, as on test.
+// pdfTitleLive is false during the document store move: a title rewrites the stored PDF, and going
+// back to an older release would not undo that.
 param deployPdfTitleWorker = true
 param pdfTitleWorkerPrincipals = 'c4e6496061d859df'
-param pdfTitleLive = true
+param pdfTitleLive = false
 // The document-backup account (azure/document-backup.prod.bicepparam). The API refuses every lease
 // whose original is not archived there; the container keeps main.bicep's default `originals`.
 param backupAccountName = 'eaglebakproduvtikwlcqtpg'

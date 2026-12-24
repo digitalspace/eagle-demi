@@ -11,19 +11,23 @@ const documents = require('../repositories/documents');
 const projects = require('../repositories/projects');
 const notifications = require('../repositories/notifications');
 const { ownedOutsideEagle } = require('../ownership/document');
-const { isNativeProject, isMintedNative } = require('../merge/project');
+const { isMintedNative } = require('../merge/project');
 const { heldSealed } = require('../helpers/access-sql');
 const { resolveObjectKey } = require('../storage/objectKey');
 const minio = require('../storage/minio');
 const sync = require('../storage/store-sync');
 const storeSync = require('../jobs/store-sync');
 const { DOCUMENT, NOTIFICATION, PROJECT } = require('./kinds');
+const { parentInEagle, reachesEagle } = require('./parent-in-eagle');
 const {
   requireSettings, call, failure, putRecord, claimHeld, refreshClaim, endClaim, createMinted, refuseStray, setPublished,
-  isPublic, refsFor
+  isPublic
 } = require('./eagle');
 
 const NAME = 'eagle';
+
+// The flag lives here, not in wants(): a message queued while it is off must stay queued, not be recorded as sent.
+const enabled = () => settings.eagle.enabled && settings.eagle.documentEnabled;
 
 /** DEMI row field to the eagle-api PUT field it fills. */
 const PUT_FIELDS = Object.freeze({
@@ -176,35 +180,37 @@ const storedBodyFor = (row, parent) => ({
   ...authorFor(row, parent)
 });
 
+/** A document's parent as stored: a notification wins over a project, as on intake (parentOf). */
+async function readParent(projectId) {
+  const notification = await notifications.readForWrite(String(projectId));
+  return notification
+    ? { kind: NOTIFICATION, parent: notification }
+    : { kind: PROJECT, parent: await projects.readForWrite(projectId) };
+}
+
+/** False while documents go to Eagle and the parent `projectId` never will: a document under it could not be sent. */
+const takesParent = async projectId => !enabled() || reachesEagle(await readParent(projectId));
+
 /**
  * The parent's `{ kind, eagleId }`, once Eagle holds the parent. A missing parent, or a native one whose create has
  * not landed, is waited for; any other parent without an Eagle id never reaches Eagle through sync-out.
  */
 async function readyParent(row, logFields) {
   const fields = { ...logFields, parentId: row.projectId };
-  // A notification parent wins over a project, as on intake (parentOf), and resolves as an Update's does.
-  const notification = await notifications.readForWrite(String(row.projectId));
-  if (notification) {
-    const { ref, waiting } = refsFor(DOCUMENT, row, fields);
-    const eagleId = ref('notification', row.projectId, notification);
+  const { kind, parent } = await readParent(row.projectId);
+  const { eagleId, native, waiting } = parentInEagle({ kind, parent }, row, fields);
+  if (eagleId) return { kind, eagleId };
+  if (kind === NOTIFICATION) {
     const waits = waiting();
-    if (waits.length) {
-      logger.warn(`[sync-out eagle] document ${row.id} waits: ${waits.join('; ')}`, { ...fields, waiting: waits });
-      throw new Error(`parent notification ${row.projectId} of document ${row.id} not yet in Eagle`);
-    }
-    return { kind: NOTIFICATION, eagleId };
+    logger.warn(`[sync-out eagle] document ${row.id} waits: ${waits.join('; ')}`, { ...fields, waiting: waits });
+    throw new Error(`parent notification ${row.projectId} of document ${row.id} not yet in Eagle`);
   }
-  const parent = await projects.readForWrite(row.projectId);
-  const out = parent?.syncOut?.eagle;
-  if (parent && !parent.eagleId && !isNativeProject(parent)) {
+  if (parent && !parent.eagleId && !native) {
     logger.error(`[sync-out eagle] project ${row.projectId} of row ${row.id} has no eagleId, nothing sent`, fields);
     throw new Error(`project ${row.projectId} of row ${row.id} has no eagleId`);
   }
-  if (!parent || !parent.eagleId || (out?.mintedId === String(parent.eagleId) && !Number.isInteger(out.sentVersion))) {
-    logger.warn(`[sync-out eagle] parent project ${row.projectId} not yet in Eagle; document ${row.id} waits`, fields);
-    throw new Error(`parent project ${row.projectId} of document ${row.id} not yet in Eagle`);
-  }
-  return { kind: PROJECT, eagleId: String(parent.eagleId) };
+  logger.warn(`[sync-out eagle] parent project ${row.projectId} not yet in Eagle; document ${row.id} waits`, fields);
+  throw new Error(`parent project ${row.projectId} of document ${row.id} not yet in Eagle`);
 }
 
 /**
@@ -323,9 +329,9 @@ async function send(row, { update, copyToNrs = ensureInNrs }) {
 
 module.exports = {
   name: NAME,
-  // The flag lives here, not in wants(): a message queued while it is off must stay queued, not be recorded as sent.
-  enabled: () => settings.eagle.enabled && settings.eagle.documentEnabled,
+  enabled,
   enableSettings: Object.freeze(['SYNC_OUT_EAGLE_ENABLED', 'SYNC_OUT_EAGLE_DOCUMENT_ENABLED']),
+  takesParent,
   wants,
   inFlight: entry => Boolean(claimHeld(entry, Date.now())),
   send,

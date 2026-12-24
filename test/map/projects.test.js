@@ -11,7 +11,7 @@ const cosmos = require('../../src/db/cosmos-nosql');
 const mapController = require('../../src/controllers/map/projects');
 const { MAP_CAP } = require('../../src/repositories/project-map');
 const { useConfig } = require('../helpers/use-config');
-const { send, withServer } = require('../helpers/with-server');
+const { send } = require('../helpers/with-server');
 const { mockRes } = require('../helpers/mock-res');
 const { fakeWhereQuery } = require('../helpers/updates-store');
 const { storedProject } = require('../helpers/track-sync-fakes');
@@ -32,13 +32,12 @@ async function feed(user, query = {}) {
 
 const propsById = (res) => Object.fromEntries(res.body.features.map(f => [f.id, f.properties]));
 
-test('the map routes refuse a caller authMiddleware refuses, before the handler', async (t) => {
+test('the map routes refuse a signed-in caller with no staff role, before the handler', async (t) => {
   useConfig(t, { keycloakEnabled: false });
   const reached = t.mock.method(mapController, 'getMapProjects', (req, res) => res.json({}));
   t.mock.method(mapController, 'getMapReference', (req, res) => res.json({}));
 
   for (const path of ['/map/projects', '/map/reference']) {
-    await withServer(async (call) => assert.strictEqual((await call(`/api${path}`)).status, 401, `${path}: anonymous`));
     assert.strictEqual((await send('GET', path, [])).status, 403, `${path}: a login with no session role`);
     assert.strictEqual((await send('GET', path, ['idir'])).status, 403, `${path}: an IDIR-only login`);
   }

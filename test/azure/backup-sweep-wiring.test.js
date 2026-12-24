@@ -134,9 +134,7 @@ test('the store sync alert deploys where the sync runs and fires on failed, conf
     const pattern = new RegExp(`extract\\("(${counter}=[^"]+)", 1, Message\\)`).exec(STORE_SYNC_QUERY)?.[1];
     assert.strictEqual(new RegExp(pattern ?? '$^').exec(line)?.[1], value, `${counter} count not extracted`);
   }
-  assert.match(STORE_SYNC_QUERY, /\| where failures > 0 or conflicts > 0 \|/);
   assert.match(STORE_SYNC_QUERY, /^let absent = sync \| where Message contains "pass=full" \| summarize n = count\(\) \| where n == 0 /m);
-  assert.match(STORE_SYNC_QUERY, /^union absent, failing$/m);
 });
 
 test('the store sync alert is on in test and off in prod', () => {

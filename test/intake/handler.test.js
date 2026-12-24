@@ -13,6 +13,7 @@ const crypto = require('node:crypto');
 const { Readable } = require('node:stream');
 
 const { applyScanResult } = require('../../src/intake/handler');
+const cosmos = require('../../src/db/cosmos-nosql');
 const aiSearch = require('../../src/search/ai-search');
 const audit = require('../../src/utils/audit');
 const documents = require('../../src/repositories/documents');
@@ -20,6 +21,7 @@ const notifications = require('../../src/repositories/notifications');
 const projects = require('../../src/repositories/projects');
 const extraction = require('../../src/extraction/enqueue');
 const syncOut = require('../../src/sync-out');
+const { cascadeProjectVisibility } = require('../../src/domain/project-cascade');
 const { readForLevel, systemAccess } = require('../../src/helpers/access-sql');
 const { setIntakeEnv, fakeStore, fakeAccount, fakeNrs, recordLogs } = require('./fakes');
 
@@ -157,6 +159,18 @@ test('an enqueue that throws after release leaves the row clean', async (t) => {
   assert.strictEqual(store.rows.get(DOC).scanStatus, 'clean');
 });
 
+test('a failed delete of the upload after release still queues the Eagle send and extraction', async (t) => {
+  const { store, account, logs, deps } = setup(t);
+  const after = watchAfterRelease(t, deps);
+  account.blobs.staging().removeObject = async () => { throw new Error('delete refused'); };
+
+  assert.strictEqual(await apply('No threats found', deps), 'clean');
+
+  assert.strictEqual(store.rows.get(DOC).scanStatus, 'clean');
+  assert.deepStrictEqual([after.indexed, after.synced, after.queued].map(m => m.mock.callCount()), [1, 1, 1]);
+  assert.deepStrictEqual(logs.error.map(l => l.meta.error), ['delete refused']);
+});
+
 test('No threats found stores the file size, content type and SHA-256 of the copied bytes', async (t) => {
   const { store, deps } = setup(t);
 
@@ -186,18 +200,49 @@ test('publishOnRelease on a public project ends at level 4 with one system audit
   [[null, 'record.widen', DOC, 'staff-1', 'publish on upload']]);
 });
 
-test('publishOnRelease on a staff-only project stays at the capped level and says why', async (t) => {
-  const staffOnly = { projectRows: { 'proj-1': { id: 'proj-1', read: readForLevel(3) } } };
-  const { store, deps } = setup(t, pendingRow({ requestedRead: readForLevel(3), publishOnRelease: true }), staffOnly);
-  const publishes = fakeSetPublished(t, store);
+const STAFF_PROJECT = { projectRows: { 'proj-1': { id: 'proj-1', read: readForLevel(2) } } };
+
+/** The project cascade over the stored row, with only Cosmos and the search index replaced. */
+async function openProject(t, store) {
+  t.mock.method(aiSearch, 'writeAcls', async () => {});
+  t.mock.method(cosmos, 'query', async container => ({
+    items: container === documents.CONTAINER ? [{ ...store.rows.get(DOC) }] : []
+  }));
+  t.mock.method(cosmos, 'bulkVerified', async (_container, operations) => {
+    for (const op of operations) {
+      for (const { path, value } of op.resourceBody.operations) store.rows.get(op.id)[path.slice(1)] = value;
+    }
+    return { succeeded: operations.length, failed: 0, requestCharge: 0, skippedIds: [], failedIds: [] };
+  });
+  await cascadeProjectVisibility('proj-1', { read: readForLevel(4), isPublished: true }, null, { updates: false });
+}
+
+test('publishOnRelease on a staff-only project is capped there and opens once the project is public', async (t) => {
+  const { store, deps } = setup(t, pendingRow({
+    requestedRead: readForLevel(1), publishOnRelease: true, publishRequestedBy: 'staff-1'
+  }), STAFF_PROJECT);
+  const audits = t.mock.method(audit, 'auditEvent', () => {});
+
+  await applyListed('No threats found', deps);
+
+  const row = store.rows.get(DOC);
+  assert.deepStrictEqual([row.read, row.ownRead, row.isPublished], [readForLevel(2), readForLevel(4), false]);
+  assert.strictEqual(row.publishRefused, undefined);
+  assert.deepStrictEqual(audits.mock.calls.map(c => [c.arguments[1].action, c.arguments[1].detail.to,
+    c.arguments[1].detail.requestedBy]), [['record.widen', 4, 'staff-1']]);
+
+  await openProject(t, store);
+  assert.deepStrictEqual([row.read, row.isPublished], [readForLevel(4), true]);
+});
+
+test('publishOnRelease of a sealed request on a staff-only project stays sealed', async (t) => {
+  const { store, deps } = setup(t, pendingRow({ requestedRead: readForLevel(0), publishOnRelease: true }), STAFF_PROJECT);
 
   await apply('No threats found', deps);
 
   const row = store.rows.get(DOC);
-  assert.deepStrictEqual(row.read, readForLevel(3));
-  assert.strictEqual(row.isPublished, false);
+  assert.deepStrictEqual(row.read, readForLevel(0));
   assert.strictEqual(row.publishRefused, 'project-not-public');
-  assert.strictEqual(publishes.mock.callCount(), 0);
 });
 
 /** `proj-1` is a notification at `read`, and no project carries that id. */
@@ -450,6 +495,7 @@ test('a clean result for an overwritten upload releases nothing', async (t) => {
   assert.ok(account.containers.incoming.has(DOC));
 });
 
+// Rows out of rewrites: before that a failed scan is run again (sweep.test.js).
 const REJECTIONS = [
   ['Malicious', 'malicious'],
   ['Error', 'scan-error'],
@@ -458,7 +504,7 @@ const REJECTIONS = [
 
 for (const [result, reason] of REJECTIONS) {
   test(`${result}: the file moves to quarantine and never reaches the object store`, async (t) => {
-    const { nrs, account, deps } = setup(t);
+    const { nrs, account, deps } = setup(t, pendingRow({ scanRewrites: 2 }));
 
     await apply(result, deps);
 
@@ -468,7 +514,7 @@ for (const [result, reason] of REJECTIONS) {
   });
 
   test(`${result}: the row is rejected (${reason}) with an empty read list`, async (t) => {
-    const { store, deps } = setup(t, pendingRow({ requestedRead: ['public'] }));
+    const { store, deps } = setup(t, pendingRow({ requestedRead: ['public'], scanRewrites: 2 }));
 
     await apply(result, deps);
 

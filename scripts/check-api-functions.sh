@@ -46,6 +46,7 @@ GUARDED=(
   CHUNK_RESTAMP_QUEUE=restampChunksWorker
   SEARCH_DEFINITIONS_QUEUE=searchDefinitionsWorker
   SYNC_OUT_QUEUE=syncOutWorker
+  SYNC_OUT_QUEUE=documentResend
   BULK_CLEANUP_SCHEDULE=cleanupBulkDownloads
   ANNOUNCE_UPDATES_SCHEDULE=announceUpdates
   EDGE_BAN_MODE=edgeBan

@@ -24,6 +24,7 @@ const documents = require('../../../src/repositories/documents');
 const projects = require('../../../src/repositories/projects');
 const chunksRepo = require('../../../src/repositories/chunks');
 const storage = require('../../../src/storage');
+const azureBlob = require('../../../src/storage/azureBlob');
 const aiSearch = require('../../../src/search/ai-search');
 const sealedController = require('../../../src/controllers/nosql/sealed');
 const documentController = require('../../../src/controllers/nosql/document');
@@ -286,6 +287,26 @@ test('the sealed compartment routes', async (t) => {
     assert.strictEqual(auditRows().length, 1, 'a sealed download is audited too');
     assert.strictEqual(auditRows()[0].Action, 'sealed.download');
     assert.strictEqual(auditRows()[0].TargetId, 's1');
+  });
+
+  await t.test('a sealed file the main store lacks is linked on the other', async (tt) => {
+    useConfig(tt, {
+      azureStorageAccount: 'docsacct', azureStorageContainer: 'documents', storeSyncStateContainer: 'sync-state',
+      minioKeyPrefix: '', minioAccess: 'id', minioSecret: 'value'
+    });
+    stubCosmosReads(t, [SEALED_ROW]);
+    t.mock.method(storage, 'statObject', async () => null);
+    const other = t.mock.method(azureBlob, 'statObject', async () => ({ size: 1 }));
+    t.mock.method(azureBlob, 'getDownloadUrl', async () => 'https://other.example/warrant.pdf');
+    const download = async () => {
+      const res = mockRes();
+      await sealedController.downloadSealed({ params: { id: 's1' }, query: {}, user: COMPLIANCE }, res);
+      return res;
+    };
+
+    assert.strictEqual((await download()).body.url, 'https://other.example/warrant.pdf');
+    other.mock.mockImplementation(async () => null);
+    assert.strictEqual((await download()).statusCode, 404, 'neither store holds it');
   });
 
   await t.test('a public row is not the download route\'s to serve', async () => {

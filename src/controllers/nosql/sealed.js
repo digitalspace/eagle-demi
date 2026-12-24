@@ -11,7 +11,6 @@ const documents = require('../../repositories/documents');
 const projects = require('../../repositories/projects');
 const chunks = require('../../repositories/chunks');
 const { settleAclWrite } = require('../../domain/documents');
-const storage = require('../../storage');
 const {
   resolveAccess, systemAccess, pageSizeFor, readForLevel, levelOfRead
 } = require('../../helpers/access-sql');
@@ -21,8 +20,8 @@ const { logger } = require('../../utils/logger');
 const { auditEvent } = require('../../utils/audit');
 const { redactForAccess } = require('../../vis/redact');
 const { naturalSortKey } = require('../../helpers/natural-sort');
-// The TTL, so both routes hand out a link that expires after the same window.
-const { DOWNLOAD_URL_TTL_SECONDS } = require('./document');
+// Shared, so both routes read the same store and hand out a link that expires after the same window.
+const { DOWNLOAD_URL_TTL_SECONDS, storeToSign } = require('./document');
 
 /** The level a released record lands on — team only, never back onto the ladder above it. */
 const RELEASE_LEVEL = 1;
@@ -146,12 +145,13 @@ exports.downloadSealed = async (req, res) => {
     if (!doc || levelOfRead(doc.read) !== 0) {
       return res.status(404).json({ error: 'Sealed record not found' });
     }
-    if (!doc.s3Key) {
+    const store = doc.s3Key && await storeToSign(doc.s3Key);
+    if (!store) {
       return res.status(404).json({ error: 'Document has no stored file.' });
     }
 
     const fileName = doc.s3Key.split('/').pop();
-    const url = await storage.getDownloadUrl(doc.s3Key, {
+    const url = await store.getDownloadUrl(doc.s3Key, {
       expirySeconds: DOWNLOAD_URL_TTL_SECONDS,
       fileName
     });

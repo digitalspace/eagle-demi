@@ -455,7 +455,7 @@ in `src/config.js` (`syncOut`, `engageApiBase`):
 
 | Setting | Meaning |
 |---|---|
-| `SYNC_OUT_QUEUE` | Queue name. Unset: no worker is registered and enqueue fails, logged per push. |
+| `SYNC_OUT_QUEUE` | Queue name. Unset: no worker or `documentResend` timer is registered and enqueue fails, logged per push. |
 | `SYNC_OUT_EAGLE_ENABLED` | `true` to send to Eagle. Anything else queues nothing. |
 | `EAGLE_PROTECTED_API_BASE` | eagle-api's protected `/api` base. Not `EAGLE_API_BASE`, which is the public base the seed reads. |
 | `EAGLE_KC_CLIENT_ID`, `EAGLE_KC_CLIENT_SECRET` | Client-credentials login to eagle-api, at the realm `KEYCLOAK_URL` and `KEYCLOAK_REALM` name. The secret comes from Key Vault. |
@@ -468,6 +468,10 @@ in `src/config.js` (`syncOut`, `engageApiBase`):
 A message gets host.json's `maxDequeueCount` sends. Earlier failures re-queue with a doubling delay;
 the last one records `failed` on the row, moves the message to `<SYNC_OUT_QUEUE>-poison` and logs
 `[sync-out] job failed` once.
+
+| Timer | Setting | Schedule | Does |
+|---|---|---|---|
+| `documentResend` | `SYNC_OUT_QUEUE` | `0 */15 * * * *` | Queues documents Eagle is still owed, at most 100 a run, leaving alone rows changed or tried in the last 15 minutes. A row it queued is queued again after 4 hours, or once it changes; to send sooner, run `src/scripts/sync-out-pending.js --kind document --repair` |
 
 ### Parity with eagle-api
 
@@ -1215,7 +1219,7 @@ segment deeper. The prefix is applied inside the backend; callers pass the recor
 (`zdspnb`) and prod (`ozwdez`) keep keys at the bucket root and set no prefix.
 
 **Downloads:** `GET /api/documents/:id/download` returns a 5-minute presigned URL, gated by the same
-ACL as the metadata read. One case differs: a public document's file also opens under a project
+ACL as the metadata read. `:id` is the DEMI id or, for a DEMI-owned row, the Eagle id. One case differs: a public document's file also opens under a project
 notification the caller cannot read, where the metadata read answers 404.
 
 The URL says `attachment`; `?inline=1` makes a PDF or a PNG, JPEG, GIF or WebP image open in the
@@ -1226,9 +1230,13 @@ DEMI answers a `HEAD` on the same path itself and never redirects it, because th
 signed for GET only. The answer is 200 with the file's `Content-Type`, `Content-Length` and
 `Content-Disposition`, or the same 404 as GET.
 
-HEAD also checks the store. If the store says the object is missing, HEAD returns 404, while GET still
-returns a link. If the store times out (3 seconds) or is down, HEAD answers from the document record;
-any other store error, such as access denied, is a 500.
+HEAD also checks the store. If the store says the object is missing, HEAD returns 404. If the store
+times out (3 seconds) or is down, HEAD answers from the document record; any other store error, such
+as access denied, is a 500.
+
+With both the Azure documents account and the NRS settings set, a download falls back to the other
+store. It does so when the `STORAGE_BACKEND` store lacks the file or fails to answer, and answers 404
+when neither holds it. With one store, only HEAD and a streamed inline view answer 404 for a missing file.
 
 ---
 
@@ -1724,9 +1732,9 @@ schedule in `PDF_TITLE_SCHEDULE` it runs `pdf-title/run.py`, which takes PDFs wi
 the API's work list and sets one. It is a dry run, listing the work and writing nothing, unless
 `PDF_TITLE_LIVE` is `true`.
 
-The worker runs on test and prod. `azure/main.test.bicepparam` and `azure/main.prod.bicepparam`
-both set `pdfTitleLive = true`; set it to `false` to list work and write nothing. Prod went live
-on 2026-10-08.
+The worker runs on test and prod. `azure/main.test.bicepparam` sets `pdfTitleLive = true`.
+`azure/main.prod.bicepparam` keeps it `false` during the document store move, so the worker there
+lists work and writes nothing.
 
 - Code: `pdf-title/`. Infrastructure: `azure/modules/pdf-title-worker.bicep`. Workflows:
   `.github/workflows/azure-deploy-staging-pdf-title.yaml` for test, and the `deploy-pdf-title` job
@@ -1784,8 +1792,7 @@ directions:
 - A timer is registered only when its setting is non-empty. Schedules run in UTC.
 - The bicep parameters are `storeSyncSchedule` and `storeSyncFullSchedule`. Both are set only where
   `deployDocumentStorage` is true. An empty `storeSyncSchedule` turns both timers off.
-- Alert `demi-store-sync-<env>` fires when a summary line has `failed` or `conflict` above 0, or
-  when no `pass=full` summary line arrives for 26 hours. It is off until `deployStoreSyncAlert` is
+- Alert `demi-store-sync-<env>` (see [Alerts](#alerts)) is off until `deployStoreSyncAlert` is
   true. Set it in an environment only after that environment logs its first full pass.
 - The job needs `AZURE_STORAGE_ACCOUNT`, `AZURE_STORAGE_CONTAINER`, `STORE_SYNC_STATE_CONTAINER` and
   an empty `MINIO_KEY_PREFIX`, plus the `MINIO_*` settings for the NRS bucket. Without them each
@@ -1795,13 +1802,17 @@ directions:
   a conflict.
 - A key missing on one side is copied there. A delete follows only when a record shows the key was
   synced before.
-- A backup key, or a key DEMI wrote, removed from Azure is deleted from NRS. A backup key removed
-  from NRS is deleted from Azure. Any other key removed from NRS stays in Azure and counts as
-  `nrsDeleted`.
+- An original removed from Azure is not deleted from NRS while a document row names its key, sealed
+  and deleted-flag rows included. The pass copies it back to Azure.
+- An original DEMI wrote that no row names is deleted from NRS once it is gone from Azure, at most 5
+  in a pass. The rest count as `failed`.
+- A backup key removed from Azure is deleted from NRS, and one removed from NRS is deleted from
+  Azure. Any other key removed from NRS stays in Azure and counts as `nrsDeleted`.
+- A pass ends as `failed` when the documents or sync-state container does not exist.
 - Keys under `zips/` and `DO_NOT_DELETE_restic_backup/` are skipped.
 - Each run has a time budget: 4 minutes for `storeSync`, 25 minutes for `storeSyncFull`. The keys
   it did not reach count as `deferred`.
-- Each run logs a `[store-sync]` summary line ending in `failed=<n>`.
+- Each run logs a `[store-sync]` summary line with `originalsRemoved=<n>`, ending in `failed=<n>`.
 
 **To enable it in an environment**, in that environment's param file:
 
@@ -2116,7 +2127,9 @@ Everything below mails one action group, `demi-alerts-<env>`, created in
 | `demi-reconcile-drift-<env>` | `AppTraces` | 2 | The nightly reconcile line says `drift=` over 0. Prod only |
 | `demi-bulk-download-failed-<env>` | `AppTraces` | 2 | A bulk download job failed after its retries. Test only |
 | `demi-chunk-restamp-failed-<env>` | `AppTraces` | 2 | A chunk parent-field re-stamp job failed after its retries. Wherever `chunkRestampQueue` is set |
-| `demi-sync-out-failed-<env>` | `AppTraces` | 2 | A sync-out message to eagle-api failed after its retries. Wherever `syncOutQueue` is set: test only |
+| `demi-sync-out-failed-<env>` | `AppTraces` | 2 | A `[sync-out] job failed`, `enqueue failed` or `enqueue timed out` line, or a `[document-resend]` line with `overdue=` over 0 or `run failed`. Wherever `syncOutQueue` is set: test only |
+| `demi-intake-attention-<env>` | `AppTraces` | 2 | An `[intake] attention` line with any number over 0. Checked every 15 minutes, wherever `deployDocumentIntake` is true |
+| `demi-store-sync-<env>` | `AppTraces` | 2 | No `[store-sync] pass=full` line in 26 hours; in the last 2 hours `failed`, `conflict` or `originalsRemoved` over 0, or a full pass with `deferred` over 0; or `nrsDeleted` rose between the last two full passes. A failed or deferred full pass can log a low or zero `nrsDeleted`, so the next good pass can report a rise: compare with the last `deferred=0 failed=0` pass before acting. Needs `deployStoreSyncAlert` true |
 | `demi-track-projects-poll-<env>` | `AppTraces` | 2 | No `[track-projects-poll] mode=live` line in 20 minutes, or one with `failures=` over 0, or `run failed`. Checked every 5 minutes, wherever `syncProjectsSchedule` is set |
 | `demi-track-teams-<env>` | `AppTraces` | 2 | No `[track-teams] mode=live` line in 26 hours, or one with `failures=` over 0, or `nightly run failed`. Checked hourly, wherever `syncTeamsSchedule` is set |
 | `demi-sync-core-<env>` | `AppTraces` | 2 | No `[sync-in] source=core mode=live result=written` line in 26 hours, or a CORE line with `failures=` over 0. Checked hourly, wherever `coreSyncSchedule` is set: test only |

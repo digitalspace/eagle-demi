@@ -4,10 +4,12 @@ process.env.NODE_ENV = 'test';
 
 const test = require('node:test');
 const assert = require('node:assert');
+const { Readable } = require('stream');
 
 // Job first: once the logger loads, its exception handler turns a failed require into a pass.
 const { run, configured } = require('../../src/jobs/store-sync');
 const config = require('../../src/config');
+const { SEALED_TOKEN } = require('../../src/helpers/access-sql');
 const { logger } = require('../../src/utils/logger');
 const { NOW, md5, world, pass: passWith, settles: settlesWith } = require('./store-sync-harness');
 
@@ -26,9 +28,9 @@ const body = (store, key) => (store.blobs || store.objects).get(key).body;
 const record = (w, key) => w.state.blobs.get(key) && w.state.blobs.get(key).metadata;
 
 function logs(t) {
-  const lines = { info: [], error: [] };
-  for (const level of ['info', 'warn', 'error']) {
-    t.mock.method(logger, level, (message) => { (lines[level] || []).push(message); });
+  const lines = { info: [], warn: [], error: [] };
+  for (const level of Object.keys(lines)) {
+    t.mock.method(logger, level, (message) => { lines[level].push(message); });
   }
   return lines;
 }
@@ -38,6 +40,17 @@ async function synced(w, bytes = ORIGINAL) {
   w.nrs.set(KEY, bytes);
   assert.strictEqual((await pass(w, { rows: [ROW] })).toAzure, 1);
 }
+
+/** `rows` uploaded through Azure and in step (origin demi), then every document blob gone. */
+async function emptied(w, rows) {
+  for (const row of rows) w.docs.put(row.s3Key, ORIGINAL);
+  assert.strictEqual((await pass(w, { full: true, rows })).toNrs, rows.length);
+  w.docs.blobs.clear();
+}
+
+const uploads = (count, fields = {}) => Array.from({ length: count }, (_, i) => (
+  { id: `up${i}`, projectId: 'p1', s3Key: `p1/up${i}.pdf`, contentExtracted: true, ...fields }));
+const removes = w => w.nrs.writes.filter(([op]) => op === 'remove').map(([, key]) => key);
 
 test('a key only in NRS with no record is copied to Azure at Hot and recorded as origin nrs', async (t) => {
   logs(t);
@@ -294,8 +307,8 @@ test('a backup made again after the full pass listing survives the delete', asyn
   assert.ok(w.state.blobs.has(BACKUP), 'the record stays for the next pass');
 });
 
-test('an origin=demi key or a backup key gone from Azure is removed from NRS after its record', async (t) => {
-  logs(t);
+test('a backup key gone from Azure is removed from NRS with its record, an origin=demi original is copied back', async (t) => {
+  const lines = logs(t);
   const w = world();
   const demiRow = { id: 'doc2', projectId: 'p1', s3Key: 'p1/intake.pdf' };
   const rows = [TITLED_ROW, demiRow];
@@ -310,15 +323,105 @@ test('an origin=demi key or a backup key gone from Azure is removed from NRS aft
   w.docs.blobs.delete(demiRow.s3Key);
   const summary = await pass(w, { rows });
 
-  assert.strictEqual(summary.nrsRemoved, 2);
-  assert.deepStrictEqual(w.nrs.writes.slice(-2), [['remove', BACKUP], ['remove', demiRow.s3Key]]);
-  for (const key of [BACKUP, demiRow.s3Key]) {
-    assert.strictEqual(w.nrs.objects.has(key), false);
-    assert.strictEqual(w.state.blobs.has(key), false);
-    assert.strictEqual(w.docs.blobs.has(key), false, 'never copied back to Azure');
-  }
+  assert.deepStrictEqual([summary.nrsRemoved, summary.originalsRemoved, summary.toAzure], [1, 0, 1]);
+  assert.deepStrictEqual(removes(w), [BACKUP]);
+  for (const store of [w.nrs.objects, w.state.blobs, w.docs.blobs]) assert.strictEqual(store.has(BACKUP), false);
+  assert.ok(body(w.docs, demiRow.s3Key).equals(OTHER));
+  assert.strictEqual(record(w, demiRow.s3Key).origin, 'demi');
+  assert.ok(lines.warn.some(line => line.includes(demiRow.s3Key)));
   await settles(w, rows);
 });
+
+for (const [name, fields] of [
+  ['read by the pass', {}], ['flagged as deleted', { isDeleted: true }], ['sealed', { read: [SEALED_TOKEN] }]
+]) {
+  test(`an emptied container is filled again from NRS when its keys are named by rows ${name}`, async (t) => {
+    logs(t);
+    const w = world();
+    const rows = uploads(50, fields);
+    await emptied(w, rows);
+    const summary = await pass(w, { full: true, rows });
+
+    assert.deepStrictEqual([summary.toAzure, summary.originalsRemoved, summary.nrsRemoved, summary.failed], [50, 0, 0, 0]);
+    assert.deepStrictEqual(removes(w), []);
+    await settles(w, rows);
+  });
+}
+
+test('an original is not deleted from NRS when the read for a row naming it fails', async (t) => {
+  logs(t);
+  const w = world();
+  await emptied(w, uploads(1));
+  const readRows = async ({ parameters }) => {
+    if (parameters.some(p => p.name === '@key')) throw new Error('Cosmos is away');
+    return [];
+  };
+  const summary = await pass(w, { full: true, readRows });
+
+  assert.deepStrictEqual([summary.failed, summary.originalsRemoved], [1, 0]);
+  assert.deepStrictEqual(removes(w), []);
+});
+
+test('a pass deletes at most 5 originals no row names and leaves the rest as failed', async (t) => {
+  logs(t);
+  const w = world();
+  await emptied(w, uploads(50));
+  const summary = await pass(w, { full: true, rows: [] });
+
+  assert.deepStrictEqual([summary.originalsRemoved, summary.nrsRemoved, summary.failed], [5, 5, 45]);
+  assert.strictEqual(removes(w).length, 5);
+  assert.strictEqual(w.nrs.objects.size, 45);
+});
+
+test('a pass with a container missing ends as failed and deletes nothing', async (t) => {
+  logs(t);
+  for (const store of ['docs', 'state']) {
+    for (const full of [false, true]) {
+      const w = world();
+      await synced(w);
+      w.docs.copy(KEY, BACKUP);
+      await pass(w, { rows: [TITLED_ROW] });
+      w.docs.blobs.clear();
+      w[store].exists = async () => false;
+      const summary = await pass(w, { full, rows: [TITLED_ROW] });
+
+      assert.deepStrictEqual([summary.failed, summary.keys], [1, 0], `${store} full=${full}`);
+      assert.deepStrictEqual(removes(w), []);
+    }
+  }
+});
+
+/** The Azure read of KEY replaced by `chunks()`. */
+function readsAs(w, chunks) {
+  const clientFor = w.docs.getBlockBlobClient;
+  w.docs.getBlockBlobClient = name => ({
+    ...clientFor(name), download: async () => ({ readableStreamBody: Readable.from(chunks()) })
+  });
+}
+
+const BAD_READS = {
+  'breaks half way': async function* () { yield TITLED.subarray(0, 5); throw new Error('connection reset'); },
+  'ends early': async function* () { yield TITLED.subarray(0, 5); },
+  'stalls': async function* () { yield TITLED.subarray(0, 5); await new Promise(() => {}); }
+};
+for (const [name, chunks] of Object.entries(BAD_READS)) {
+  test(`an Azure read that ${name} fails the copy and NRS keeps the whole file it had`, async (t) => {
+    logs(t);
+    const w = world();
+    await synced(w);
+    w.docs.put(KEY, TITLED);
+    const recordBefore = record(w, KEY);
+    const { getBlockBlobClient } = w.docs;
+    readsAs(w, chunks);
+    const summary = await pass(w, { rows: [ROW] });
+
+    assert.deepStrictEqual([summary.toNrs, summary.failed], [0, 1]);
+    assert.ok(body(w.nrs, KEY).equals(ORIGINAL));
+    assert.deepStrictEqual(record(w, KEY), recordBefore);
+    w.docs.getBlockBlobClient = getBlockBlobClient;
+    assert.strictEqual((await pass(w, { rows: [ROW] })).toNrs, 1, 'the next pass sends it');
+  });
+}
 
 test('an origin=nrs key gone from Azure is copied back to Azure', async (t) => {
   logs(t);
@@ -411,7 +514,7 @@ test('the full pass summary line carries every reconciliation counter and ends i
 
   const line = lines.info.find(l => l.startsWith('[store-sync] pass=full'));
   for (const name of ['nrsObjects', 'nrsBytes', 'azureObjects', 'azureBytes', 'present', 'toAzure', 'toNrs',
-    'nrsDeleted', 'nrsRemoved', 'azureRemoved', 'conflict', 'held', 'noMd5', 'deferred', 'failed']) {
+    'nrsDeleted', 'nrsRemoved', 'originalsRemoved', 'azureRemoved', 'conflict', 'held', 'noMd5', 'deferred', 'failed']) {
     assert.match(line, new RegExp(` ${name}=\\d+`), name);
   }
   assert.match(line, / failed=0$/);

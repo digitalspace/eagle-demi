@@ -5189,8 +5189,12 @@ paths:
         Creates a document row with `scanStatus: pending` and an empty `read[]`, and answers a
         15-minute write-only upload link for that document. PUT the file to `uploadUrl` with header
         `x-ms-blob-type: BlockBlob`. The row stays hidden from every read until the scan marks it
-        `clean`; then the file moves to the object store and the row takes `requestedRead`. Any
-        other scan result, or no upload within 6 hours, marks it `rejected`.
+        `clean`; then the file moves to the object store and the row takes `requestedRead`. A
+        failed scan is run again up to twice, and the row stays `pending` meanwhile. The row is
+        marked `rejected` when the last of those scans fails, on any other scan result, when no file
+        has arrived 20 minutes after the row was created, or when a file has no scan result 6 hours
+        after the row was created or the file was last sent for a new scan. The 6-hour limit never
+        rejects a file scanned clean.
       security:
         - ApiKeyAuth: []
         - BearerAuth: []
@@ -5209,7 +5213,9 @@ paths:
                 fileName:
                   type: string
                   maxLength: 255
-                  description: Shown as the document's name; its extension becomes `fileExt`.
+                  description: >-
+                    Shown as the document's name. It must end in a dot and 1 to 20 letters or digits,
+                    such as `.pdf`; that ending becomes `fileExt`.
                 requestedRead:
                   type: array
                   items:
@@ -5228,8 +5234,11 @@ paths:
                   type: boolean
                   default: false
                   description: >-
-                    Publish (level 4) when the scan clears the file, if the parent is public.
-                    Otherwise the document is released at its capped level and `publishRefused` is set.
+                    Publish (level 4) when the scan clears the file, if the parent is public. Under a
+                    project that is not public the wish is stored: the document is released capped at
+                    the project's level and opens once the project is public. The document stays at its
+                    capped level and `publishRefused` is set when a notification parent is not public,
+                    when a public project closes during the release, or when the publish fails.
                     The caller must be able to read the document at `requestedRead`, as
                     `PUT /api/documents/{id}/level` requires; else 403.
                 fields:
@@ -5265,8 +5274,8 @@ paths:
                   expiresAt: { type: string, format: date-time }
         '400':
           description: >-
-            An unknown body parameter or `fields` key, a missing or malformed field, a file too large,
-            or a `requestedRead` that seals or publishes.
+            An unknown body parameter or `fields` key, a missing or malformed field, a `fileName` with
+            no file type at its end, a file too large, or a `requestedRead` that seals or publishes.
         '401':
           description: Unauthorized.
         '403':
@@ -5275,6 +5284,11 @@ paths:
             not read once released.
         '404':
           description: The parent project or notification does not exist or is not visible to this caller.
+        '409':
+          description: >-
+            Only while documents are sent to Eagle: the parent is not in Eagle and will not be sent
+            there. That is a Track project with no Eagle id, or a project or notification created in
+            DEMI whose kind is not sent. No row or upload link is made.
         '503':
           description: Document intake is not enabled in this environment.
     get:
@@ -5422,6 +5436,7 @@ paths:
         - name: id
           in: path
           required: true
+          description: The DEMI id or the Eagle id.
           schema:
             type: string
       responses:
@@ -5940,6 +5955,7 @@ paths:
         - name: id
           in: path
           required: true
+          description: The DEMI id or the Eagle id.
           schema:
             type: string
         - name: project
@@ -11393,6 +11409,7 @@ paths:
     get:
       summary: Project points for the staff map
       description: >-
+        Routed on `dev` and `test`, and elsewhere only when the map store is configured (`MAP_STORAGE_ACCOUNT` set).
         Signed-in staff only (`authMiddleware`). One GeoJSON Feature per project the caller may read
         whose `isActive` is true and that has a centroid. An `eagle-<id>` row is left out when its
         Track project is listed. Every property is derived from the caller's redacted view, so
@@ -11458,6 +11475,7 @@ paths:
     get:
       summary: Filter options for the staff map
       description: >-
+        Routed on `dev` and `test`, and elsewhere only when the map store is configured (`MAP_STORAGE_ACCOUNT` set).
         Signed-in staff only (`authMiddleware`). The project type and environmental region codes the
         points in `GET /api/map/projects` carry, each with its display name. No query parameters.
       security:
