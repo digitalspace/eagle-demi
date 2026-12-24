@@ -317,23 +317,151 @@ test('unparsable scan time stays pending', async (t) => {
   assert.strictEqual(logs.warn.filter(l => /scan time unreadable/.test(l.message)).length, 1);
 });
 
-for (const [result, reason] of [
-  ['Not scanned - blob size exceeded', 'not-scanned'],
-  ['Scan failed - x', 'scan-error']
-]) {
-  test(`"${result}" rejects ${reason}`, async (t) => {
-    const { store, account, nrs, deps } = setup(t, [recent('a')], { a: tagged(result) });
+test('"Not scanned - blob size exceeded" rejects not-scanned', async (t) => {
+  const result = 'Not scanned - blob size exceeded';
+  const { store, account, nrs, deps } = setup(t, [recent('a')], { a: tagged(result) });
 
-    await sweep(deps, NOW);
+  await sweep(deps, NOW);
 
-    const settled = store.rows.get('a');
-    assert.strictEqual(settled.scanStatus, 'rejected');
-    assert.strictEqual(settled.scanRejectReason, reason);
-    assert.strictEqual(settled.scanResult, result);
-    assert.ok(account.containers.quarantine.has('a'));
-    assert.strictEqual(nrs.objects.size, 0);
-  });
+  const settled = store.rows.get('a');
+  assert.deepStrictEqual([settled.scanStatus, settled.scanRejectReason, settled.scanResult], ['rejected', 'not-scanned', result]);
+  assert.ok(account.containers.quarantine.has('a'));
+  assert.strictEqual(nrs.objects.size, 0);
+});
+
+const attention = logs => logs.info.filter(l => l.message.startsWith('[intake] attention')).at(-1).message;
+const attentionLine = (failed, cleanWaiting, awaitingOverHour, refusedNotMalicious) =>
+  `[intake] attention failed=${failed} cleanWaiting=${cleanWaiting} awaitingOverHour=${awaitingOverHour} ` +
+  `refusedNotMalicious=${refusedNotMalicious}`;
+
+/**
+ * A world whose upload can be written again, as a Put Block List does: new etag, no tags, stamped at `at.now`.
+ * `scanned` tags the current bytes a minute after that write.
+ */
+function setupRewrites(t, createdAt) {
+  const world = setup(t, [row('a', createdAt, { fileExt: 'pdf' })], { a: tagged('Scan failed - x') });
+  const { incoming } = world.account.containers;
+  const at = { now: NOW, writes: 0 };
+  world.account.blobs.staging().putObjectStream = async (key, stream, contentType) => {
+    const bytes = Buffer.concat(await stream.toArray());
+    incoming.set(key, { bytes, contentType, etag: `"rewrite-${++at.writes}"`, lastModified: new Date(at.now), tags: {} });
+  };
+  return {
+    ...world, at,
+    run: (now) => { at.now = now; return sweep(world.deps, now); },
+    scanned: result => Object.assign(incoming.get('a'), {
+      tags: tagged(result, { scanTime: new Date(at.now + MINUTE).toISOString() }).tags
+    })
+  };
 }
+
+test('"Scan failed" twice, then clean, releases the same bytes, and never before the clean result', async (t) => {
+  const { store, nrs, logs, at, run, scanned } = setupRewrites(t, ago(30 * MINUTE));
+  const { bytes } = tagged('Scan failed - x');
+
+  await run(NOW);
+  await run(NOW + 5 * MINUTE);
+  assert.strictEqual(at.writes, 1, 'a written upload waits for its new result');
+  scanned('Scan failed - x');
+  await run(NOW + 10 * MINUTE);
+  assert.deepStrictEqual([at.writes, store.rows.get('a').scanStatus, nrs.objects.size], [2, 'pending', 0]);
+  assert.strictEqual(attention(logs), attentionLine(0, 0, 0, 0));
+  scanned('No threats found');
+  await run(NOW + 15 * MINUTE);
+
+  assert.strictEqual(store.rows.get('a').scanStatus, 'clean');
+  assert.deepStrictEqual(nrs.objects.get('proj-1/a.pdf'), { bytes, contentType: 'application/pdf' });
+});
+
+test('"Scan failed" three times is refused as scan-error', async (t) => {
+  const { store, account, nrs, logs, at, run, scanned } = setupRewrites(t, ago(30 * MINUTE));
+
+  for (const minutes of [0, 5, 10]) {
+    await run(NOW + minutes * MINUTE);
+    if (minutes < 10) scanned('Scan failed - x');
+  }
+
+  const settled = store.rows.get('a');
+  assert.deepStrictEqual([settled.scanStatus, settled.scanRejectReason], ['rejected', 'scan-error']);
+  assert.strictEqual(at.writes, 2);
+  assert.ok(account.containers.quarantine.has('a'));
+  assert.strictEqual(nrs.objects.size, 0);
+  assert.strictEqual(attention(logs), attentionLine(0, 0, 0, 1));
+});
+
+test('a failed scan is not run again while the client can still write the upload', async (t) => {
+  const { at, run } = setupRewrites(t, ago(19 * MINUTE));
+
+  await run(NOW);
+  assert.strictEqual(at.writes, 0);
+  await run(NOW + MINUTE);
+  assert.strictEqual(at.writes, 1);
+});
+
+test('an upload written again past the timeout gets a full wait for its new result', async (t) => {
+  const { store, run } = setupRewrites(t, ago(7 * HOUR));
+
+  await run(NOW);
+  await run(NOW + 5 * HOUR);
+  assert.strictEqual(store.rows.get('a').scanStatus, 'pending');
+  await run(NOW + 7 * HOUR);
+  assert.strictEqual(store.rows.get('a').scanRejectReason, 'timeout');
+});
+
+test('a read that ends short does not replace the upload or use up a rewrite', async (t) => {
+  const { store, account, logs, run } = setupRewrites(t, ago(30 * MINUTE));
+  const { bytes } = account.containers.incoming.get('a');
+  account.containers.incoming.get('a').size = bytes.length + 1;
+
+  await run(NOW);
+
+  assert.deepStrictEqual(account.containers.incoming.get('a').bytes, bytes);
+  assert.deepStrictEqual([store.rows.get('a').scanStatus, store.rows.get('a').scanRewrites], ['pending', undefined]);
+  assert.strictEqual(attention(logs), attentionLine(1, 0, 0, 0));
+});
+
+test('a clean upload past the timeout stays pending while its release fails, then is released', async (t) => {
+  const { store, account, nrs, logs, deps } = setup(t, [row('a', ago(7 * HOUR))], { a: tagged('No threats found') });
+  const put = nrs.putObjectStream;
+  nrs.putObjectStream = async () => { throw new Error('object store down'); };
+
+  await sweep(deps, NOW);
+
+  assert.strictEqual(store.rows.get('a').scanStatus, 'pending');
+  assert.ok(account.containers.incoming.has('a'));
+  assert.strictEqual(attention(logs), attentionLine(1, 1, 0, 0));
+
+  nrs.putObjectStream = put;
+  await sweep(deps, NOW + 5 * MINUTE);
+  assert.strictEqual(store.rows.get('a').scanStatus, 'clean');
+  assert.strictEqual(attention(logs), attentionLine(0, 0, 0, 0));
+});
+
+test('an upload past the timeout whose tags cannot be read stays pending', async (t) => {
+  const { store, account, deps } = setup(t, [row('a', ago(7 * HOUR))], { a: tagged('No threats found') });
+  account.denyTags = true;
+
+  await sweep(deps, NOW);
+
+  assert.strictEqual(store.rows.get('a').scanStatus, 'pending');
+  assert.ok(account.containers.incoming.has('a'));
+});
+
+test('the attention line counts stuck clean files, long waits and refusals, not malware or an upload that never came', async (t) => {
+  const rows = [
+    row('timed-out', ago(7 * HOUR)), row('waiting', ago(61 * MINUTE)), row('fresh', ago(59 * MINUTE)),
+    row('unused', ago(HOUR)), recent('malware'), recent('refused'), recent('too-large'), recent('stuck')
+  ];
+  const { nrs, logs, deps } = setup(t, rows, {
+    'timed-out': BLOB, waiting: BLOB, fresh: BLOB, malware: tagged('Malicious'), refused: tagged('Not scanned - x'),
+    'too-large': { ...BLOB, size: 2147483649 }, stuck: tagged('No threats found')
+  });
+  nrs.putObjectStream = async () => { throw new Error('object store down'); };
+
+  await sweep(deps, NOW);
+
+  assert.strictEqual(attention(logs), attentionLine(1, 1, 2, 3));
+});
 
 test('getTags 403 counts failed, the row stays pending, and the next row still runs', async (t) => {
   const rows = [row('a', ago(16 * MINUTE)), row('b', ago(15 * MINUTE))];
