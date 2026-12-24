@@ -1,15 +1,15 @@
 'use strict';
 
 /**
- * Result pass reads each pending upload's Defender tags and settles it; timeout pass rejects rows
- * pending past INTAKE_PENDING_TIMEOUT_HOURS. Each tick logs scanned bytes for the cap alerts.
+ * Result pass reads each pending upload's Defender tags and settles it; timeout pass rejects rows pending past
+ * INTAKE_PENDING_TIMEOUT_HOURS, never one scanned clean. Each tick logs the plain-text lines the alerts parse.
  */
 
 const config = require('../config');
 const { logger } = require('../utils/logger');
 const { moveToQuarantine, readScan } = require('./blobs');
 const { applyScanResult, rejectUnscannable, objectKeyFor } = require('./handler');
-const { UPLOAD_LINK_SECONDS, monthBounds } = require('./decision');
+const { UPLOAD_LINK_SECONDS, decide, monthBounds } = require('./decision');
 
 const HOUR_MS = 60 * 60 * 1000;
 const GIB = 1073741824;
@@ -83,6 +83,43 @@ async function abandon(row, { store, blobs }) {
   return (await store.settle(row, rejectedFields(NO_UPLOAD))) ? 'abandoned' : 'raced';
 }
 
+/** What the attention line counts beside the summaries' failures. A set, since both passes can meet one waiting row. */
+const newAttention = () => ({ cleanWaiting: new Set(), awaitingOverHour: 0, refusedNotMalicious: 0 });
+
+const isScannedClean = scan => scan.state === 'scanned' && decide(scan.result.value).status === 'clean';
+
+/** Written again for a new scan after `cutoff`, so its wait for a result starts over. */
+const rewrittenSince = (row, stat, cutoff) => row.scanRewrites > 0 && Boolean(stat) &&
+  new Date(stat.lastModified).getTime() > cutoff;
+
+/** Reject one row past the timeout, unless its upload scanned clean or was just written again; those stay pending. */
+async function timeOutRow(row, deps, summary, attention, cutoff) {
+  try {
+    const scan = await readScan(deps.blobs.quarantine(), row.id);
+    if (isScannedClean(scan)) {
+      attention.cleanWaiting.add(row.id);
+      return;
+    }
+    if (rewrittenSince(row, scan.stat, cutoff)) return;
+  } catch (err) {
+    // Not rejected: the result that could not be read may be a clean one.
+    summary.failed += 1;
+    logger.error('[intake] could not read the scan of a pending upload past the timeout', {
+      documentId: row.id, error: err.message, stack: err.stack
+    });
+    return;
+  }
+  await sweepRow(row, deps, summary);
+}
+
+/** One plain-text line per run: any number above 0 needs a person. */
+function logAttention({ cleanWaiting, awaitingOverHour, refusedNotMalicious }, results, timeouts, late) {
+  const failed = results.failed + timeouts.failed + late.failed;
+  const refused = refusedNotMalicious + results.timedOut + timeouts.timedOut + late.quarantined;
+  logger.info(`[intake] attention failed=${failed} cleanWaiting=${cleanWaiting.size} ` +
+    `awaitingOverHour=${awaitingOverHour} refusedNotMalicious=${refused}`);
+}
+
 /** Quarantine a file that landed after its row was rejected as no-upload. The row stays rejected. */
 async function quarantineLateUploads({ store, blobs }, now) {
   const since = new Date(now - LATE_UPLOAD_WINDOW_MS).toISOString();
@@ -104,23 +141,31 @@ async function quarantineLateUploads({ store, blobs }, now) {
 }
 
 /** Read one pending row's scan result and apply it. Anything that throws leaves the row pending. */
-async function pollRow(row, deps, summary, now) {
+async function pollRow(row, deps, summary, attention, now) {
+  const age = now - Date.parse(row.createdAt);
+  // An unparsable createdAt waits for the timeout pass rather than rejecting early.
+  const linkExpired = age >= UPLOAD_GRACE_MS;
+  const awaiting = () => {
+    summary.awaiting += 1;
+    if (age > HOUR_MS) attention.awaitingOverHour += 1;
+  };
+  let clean = false;
   try {
     // The quarantine identity: the app identity cannot even stat a blob not yet tagged clean.
     const scan = await readScan(deps.blobs.quarantine(), row.id);
     if (scan.state === 'missing') {
-      // An unparsable createdAt waits for the timeout pass rather than rejecting early.
-      const linkExpired = now - Date.parse(row.createdAt) >= UPLOAD_GRACE_MS;
       if (linkExpired) await sweepRow(row, deps, summary);
       else summary.notUploaded += 1;
       return;
     }
     if (scan.state === 'too-large') {
-      summary[await rejectUnscannable(row, 'too-large', deps)] += 1;
+      const outcome = await rejectUnscannable(row, 'too-large', deps);
+      summary[outcome] += 1;
+      if (outcome === 'rejected') attention.refusedNotMalicious += 1;
       return;
     }
     if (scan.state === 'awaiting') {
-      summary.awaiting += 1;
+      awaiting();
       return;
     }
     if (!resultKeyLogged) {
@@ -129,19 +174,28 @@ async function pollRow(row, deps, summary, now) {
       logger.info('[intake] scan result tag key', { key: scan.result.key, keys: Object.keys(scan.tags) });
     }
     if (scan.state === 'stale') {
-      summary.awaiting += 1;
+      awaiting();
       logger.warn(scan.unreadable ? '[intake] scan time unreadable' : '[intake] scan older than blob', {
         documentId: row.id, scanTime: scan.scanTime, lastModified: scan.stat.lastModified || null
       });
       return;
     }
 
+    clean = isScannedClean(scan);
+    const { reason } = decide(scan.result.value);
+    // A failed scan is run again by writing the upload again, which must not race the client's own write.
+    if (reason === 'scan-error' && !linkExpired) {
+      awaiting();
+      return;
+    }
     const outcome = await applyScanResult(row, {
-      result: scan.result.value, scannedAt: new Date(now).toISOString(), eTag: scan.stat.etag, malwareNames: []
+      result: scan.result.value, scannedAt: new Date(now).toISOString(), eTag: scan.stat.etag, malwareNames: [], tags: scan.tags
     }, deps);
     summary[outcome] += 1;
+    if (outcome === 'rejected' && reason !== 'malicious') attention.refusedNotMalicious += 1;
   } catch (err) {
     summary.failed += 1;
+    if (clean) attention.cleanWaiting.add(row.id);
     logger.error('[intake] could not apply a scan result', {
       documentId: row.id, error: err.message, stack: err.stack
     });
@@ -152,10 +206,10 @@ async function pollRow(row, deps, summary, now) {
  * Poll pending rows oldest first, up to MAX_ROWS or RESULT_BUDGET_MS, whichever comes first; the
  * rest wait for the next tick. Never throws, so the timeout pass always runs.
  */
-async function resultPass(deps, now, clock) {
+async function resultPass(deps, attention, now, clock) {
   const started = clock();
   const summary = {
-    polled: 0, clean: 0, rejected: 0, raced: 0, missing: 0, stale: 0,
+    polled: 0, clean: 0, rejected: 0, raced: 0, missing: 0, stale: 0, rewritten: 0,
     notUploaded: 0, noUpload: 0, timedOut: 0, awaiting: 0, failed: 0
   };
   const limit = () => {
@@ -174,7 +228,7 @@ async function resultPass(deps, now, clock) {
         if (stop) break;
         summary.polled += 1;
         last = row;
-        await pollRow(row, deps, summary, now);
+        await pollRow(row, deps, summary, attention, now);
       }
       if (!stop && token) stop = limit();
     } while (!stop && token);
@@ -185,6 +239,7 @@ async function resultPass(deps, now, clock) {
       logger.warn('[intake] result pass stopped early', { reason: stop, polled: summary.polled, rowsLeft });
     }
   } catch (err) {
+    summary.failed += 1;
     logger.error('[intake] result pass failed', { error: err.message, stack: err.stack });
   }
   logger.info('intake results', summary);
@@ -202,14 +257,17 @@ async function sweep(deps, now = Date.now(), clock = Date.now) {
     return null;
   }
   const resolved = deps || defaultDeps();
-  const results = await resultPass(resolved, now, clock);
-  const cutoff = new Date(now - config.intake.pendingTimeoutHours * HOUR_MS).toISOString();
+  const attention = newAttention();
+  const results = await resultPass(resolved, attention, now, clock);
+  const cutoffMs = now - config.intake.pendingTimeoutHours * HOUR_MS;
+  const cutoff = new Date(cutoffMs).toISOString();
   const rows = await resolved.store.listStalePending(cutoff);
   const summary = { stale: rows.length, timedOut: 0, noUpload: 0, failed: 0 };
-  for (const row of rows) await sweepRow(row, resolved, summary);
+  for (const row of rows) await timeOutRow(row, resolved, summary, attention, cutoffMs);
   logger.info('intake sweep', { cutoff, ...summary });
   await logMonthToDate(resolved.store, now);
   const late = await quarantineLateUploads(resolved, now);
+  logAttention(attention, results, summary, late);
   return { results, ...summary, late };
 }
 

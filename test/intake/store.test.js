@@ -118,7 +118,7 @@ test('listPending asks for one page of pending rows, oldest first, with the fiel
   assert.strictEqual(container, 'documents');
   assert.deepStrictEqual(options, { maxItemCount: 100, continuationToken: 'this' });
   assert.deepStrictEqual(spec.parameters, [{ name: '@pending', value: 'pending' }]);
-  assert.match(spec.query, /^SELECT c\.id, c\.projectId, c\.createdAt, c\.requestedRead, c\.s3Key, c\.fileExt FROM c /);
+  assert.match(spec.query, /^SELECT c\.id, c\.projectId, c\.createdAt, c\.requestedRead, c\.s3Key, c\.fileExt, c\.scanRewrites FROM c /);
   assert.match(spec.query, /WHERE c\.scanStatus = @pending ORDER BY c\.createdAt ASC$/);
 });
 
@@ -142,8 +142,8 @@ test('listStalePending asks for pending rows created before the cutoff', async (
   const params = Object.fromEntries(spec.parameters.map(p => [p.name, p.value]));
   assert.deepStrictEqual(params, { '@pending': 'pending', '@cutoff': '2026-10-14T12:00:00.000Z' });
   assert.match(spec.query, /c\.scanStatus = @pending AND c\.createdAt < @cutoff/);
-  // The timeout pass derives the object key of a row without s3Key from these.
-  assert.match(spec.query, /^SELECT c\.id, c\.projectId, c\.createdAt, c\.s3Key, c\.fileExt FROM c /);
+  // The timeout pass derives the object key of a row without s3Key from these, and restarts a rewritten one's wait.
+  assert.match(spec.query, /^SELECT c\.id, c\.projectId, c\.createdAt, c\.s3Key, c\.fileExt, c\.scanRewrites FROM c /);
 });
 
 test('listForProject reads one partition for the given statuses since the given time, newest first', async (t) => {
