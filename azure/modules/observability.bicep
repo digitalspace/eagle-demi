@@ -287,7 +287,7 @@ resource syncOutPoisonAlert 'Microsoft.Insights/scheduledQueryRules@2022-06-15' 
   kind: 'LogAlert'
   properties: {
     displayName: 'DEMI sync-out failed or a document is overdue'
-    description: 'Eagle did not get a document or a comment period change. Either a sync-out message failed after its retries and was moved to the `${syncOutQueue}-poison` queue, or a write could not queue its message (`enqueue failed`, `enqueue timed out`), or a `[document-resend]` line has overdue above 0: a document waiting over an hour. The job and enqueue lines name the row; for overdue documents run src/scripts/sync-out-pending.js --kind document.'
+    description: 'Eagle did not get a document or a comment period change. Either a sync-out message failed after its retries and was moved to the `${syncOutQueue}-poison` queue, or a write could not queue its message (`enqueue failed`, `enqueue timed out`), or a `[document-resend]` line has overdue above 0: a document waiting over an hour, or the re-send timer itself failed (`[document-resend] run failed`). The job and enqueue lines name the row; for overdue documents run src/scripts/sync-out-pending.js --kind document.'
     severity: 2
     enabled: true
     scopes: [ workspace.id ]
@@ -302,6 +302,7 @@ AppTraces
   or Message startswith "[sync-out] enqueue failed"
   or Message startswith "[sync-out] enqueue timed out"
   or (Message startswith "[document-resend]" and toint(extract("overdue=([0-9]+)", 1, Message)) > 0)
+  or Message startswith "[document-resend] run failed"
 '''
           timeAggregation: 'Count'
           operator: 'GreaterThanOrEqual'

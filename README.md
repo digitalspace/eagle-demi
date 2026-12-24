@@ -2127,7 +2127,7 @@ Everything below mails one action group, `demi-alerts-<env>`, created in
 | `demi-reconcile-drift-<env>` | `AppTraces` | 2 | The nightly reconcile line says `drift=` over 0. Prod only |
 | `demi-bulk-download-failed-<env>` | `AppTraces` | 2 | A bulk download job failed after its retries. Test only |
 | `demi-chunk-restamp-failed-<env>` | `AppTraces` | 2 | A chunk parent-field re-stamp job failed after its retries. Wherever `chunkRestampQueue` is set |
-| `demi-sync-out-failed-<env>` | `AppTraces` | 2 | A `[sync-out] job failed`, `enqueue failed` or `enqueue timed out` line, or a `[document-resend]` line with `overdue=` over 0. Wherever `syncOutQueue` is set: test only |
+| `demi-sync-out-failed-<env>` | `AppTraces` | 2 | A `[sync-out] job failed`, `enqueue failed` or `enqueue timed out` line, or a `[document-resend]` line with `overdue=` over 0 or `run failed`. Wherever `syncOutQueue` is set: test only |
 | `demi-intake-attention-<env>` | `AppTraces` | 2 | An `[intake] attention` line with any number over 0. Checked every 15 minutes, wherever `deployDocumentIntake` is true |
 | `demi-store-sync-<env>` | `AppTraces` | 2 | No `[store-sync] pass=full` line in 26 hours; in the last 2 hours `failed`, `conflict` or `originalsRemoved` over 0, or a full pass with `deferred` over 0; or `nrsDeleted` rose between the last two full passes. Needs `deployStoreSyncAlert` true |
 | `demi-track-projects-poll-<env>` | `AppTraces` | 2 | No `[track-projects-poll] mode=live` line in 20 minutes, or one with `failures=` over 0, or `run failed`. Checked every 5 minutes, wherever `syncProjectsSchedule` is set |

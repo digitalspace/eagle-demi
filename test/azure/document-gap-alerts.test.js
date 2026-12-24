@@ -9,6 +9,8 @@ const path = require('path');
 const vm = require('vm');
 
 const { resourceBlock, withoutLineComments } = require('../helpers/bicep-resource');
+const { loadIndex } = require('../helpers/load-index');
+const documents = require('../../src/repositories/documents');
 const { summaryLine } = require('../../src/jobs/store-sync');
 const syncOut = require('../../src/sync-out');
 const { logger } = require('../../src/utils/logger');
@@ -59,9 +61,25 @@ async function enqueueLine(t, enqueue) {
   return error.mock.calls[0].arguments[0];
 }
 
-test('the sync-out alert fires on a failed job, a lost enqueue and an overdue document', async (t) => {
+const syncOutWhere = () => {
   const query = queryOf(OBSERVABILITY, 'syncOutPoisonAlert');
-  const where = query.slice(query.indexOf('| where ') + '| where '.length);
+  return query.slice(query.indexOf('| where ') + '| where '.length);
+};
+
+test('the sync-out alert fires on the line a failed re-send run logs', async (t) => {
+  const { index } = loadIndex(t, 'SYNC_OUT_QUEUE', 'sync-out');
+  t.mock.method(documents, 'listSyncPending', async () => { throw new Error('Cosmos is down'); });
+  const error = t.mock.method(logger, 'error', () => {});
+
+  await index.documentResend();
+
+  const [line, meta] = error.mock.calls[0].arguments;
+  assert.strictEqual(meta.error, 'Cosmos is down');
+  assert.strictEqual(passes(syncOutWhere(), line), true, `must alert on ${line}`);
+});
+
+test('the sync-out alert fires on a failed job, a lost enqueue and an overdue document', async (t) => {
+  const where = syncOutWhere();
   const resend = (overdue) => `[document-resend] pending=12 overdue=${overdue} queued=3 stray=1 held=2`;
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const bad = [
@@ -84,8 +102,7 @@ function storeLine(fields) {
     present: 4, toAzure: 0, toNrs: 0, nrsDeleted: 0, nrsRemoved: 0, azureRemoved: 0, conflict: 0, held: 0, noMd5: 0,
     deferred: 0, failed: 0, originalsRemoved: 0, ...fields
   };
-  const line = summaryLine(summary);
-  return line.includes('originalsRemoved=') ? line : `${line} originalsRemoved=${summary.originalsRemoved}`;
+  return summaryLine(summary);
 }
 
 const STORE_QUERY = queryOf(OBSERVABILITY, 'storeSyncAlert');
