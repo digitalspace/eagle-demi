@@ -471,7 +471,7 @@ the last one records `failed` on the row, moves the message to `<SYNC_OUT_QUEUE>
 
 | Timer | Setting | Schedule | Does |
 |---|---|---|---|
-| `documentResend` | `SYNC_OUT_QUEUE` | `0 */15 * * * *` | Queues documents Eagle is still owed, at most 100 a run, leaving alone rows changed or tried in the last 15 minutes |
+| `documentResend` | `SYNC_OUT_QUEUE` | `0 */15 * * * *` | Queues documents Eagle is still owed, at most 100 a run, leaving alone rows changed or tried in the last 15 minutes. A row it queued is queued again after 4 hours, or once it changes; to send sooner, run `src/scripts/sync-out-pending.js --kind document --repair` |
 
 ### Parity with eagle-api
 

@@ -7,8 +7,10 @@ process.env.NODE_ENV = 'test';
 const test = require('node:test');
 const assert = require('node:assert');
 
+const cache = require('../../src/repositories/cache');
 const documents = require('../../src/repositories/documents');
 const { run } = require('../../src/jobs/document-resend');
+const queues = require('../../src/jobs/queue-client');
 const { logger } = require('../../src/utils/logger');
 const { useEnv, wireQueue } = require('../helpers/sync-out-eagle');
 
@@ -24,18 +26,30 @@ const entry = eagle => ({ syncOut: { eagle } });
 const minted = eagle => ({ eagleId: EAGLE_ID, ...entry({ mintedId: EAGLE_ID, ...eagle }) });
 const sealed = { read: ['compliance'], sealedAt: minutesAgo(200) };
 
-/** One run over `rows`: its counts, what it queued, and the lines logged. */
-async function resend(t, rows) {
+/** Wires the job to `rows` and an in-memory marker; each call of the result is one run and the ids it queued. */
+function wireRuns(t, rows) {
   useEnv(t, {
     SYNC_OUT_QUEUE: 'sync-out', SYNC_OUT_EAGLE_ENABLED: 'true', SYNC_OUT_EAGLE_DOCUMENT_ENABLED: 'true',
     SYNC_OUT_EAGLE_NATIVE_ENABLED: 'true'
   });
   const sent = wireQueue(t);
   t.mock.method(documents, 'listSyncPending', async () => rows);
+  const stored = new Map();
+  t.mock.method(cache, 'get', async id => stored.get(id) ?? null);
+  t.mock.method(cache, 'put', async (id, doc) => { stored.set(id, structuredClone(doc)); });
   const info = t.mock.method(logger, 'info', () => {});
-  const counts = await run();
-  return { counts, sent, ids: sent.map(m => m.body.id), lines: info.mock.calls.map(c => c.arguments[0]) };
+  return async () => {
+    const before = sent.length;
+    const counts = await run();
+    const own = sent.slice(before);
+    return { counts, sent: own, ids: own.map(m => m.body.id), lines: info.mock.calls.map(c => c.arguments[0]) };
+  };
 }
+
+/** One run over `rows`: its counts, what it queued, and the lines logged. */
+const resend = (t, rows) => wireRuns(t, rows)();
+
+const HOUR_MS = 60 * 60000;
 
 test('a document whose queue message was lost is queued once, as a repair', async (t) => {
   const { sent, counts, lines } = await resend(t, [upload('lost', 20)]);
@@ -47,6 +61,60 @@ test('a document whose queue message was lost is queued once, as a repair', asyn
   assert.deepStrictEqual(counts, { pending: 1, overdue: 0, queued: 1, stray: 0, held: 0 });
   // The alert's query reads this exact text.
   assert.ok(lines.includes('[document-resend] pending=1 overdue=0 queued=1 stray=0 held=0'));
+});
+
+test('a document one run queued is not queued again until 4 hours have passed', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const again = wireRuns(t, [upload('lost', 20)]);
+
+  assert.deepStrictEqual((await again()).ids, ['lost']);
+  const second = await again();
+  assert.deepStrictEqual(second.ids, []);
+  assert.deepStrictEqual(second.counts, { pending: 1, overdue: 0, queued: 0, stray: 0, held: 0 });
+  t.mock.timers.tick(4 * HOUR_MS - 1);
+  assert.deepStrictEqual((await again()).ids, []);
+  t.mock.timers.tick(1);
+  assert.deepStrictEqual((await again()).ids, ['lost']);
+  assert.deepStrictEqual((await again()).ids, [], 'the window starts over');
+});
+
+test('a document that failed after it was queued still waits out the 4 hours', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const row = upload('failing', 20);
+  const again = wireRuns(t, [row]);
+  await again();
+  Object.assign(row, minted({ status: 'failed', failedAt: new Date().toISOString() }));
+
+  t.mock.timers.tick(HOUR_MS);
+
+  assert.deepStrictEqual((await again()).ids, []);
+});
+
+test('a document changed after it was queued does not wait out the 4 hours', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const row = upload('sealed-later', 20, { syncVersion: 1, ...minted({ status: 'failed', sentVersion: 0 }) });
+  const again = wireRuns(t, [row]);
+  await again();
+  t.mock.timers.tick(60000);
+  Object.assign(row, { read: ['compliance'], updatedAt: new Date().toISOString(), syncVersion: 2 });
+
+  t.mock.timers.tick(15 * 60000);
+
+  assert.deepStrictEqual((await again()).ids, ['sealed-later']);
+});
+
+test('a document the queue refused is tried again by the next run', async (t) => {
+  const again = wireRuns(t, [upload('refused', 20)]);
+  const warn = t.mock.method(logger, 'warn', () => {});
+  const down = t.mock.method(queues, 'queueClientFor', () => { throw new Error('queue down'); });
+  assert.strictEqual((await again()).counts.queued, 0);
+  assert.strictEqual(warn.mock.callCount(), 1);
+  down.mock.restore();
+  const sent = wireQueue(t);
+
+  await again();
+
+  assert.deepStrictEqual(sent.map(m => m.body.id), ['refused']);
 });
 
 test('a document a delivery is sending now is left alone', async (t) => {
