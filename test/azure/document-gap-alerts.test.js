@@ -145,6 +145,33 @@ test('the store sync alert fires when nrsDeleted rises between the last two full
   assert.match(STORE_QUERY, /^union absent, failing, rose$/m);
 });
 
+/** Whether `rose` returns a row half an hour after the last of these nightly full passes, oldest first. */
+function roseFires(...nights) {
+  const pipeline = statement('fullPasses');
+  const windowHours = Number(/ago\((\d+)h\)/.exec(pipeline)?.[1]);
+  const [, ...filters] = pipeline.split(' | ').filter((stage) => stage.startsWith('where '));
+  const read = nights.map((fields, night) => {
+    const line = storeLine({ pass: 'full', ...fields });
+    return { line, age: (nights.length - 1 - night) * 24 + 0.5, ...columnsOf(pipeline, line) };
+  }).filter((row) => row.age < windowHours && filters.every((stage) => passes(stage.slice('where '.length), row.line, row)));
+  const where = /\| where (.+?) \| project/.exec(statement('rose'))?.[1];
+  return passes(where, '', { gone: read.at(-1)?.gone ?? NaN, previous: read.at(-2)?.gone ?? NaN });
+}
+
+const FAILED_NIGHT = { nrsDeleted: 0, failed: 1 };
+
+test('the store sync alert reports files that left NRS across a failed night', () => {
+  assert.strictEqual(roseFires({ nrsDeleted: 2 }, FAILED_NIGHT, { nrsDeleted: 3 }), true);
+});
+
+test('known false alarm: the store sync alert reports a rise after a failed night when no file left NRS', () => {
+  assert.strictEqual(roseFires({ nrsDeleted: 2 }, FAILED_NIGHT, { nrsDeleted: 2 }), true);
+});
+
+test('the store sync alert reports no rise while the newest full pass is a failed one', () => {
+  assert.strictEqual(roseFires({ nrsDeleted: 2 }, FAILED_NIGHT), false);
+});
+
 test('the intake attention alert fires on any number above 0 and on nothing else', () => {
   const query = queryOf(INTAKE, 'attentionAlert');
   const where = query.slice(query.indexOf('| where ') + '| where '.length);

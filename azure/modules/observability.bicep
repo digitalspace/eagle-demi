@@ -601,8 +601,8 @@ union absent, failing
   }
 }
 
-// Only pass=full compares every key, so absence watches that line and a stalled 5-minute pass never fires it.
-// nrsDeleted is a standing count, so only a rise between the last two full passes is new (48h is the maximum).
+// Only pass=full compares every key. rose compares its standing nrsDeleted count with the full pass before, failed or not:
+// a failed one can count low, so the next good one reads as a rise, but skipping it leaves no base in the 48h maximum.
 resource storeSyncAlert 'Microsoft.Insights/scheduledQueryRules@2022-06-15' = if (deployStoreSyncAlert && !empty(storeSyncSchedule)) {
   name: 'demi-store-sync-${environmentName}'
   location: location
@@ -610,7 +610,7 @@ resource storeSyncAlert 'Microsoft.Insights/scheduledQueryRules@2022-06-15' = if
   kind: 'LogAlert'
   properties: {
     displayName: 'DEMI store sync stalled, failing, in conflict or losing files'
-    description: 'In the last 26 hours the store sync wrote no `[store-sync] pass=full` summary line; or in the last 2 hours a summary line had failed, conflict or originalsRemoved above 0, or a full pass had deferred above 0; or nrsDeleted rose between the last two full passes. A conflict means a key changed on both NRS and the documents account since the last sync and was left alone; it is never resolved automatically. originalsRemoved counts originals the sync deleted from NRS, deferred keys were not compared, and a rise in nrsDeleted means files left NRS while the documents account still holds them. Check the storeSync and storeSyncFull functions on the demi-api function app for the keys and the error.'
+    description: 'In the last 26 hours the store sync wrote no `[store-sync] pass=full` summary line; or in the last 2 hours a summary line had failed, conflict or originalsRemoved above 0, or a full pass had deferred above 0; or nrsDeleted rose between the last two full passes. A conflict means a key changed on both NRS and the documents account since the last sync and was left alone; it is never resolved automatically. originalsRemoved counts originals the sync deleted from NRS, deferred keys were not compared, and a rise in nrsDeleted since the last good full pass means files left NRS while the documents account still holds them. The newest full pass is compared with the full pass before it, however that one ended. A failed or deferred full pass can log a low or zero nrsDeleted, so the next good pass can report a rise when no file left NRS. Compare nrsDeleted with the last full pass line that has deferred=0 failed=0 before acting. Check the storeSync and storeSyncFull functions on the demi-api function app for the keys and the error.'
     severity: 2
     enabled: true
     scopes: [ workspace.id ]
