@@ -7,9 +7,12 @@ const { spawnSync } = require('node:child_process');
 
 const config = require('../../src/config');
 const { centre } = require('../../src/centre/settings');
+const { ready } = require('../../src/utils/rotating-secret');
 const { useEnv } = require('../helpers/sync-out-eagle');
+const { freshUri, fakeVault } = require('../helpers/fake-vault');
 
 const UNRESOLVED = '@Microsoft.KeyVault(SecretUri=https://x.vault.azure.net/secrets/y)';
+const TTL_MS = 5 * 60_000;
 
 for (const [name, key] of [
   ['DEMI_CENTRE_KC_READ_CLIENT_SECRET', 'kcReadClientSecret'],
@@ -74,4 +77,25 @@ test('the TLS check code defaults match EPIC.centre', () => {
 test('a notice day that is not a whole number throws instead of dropping that notice', (t) => {
   useEnv(t, { CENTRE_SSL_NOTICE_DAYS: '60,thirty' });
   assert.throws(() => centre.sslNoticeDays, /CENTRE_SSL_NOTICE_DAYS.*'thirty'/);
+});
+
+// The manage and read secrets are read from the vault at use time, so replacing one lands without
+// the restart a Key Vault reference needs. With no URI set they fall back to the app setting, which
+// the `resolved passes through` cases above cover.
+test('a secret regenerated at Keycloak reaches the manage client with no restart', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const uri = freshUri();
+  useEnv(t, { DEMI_CENTRE_KC_MANAGE_CLIENT_SECRET: 'the-app-setting', DEMI_CENTRE_KC_MANAGE_SECRET_URI: uri });
+  const vault = { [uri]: 'the-value-in-the-vault' };
+  fakeVault(t, vault);
+
+  await ready();
+  assert.strictEqual(centre.kcManageClientSecret, 'the-value-in-the-vault', 'the vault value wins over the app setting');
+
+  // What the operator does by hand: regenerate at Keycloak, then set the new value in the vault.
+  vault[uri] = 'regenerated-at-keycloak';
+  t.mock.timers.tick(TTL_MS);
+  // Lets the background vault read against the answered stub finish.
+  for (let turn = 0; turn < 10; turn++) await new Promise(resolve => setImmediate(resolve));
+  assert.strictEqual(centre.kcManageClientSecret, 'regenerated-at-keycloak', 'the next read picks the replacement up');
 });

@@ -422,7 +422,7 @@ if (['test', 'prod'].includes(config.environmentName) && !config.keycloakEnabled
 for (const name of ['ADMIN_API_KEY', 'DEMI_CENTRE_KC_READ_CLIENT_SECRET', 'DEMI_CENTRE_KC_MANAGE_CLIENT_SECRET', 'DEMI_CENTRE_KC_SUBMIT_CLIENT_SECRET', 'CORE_CLIENT_SECRET']) secretFromEnv(name);
 
 // For readers that take a setting per call: src/utils/rotating-secret.js and src/centre/settings.js.
-Object.assign(config, { secretFromEnv, principalsFromEnv, intFromEnv, envTrim });
+Object.assign(config, { secretFromEnv, principalsFromEnv, intFromEnv, envTrim, vaultSecretUriFromEnv });
 // Which settings came back as an unresolved reference. src/utils/logger.js reports the names.
 config.unresolvedSecrets = unresolvedSecrets;
 
