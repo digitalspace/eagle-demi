@@ -55,6 +55,9 @@ a response.
 | `demi-centre-read` client secret | `centre-kc-read-secret` |
 | `demi-centre-manage` client secret | `centre-kc-manage-secret` |
 
+`demi-centre-submit` has no row: its secret is not in the vault, so `src/centre/settings.js` reads it
+from its app setting alone and the use-time read below does not apply to it.
+
 Both are named in `optionalSecretNames` in the environment's param file, which is the list
 `scripts/infra-preflight.sh` checks the live vault against. A name missing from that list is a secret
 nothing verifies exists, and a Key Vault reference to a missing secret leaves the app setting
