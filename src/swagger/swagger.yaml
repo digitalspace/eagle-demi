@@ -5209,7 +5209,9 @@ paths:
                 fileName:
                   type: string
                   maxLength: 255
-                  description: Shown as the document's name; its extension becomes `fileExt`.
+                  description: >-
+                    Shown as the document's name. It must end in a dot and 1 to 20 letters or digits,
+                    such as `.pdf`; that ending becomes `fileExt`.
                 requestedRead:
                   type: array
                   items:
@@ -5265,8 +5267,8 @@ paths:
                   expiresAt: { type: string, format: date-time }
         '400':
           description: >-
-            An unknown body parameter or `fields` key, a missing or malformed field, a file too large,
-            or a `requestedRead` that seals or publishes.
+            An unknown body parameter or `fields` key, a missing or malformed field, a `fileName` with
+            no file type at its end, a file too large, or a `requestedRead` that seals or publishes.
         '401':
           description: Unauthorized.
         '403':
@@ -5275,6 +5277,11 @@ paths:
             not read once released.
         '404':
           description: The parent project or notification does not exist or is not visible to this caller.
+        '409':
+          description: >-
+            Only while documents are sent to Eagle: the parent is not in Eagle and will not be sent
+            there. That is a Track project with no Eagle id, or a project or notification created in
+            DEMI whose kind is not sent. No row or upload link is made.
         '503':
           description: Document intake is not enabled in this environment.
     get:
@@ -5422,6 +5429,7 @@ paths:
         - name: id
           in: path
           required: true
+          description: The DEMI id or the Eagle id.
           schema:
             type: string
       responses:
@@ -5940,6 +5948,7 @@ paths:
         - name: id
           in: path
           required: true
+          description: The DEMI id or the Eagle id.
           schema:
             type: string
         - name: project
