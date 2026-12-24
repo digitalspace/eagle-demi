@@ -5230,8 +5230,11 @@ paths:
                   type: boolean
                   default: false
                   description: >-
-                    Publish (level 4) when the scan clears the file, if the parent is public.
-                    Otherwise the document is released at its capped level and `publishRefused` is set.
+                    Publish (level 4) when the scan clears the file, if the parent is public. Under a
+                    project that is not public the wish is stored: the document is released capped at
+                    the project's level and opens once the project is public. The document stays at its
+                    capped level and `publishRefused` is set when a notification parent is not public,
+                    when a public project closes during the release, or when the publish fails.
                     The caller must be able to read the document at `requestedRead`, as
                     `PUT /api/documents/{id}/level` requires; else 403.
                 fields:
@@ -11402,6 +11405,7 @@ paths:
     get:
       summary: Project points for the staff map
       description: >-
+        Routed on `dev` and `test`, and elsewhere only when the map store is configured (`MAP_STORAGE_ACCOUNT` set).
         Signed-in staff only (`authMiddleware`). One GeoJSON Feature per project the caller may read
         whose `isActive` is true and that has a centroid. An `eagle-<id>` row is left out when its
         Track project is listed. Every property is derived from the caller's redacted view, so
@@ -11467,6 +11471,7 @@ paths:
     get:
       summary: Filter options for the staff map
       description: >-
+        Routed on `dev` and `test`, and elsewhere only when the map store is configured (`MAP_STORAGE_ACCOUNT` set).
         Signed-in staff only (`authMiddleware`). The project type and environmental region codes the
         points in `GET /api/map/projects` carry, each with its display name. No query parameters.
       security:
