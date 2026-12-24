@@ -2,6 +2,8 @@
 
 // Map routes served on dev and test, and elsewhere only once MAP_STORAGE_ACCOUNT is set: [method, route path, a URL that path matches].
 module.exports = [
+  ['get', '/map/projects', '/api/map/projects'],
+  ['get', '/map/reference', '/api/map/reference'],
   ['get', '/map/layers', '/api/map/layers'],
   ['get', '/map/features/:layer/:id', '/api/map/features/eao-project-features/src-1'],
   ['post', '/map/whats-here', '/api/map/whats-here'],

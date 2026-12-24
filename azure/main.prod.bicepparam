@@ -312,7 +312,7 @@ param syncProjectsSchedule = '0 */5 * * * *'
 // minutes keep main.bicep's defaults, as on test.
 param deployPdfTitleWorker = true
 param pdfTitleWorkerPrincipals = 'c4e6496061d859df'
-param pdfTitleLive = true
+param pdfTitleLive = false
 // The document-backup account (azure/document-backup.prod.bicepparam). The API refuses every lease
 // whose original is not archived there; the container keeps main.bicep's default `originals`.
 param backupAccountName = 'eaglebakproduvtikwlcqtpg'

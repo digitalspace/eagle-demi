@@ -14,6 +14,7 @@ const config = require('../../src/config');
 const routes = require('../../src/http/routes');
 const authMiddleware = require('../../src/middleware/auth');
 const { credentialsMiddleware } = require('../../src/middleware/credentials');
+const projects = require('../../src/controllers/map/projects');
 const layers = require('../../src/controllers/map/layers');
 const whatsHere = require('../../src/controllers/map/whats-here');
 const catalogue = require('../../src/controllers/map/catalogue');
@@ -30,6 +31,8 @@ const { useConfig } = require('../helpers/use-config');
 
 // The handlers run their own staff-level and map-admin checks, so the route guards only authenticate.
 const HANDLERS = {
+  'get /map/projects': [projects.getMapProjects, [authMiddleware, credentialsMiddleware]],
+  'get /map/reference': [projects.getMapReference, [authMiddleware]],
   'get /map/layers': [layers.getMapLayers, [authMiddleware]],
   'get /map/features/:layer/:id': [layers.getMapFeature, [authMiddleware]],
   'post /map/whats-here': [whatsHere.postWhatsHere, [authMiddleware]],

@@ -19,15 +19,14 @@ const mapImportsController = () => require('../controllers/map/imports');
 const mapStateController = () => require('../controllers/map/state');
 
 // The staff map. The eagle-centre host reaches these through its same-origin `/api` route.
-const routes = [
-  { method: 'get', path: '/map/projects', guards: [authMiddleware, credentialsMiddleware], load: () => mapProjectsController().getMapProjects },
-  { method: 'get', path: '/map/reference', guards: [authMiddleware], load: () => mapProjectsController().getMapReference }
-];
+const routes = [];
 
 // Prod registers these only once infra has set the map store, and answers 404 until then. The handlers
 // run their own staff-level, consultation, map-admin and owner checks, so these guards only authenticate.
 if (isDevOrTest(config.environmentName) || mapSettings.storageAccount) {
   routes.push(
+    { method: 'get', path: '/map/projects', guards: [authMiddleware, credentialsMiddleware], load: () => mapProjectsController().getMapProjects },
+    { method: 'get', path: '/map/reference', guards: [authMiddleware], load: () => mapProjectsController().getMapReference },
     { method: 'get', path: '/map/layers', guards: [authMiddleware], load: () => mapLayersController().getMapLayers },
     { method: 'get', path: '/map/features/:layer/:id', guards: [authMiddleware], load: () => mapLayersController().getMapFeature },
     { method: 'post', path: '/map/whats-here', guards: [authMiddleware], load: () => mapWhatsHereController().postWhatsHere },
