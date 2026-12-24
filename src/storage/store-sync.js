@@ -14,6 +14,8 @@ const BACKUP_PREFIX = backupKeyFor('');
 // Not ours (restic) or short-lived (bulk-download zips).
 const SKIPPED_PREFIXES = ['zips/', 'DO_NOT_DELETE_restic_backup/'];
 const NRS_TIMEOUT_MS = 30 * 1000;
+// A copy may start as the 25-minute full pass budget ends, and must stop before the 30-minute functionTimeout.
+const NRS_COPY_TIMEOUT_MS = 4 * 60 * 1000;
 
 const isSkipped = key => SKIPPED_PREFIXES.some(prefix => key.startsWith(prefix));
 const isBackup = key => key.startsWith(BACKUP_PREFIX);
@@ -167,10 +169,40 @@ async function adopt(ctx, key, state) {
   return 'present';
 }
 
-function checkPut(azure, sent, put) {
-  if (!put || put.size !== sent.size || sent.size !== azure.size) throw new Mismatch('size differs after the copy to NRS');
-  if (sent.md5 !== azure.contentMd5) throw new Mismatch('bytes read from Azure differ from its Content-MD5');
-  if (put.contentMd5 && put.contentMd5 !== sent.md5) throw new Mismatch('NRS etag differs from the bytes sent');
+/** `source`, failing instead of ending when its bytes are not the ones `azure` describes. */
+async function* verified(source, azure) {
+  const hash = crypto.createHash('md5');
+  let size = 0;
+  for await (const chunk of source) {
+    hash.update(chunk);
+    size += chunk.length;
+    yield chunk;
+  }
+  if (size !== azure.size) throw new Mismatch('bytes read from Azure differ from its size');
+  if (hash.digest('hex') !== azure.contentMd5) throw new Mismatch('bytes read from Azure differ from its Content-MD5');
+}
+
+/**
+ * Puts the Azure bytes on NRS, or throws and leaves what NRS held. The minio client completes its
+ * upload only when the body ends, so a broken read must never end it: a short object would land.
+ */
+async function putOnNrs(ctx, key, azure) {
+  const source = await withTimeout(readAzure(ctx, key, azure), ctx.timeoutMs, 'Azure read');
+  const body = Readable.from(verified(source, azure));
+  // The client listens for no body error and its promise then never settles, so the error is raced here.
+  const broken = new Promise((resolve, reject) => { body.on('error', reject); });
+  try {
+    const put = ctx.nrs.putObjectStream(key, body, azure.contentType || undefined);
+    await withTimeout(Promise.race([put, broken]), ctx.copyTimeoutMs, 'NRS copy');
+  } finally {
+    body.destroy();
+    source.destroy();
+  }
+}
+
+function checkPut(azure, put) {
+  if (!put || put.size !== azure.size) throw new Mismatch('size differs after the copy to NRS');
+  if (put.contentMd5 && put.contentMd5 !== azure.contentMd5) throw new Mismatch('NRS etag differs from the bytes sent');
 }
 
 async function toNrs(ctx, key, { azure, nrs, record }) {
@@ -180,21 +212,10 @@ async function toNrs(ctx, key, { azure, nrs, record }) {
     await writeRecord(ctx.state, key, { azuremd5: azure.contentMd5, nrsetag: nrs.etag, origin });
     return 'present';
   }
-  const body = await readAzure(ctx, key, azure);
-  const hash = crypto.createHash('md5');
-  const sent = { size: 0 };
-  async function* hashed() {
-    for await (const chunk of body) {
-      hash.update(chunk);
-      sent.size += chunk.length;
-      yield chunk;
-    }
-  }
-  await ctx.nrs.putObjectStream(key, Readable.from(hashed()), azure.contentType || undefined);
-  sent.md5 = hash.digest('hex');
+  await putOnNrs(ctx, key, azure);
   const put = await statNrs(ctx, key);
-  checkPut(azure, sent, put);
-  await writeRecord(ctx.state, key, { azuremd5: sent.md5, nrsetag: put.etag, origin });
+  checkPut(azure, put);
+  await writeRecord(ctx.state, key, { azuremd5: azure.contentMd5, nrsetag: put.etag, origin });
   return 'toNrs';
 }
 
@@ -205,7 +226,8 @@ async function azureRemoved(ctx, key, { azure }) {
   return 'azureRemoved';
 }
 
-async function nrsRemoved(ctx, key) {
+async function nrsRemoved(ctx, key, state) {
+  if (!isBackup(key) && !(await ctx.mayRemoveOriginal(key))) return toAzure(ctx, key, state);
   // Record first: a crash between the two leaves an NRS-only key with no record, which copies back.
   await removeRecord(ctx.state, key);
   await withTimeout(ctx.nrs.removeObject(key), ctx.timeoutMs, 'NRS delete');
@@ -225,7 +247,9 @@ const ACTIONS = {
  * Brings one key into step; returns `{ outcome, noMd5 }`, outcome a summary counter or `none`.
  * `known` holds what a listing already read (null = missing); anything left out is read here.
  *
- * @param {{docs, state, nrs, backend: string, bucket: string, timeoutMs: number, blockSize?: number}} ctx
+ * @param {{docs, state, nrs, backend: string, bucket: string, timeoutMs: number, copyTimeoutMs: number,
+ *   blockSize?: number, mayRemoveOriginal?: (key: string) => Promise<boolean>}} ctx  without
+ *   `mayRemoveOriginal`, a key that would lose its NRS original throws
  */
 async function syncKey(ctx, key, known = {}) {
   const pick = (field, read) => (known[field] !== undefined ? known[field] : read());
@@ -243,5 +267,6 @@ async function syncKey(ctx, key, known = {}) {
 }
 
 module.exports = {
-  syncKey, azureSource, writeRecord, recordFrom, azureStat, nrsStat, isSkipped, timed, withTimeout, NRS_TIMEOUT_MS
+  syncKey, azureSource, writeRecord, recordFrom, azureStat, nrsStat, isSkipped, timed, withTimeout,
+  NRS_TIMEOUT_MS, NRS_COPY_TIMEOUT_MS
 };

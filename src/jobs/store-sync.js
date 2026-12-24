@@ -25,9 +25,10 @@ const RECENT_WINDOW_S = 2 * 60 * 60;
 const BUDGET_MS = { recent: 4 * 60 * 1000, full: 25 * 60 * 1000 };
 const CONCURRENCY = 4;
 const MAX_REPORTED = 20;
+const MAX_ORIGINALS_REMOVED = 5;
 const COUNTERS = [
-  'present', 'toAzure', 'toNrs', 'nrsDeleted', 'nrsRemoved', 'azureRemoved', 'conflict', 'held', 'noMd5',
-  'deferred', 'failed'
+  'present', 'toAzure', 'toNrs', 'nrsDeleted', 'nrsRemoved', 'originalsRemoved', 'azureRemoved', 'conflict', 'held',
+  'noMd5', 'deferred', 'failed'
 ];
 // pdfTitle for the lease guard; the rest are what the enqueue skip rules read.
 const ROW_FIELDS = ['id', 'projectId', 's3Key', 'pdfTitle', 'documentSource', 'scanStatus', 'isDeleted', 'contentExtracted'];
@@ -43,6 +44,11 @@ function rowsSpec(since) {
     select: ROW_FIELDS.map(field => `c.${field}`).join(', ')
   });
 }
+
+// No access filter: `rowsSpec` leaves sealed rows out, and a row nobody may read still owns its file.
+const rowByKeySpec = key => ({
+  query: 'SELECT c.id FROM c WHERE c.s3Key = @key', parameters: [{ name: '@key', value: key }]
+});
 
 /** The title worker is between lease and commit, so the stored bytes may be about to change. */
 const isHeld = row => Boolean(row.pdfTitle && typeof row.pdfTitle === 'object' &&
@@ -128,7 +134,35 @@ function contextFor(deps = {}) {
   const stores = deps.docs ? { docs: deps.docs, state: deps.state, nrs: deps.nrs } : defaultStores();
   return {
     ...stores, backend: deps.backend || config.storageBackend, bucket: config.minioBucket,
-    timeoutMs: deps.timeoutMs || sync.NRS_TIMEOUT_MS
+    timeoutMs: deps.timeoutMs || sync.NRS_TIMEOUT_MS, copyTimeoutMs: deps.copyTimeoutMs || sync.NRS_COPY_TIMEOUT_MS
+  };
+}
+
+/** A missing container reads as one with every blob gone. */
+async function requireContainers({ docs, state }) {
+  for (const [name, container] of [['documents', docs], ['sync-state', state]]) {
+    if (!(await container.exists())) throw new Error(`the ${name} container does not exist`);
+  }
+}
+
+/**
+ * Whether a pass may delete the NRS original at a key gone from Azure: never while a document row names
+ * the key, and it throws once the pass has used its deletes.
+ */
+function removalGuard(env, readRows) {
+  const removed = new Set();
+  return async (key) => {
+    if (env.byKey.has(key) || (await readRows(rowByKeySpec(key))).length) {
+      logger.warn(`${TAG} ${key} is gone from Azure but a document row names it: copying it back from NRS`);
+      return false;
+    }
+    // Counted before the delete, since several keys run at once, and by key, since a throttled one is tried again.
+    if (!removed.has(key) && removed.size >= MAX_ORIGINALS_REMOVED) {
+      throw new Error(`no document row names it, but this pass already deleted ${MAX_ORIGINALS_REMOVED} originals from NRS`);
+    }
+    removed.add(key);
+    env.summary.originalsRemoved = removed.size;
+    return true;
   };
 }
 
@@ -165,7 +199,7 @@ async function syncEntry(ctx, env, entry) {
 /**
  * @param {{full?: boolean}} opts  full: list both stores and the records; else rows changed lately
  * @param {object} [deps] test seam: {readRows, docs, state, nrs, backend, enqueueExtraction, now, sleep,
- *   budgetMs, concurrency, timeoutMs}
+ *   budgetMs, concurrency, timeoutMs, copyTimeoutMs}
  */
 async function run({ full = false } = {}, deps = {}) {
   const pass = full ? 'full' : 'recent';
@@ -180,7 +214,10 @@ async function run({ full = false } = {}, deps = {}) {
     enqueue: deps.enqueueExtraction || enqueueExtraction, conflicts: [], failures: []
   };
 
+  ctx.mayRemoveOriginal = removalGuard(env, readRows);
+
   try {
+    await requireContainers(ctx);
     const rows = await readRows(rowsSpec(full ? undefined : Math.floor(env.started / 1000) - RECENT_WINDOW_S));
     Object.assign(env, indexRows(rows));
     const entries = full ? await listedEntries(ctx, summary) : recentEntries(rows);
