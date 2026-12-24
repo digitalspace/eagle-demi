@@ -286,8 +286,8 @@ resource syncOutPoisonAlert 'Microsoft.Insights/scheduledQueryRules@2022-06-15' 
   tags: tags
   kind: 'LogAlert'
   properties: {
-    displayName: 'DEMI sync-out job failed'
-    description: 'A sync-out message failed after its retries, so Eagle did not get that comment period change. The worker moved the message to the `${syncOutQueue}-poison` queue before it wrote the line, and the line names the row.'
+    displayName: 'DEMI sync-out failed or a document is overdue'
+    description: 'Eagle did not get a document or a comment period change. Either a sync-out message failed after its retries and was moved to the `${syncOutQueue}-poison` queue, or a write could not queue its message (`enqueue failed`, `enqueue timed out`), or a `[document-resend]` line has overdue above 0: a document waiting over an hour. The job and enqueue lines name the row; for overdue documents run src/scripts/sync-out-pending.js --kind document.'
     severity: 2
     enabled: true
     scopes: [ workspace.id ]
@@ -296,7 +296,13 @@ resource syncOutPoisonAlert 'Microsoft.Insights/scheduledQueryRules@2022-06-15' 
     criteria: {
       allOf: [
         {
-          query: 'AppTraces | where Message contains "[sync-out] job failed"'
+          query: '''
+AppTraces
+| where Message contains "[sync-out] job failed"
+  or Message startswith "[sync-out] enqueue failed"
+  or Message startswith "[sync-out] enqueue timed out"
+  or (Message startswith "[document-resend]" and toint(extract("overdue=([0-9]+)", 1, Message)) > 0)
+'''
           timeAggregation: 'Count'
           operator: 'GreaterThanOrEqual'
           threshold: 1
@@ -594,16 +600,16 @@ union absent, failing
   }
 }
 
-// Absence watches the daily pass=full line, the only pass that compares every key, so its window is
-// 26 hours and a stalled 5-minute pass alone never fires it. Failed or conflict counts: any pass, last 2 hours.
+// Only pass=full compares every key, so absence watches that line and a stalled 5-minute pass never fires it.
+// nrsDeleted is a standing count, so only a rise between the last two full passes is new (48h is the maximum).
 resource storeSyncAlert 'Microsoft.Insights/scheduledQueryRules@2022-06-15' = if (deployStoreSyncAlert && !empty(storeSyncSchedule)) {
   name: 'demi-store-sync-${environmentName}'
   location: location
   tags: tags
   kind: 'LogAlert'
   properties: {
-    displayName: 'DEMI store sync stalled, failing or in conflict'
-    description: 'In the last 26 hours the store sync wrote no `[store-sync] pass=full` summary line, or in the last 2 hours a `[store-sync]` summary line had failed or conflict above 0. A conflict means a key changed on both NRS and the documents account since the last sync and was left alone; it is never resolved automatically. Check the storeSync and storeSyncFull functions on the demi-api function app for the keys and the error.'
+    displayName: 'DEMI store sync stalled, failing, in conflict or losing files'
+    description: 'In the last 26 hours the store sync wrote no `[store-sync] pass=full` summary line; or in the last 2 hours a summary line had failed, conflict or originalsRemoved above 0, or a full pass had deferred above 0; or nrsDeleted rose between the last two full passes. A conflict means a key changed on both NRS and the documents account since the last sync and was left alone; it is never resolved automatically. originalsRemoved counts originals the sync deleted from NRS, deferred keys were not compared, and a rise in nrsDeleted means files left NRS while the documents account still holds them. Check the storeSync and storeSyncFull functions on the demi-api function app for the keys and the error.'
     severity: 2
     enabled: true
     scopes: [ workspace.id ]
@@ -617,8 +623,10 @@ let span = 26h;
 let recent = 2h;
 let sync = AppTraces | where TimeGenerated > ago(span) and Message startswith "[store-sync]";
 let absent = sync | where Message contains "pass=full" | summarize n = count() | where n == 0 | project problem = "no full store sync summary line";
-let failing = sync | where TimeGenerated > ago(recent) | extend failures = toint(extract("failed=([0-9]+)", 1, Message)), conflicts = toint(extract("conflict=([0-9]+)", 1, Message)) | where failures > 0 or conflicts > 0 | summarize n = count() | where n > 0 | project problem = strcat(n, " store sync pass(es) with failed or conflicting keys");
-union absent, failing
+let failing = sync | where TimeGenerated > ago(recent) | extend failures = toint(extract("failed=([0-9]+)", 1, Message)), conflicts = toint(extract("conflict=([0-9]+)", 1, Message)), originals = toint(extract("originalsRemoved=([0-9]+)", 1, Message)), deferrals = toint(extract("deferred=([0-9]+)", 1, Message)) | where failures > 0 or conflicts > 0 or originals > 0 or (Message contains "pass=full" and deferrals > 0) | summarize n = count() | where n > 0 | project problem = strcat(n, " store sync pass(es) with failed, conflicting, deferred or removed keys");
+let fullPasses = AppTraces | where TimeGenerated > ago(48h) and Message startswith "[store-sync] pass=full" | extend gone = toint(extract("nrsDeleted=([0-9]+)", 1, Message)) | sort by TimeGenerated asc | extend previous = prev(gone);
+let rose = fullPasses | top 1 by TimeGenerated | where gone > previous | project problem = strcat("nrsDeleted rose to ", gone);
+union absent, failing, rose
 '''
           timeAggregation: 'Count'
           operator: 'GreaterThan'
