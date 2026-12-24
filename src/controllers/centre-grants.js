@@ -30,6 +30,7 @@ const UNAVAILABLE = 'Access administration is not available.';
 const REFUSED = 'You cannot manage access to this application.';
 const OTHER_DST_ADMIN = 'Another DST admin\'s access cannot be changed here.';
 const OWN_CENTRE = 'You cannot revoke your own EPIC.centre access.';
+const OWN_CENTRE_LEVEL = 'You cannot lower your own EPIC.centre access.';
 const DECIDED = 'This access request has already been handled.';
 const NO_REQUEST = 'Access request not found.';
 const CONCURRENT = 'Another change to this user\'s access ran at the same time. Check their access and try again.';
@@ -59,6 +60,13 @@ const userEvent = (action, targetId, detail) => ({ action, targetType: 'user', t
 
 /** True when the change is to another user in the app that holds the DST admin group. */
 const guardsDstAdmin = (sub, userId, app) => userId !== sub && inApp(app, { path: DST_ADMIN_PATH });
+
+/**
+ * True when the caller would lower their own epic_centre level: a grant's removals run first, so this
+ * is the self-revoke revokeAccess refuses. Re-granting yourself DST admin is not a demotion.
+ */
+const demotesSelfInCentre = (sub, userId, app, level, groups) =>
+  userId === sub && app.name === 'epic_centre' && level.groupPath !== DST_ADMIN_PATH && isDstAdmin(groups);
 
 /** True when another user would lose the DST admin group: removeAppGroups drops every app subgroup but `keepId`. */
 async function demotesOtherDstAdmin(sub, userId, app, keepId = null) {
@@ -249,6 +257,9 @@ exports.grantAccess = async (req, res) => {
     // Before the request is decided and before any Keycloak write or mail.
     if (await demotesOtherDstAdmin(sub, userId, app, level.id)) {
       return refuse(req, res, 'grant', sub, 'target-dst-admin', grantEvent, OTHER_DST_ADMIN);
+    }
+    if (demotesSelfInCentre(sub, userId, app, level, groups)) {
+      return refuse(req, res, 'grant', sub, 'self-demote-centre', grantEvent, OWN_CENTRE_LEVEL);
     }
 
     let request = null;
