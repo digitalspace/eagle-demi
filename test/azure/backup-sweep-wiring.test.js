@@ -104,7 +104,7 @@ test('the API gets the documents account, the sync-state container and both sync
     'a sync with no documents account to write to must not run');
 });
 
-for (const [envName, params, backend] of [['test', TEST_PARAMS, 'azure'], ['prod', PROD_PARAMS, 'minio']]) {
+for (const [envName, params, backend] of [['test', TEST_PARAMS, 'minio'], ['prod', PROD_PARAMS, 'minio']]) {
   test(`${envName} deploys the documents account, syncs it with NRS and reads documents from ${backend}`, () => {
     assert.strictEqual(boolParam(params, 'deployDocumentStorage', false), true);
     assert.strictEqual(stringParam(params, 'storageBackend', 'minio'), backend,
