@@ -38,8 +38,7 @@ param intakeDevOrigins = [
 // copy of it.
 param deployDocumentStorage = true
 param documentCapGBPerMonth = 10000
-// `minio` for a rollback drill; a same-day revert sets it back to `azure`.
-param storageBackend = 'minio'
+param storageBackend = 'azure'
 param storeSyncSchedule = '0 */5 * * * *'
 param storeSyncFullSchedule = '0 30 2 * * *'
 param deployStoreSyncAlert = true
