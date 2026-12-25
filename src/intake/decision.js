@@ -8,7 +8,9 @@
 const path = require('path');
 
 const CLEAN = 'No threats found';
-// Defender appends detail to some results ("Not scanned - blob size exceeded"), so these match by prefix.
+// Defender puts a code before some results and detail after them:
+// "SAM259210: Scan failed - blob is protected by password."
+const RESULT_CODE = /^SAM\d+: /;
 const REJECT_PREFIXES = [
   ['Malicious', 'malicious'],
   ['Not scanned', 'not-scanned'],
@@ -35,7 +37,8 @@ const IMAGE_TYPE_BY_EXT = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/p
 
 function decide(result) {
   if (result === CLEAN) return { status: 'clean', reason: null };
-  const match = REJECT_PREFIXES.find(([prefix]) => String(result).startsWith(prefix));
+  const text = String(result).replace(RESULT_CODE, '');
+  const match = REJECT_PREFIXES.find(([prefix]) => text.startsWith(prefix));
   return { status: 'rejected', reason: match ? match[1] : 'unknown-result' };
 }
 

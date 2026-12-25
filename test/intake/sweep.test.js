@@ -317,8 +317,8 @@ test('unparsable scan time stays pending', async (t) => {
   assert.strictEqual(logs.warn.filter(l => /scan time unreadable/.test(l.message)).length, 1);
 });
 
-test('"Not scanned - blob size exceeded" rejects not-scanned', async (t) => {
-  const result = 'Not scanned - blob size exceeded';
+test('a coded "Not scanned" rejects not-scanned', async (t) => {
+  const result = 'SAM259206: Not scanned - blob exceeded the maximum allowed size of 50GB.';
   const { store, account, nrs, deps } = setup(t, [recent('a')], { a: tagged(result) });
 
   await sweep(deps, NOW);
@@ -328,6 +328,8 @@ test('"Not scanned - blob size exceeded" rejects not-scanned', async (t) => {
   assert.ok(account.containers.quarantine.has('a'));
   assert.strictEqual(nrs.objects.size, 0);
 });
+
+const SCAN_FAILED = 'SAM259201: Scan failed - internal service error.';
 
 const attention = logs => logs.info.filter(l => l.message.startsWith('[intake] attention')).at(-1).message;
 const attentionLine = (failed, cleanWaiting, awaitingOverHour, refusedNotMalicious) =>
@@ -339,7 +341,7 @@ const attentionLine = (failed, cleanWaiting, awaitingOverHour, refusedNotMalicio
  * `scanned` tags the current bytes a minute after that write.
  */
 function setupRewrites(t, createdAt) {
-  const world = setup(t, [row('a', createdAt, { fileExt: 'pdf' })], { a: tagged('Scan failed - x') });
+  const world = setup(t, [row('a', createdAt, { fileExt: 'pdf' })], { a: tagged(SCAN_FAILED) });
   const { incoming } = world.account.containers;
   const at = { now: NOW, writes: 0 };
   world.account.blobs.staging().putObjectStream = async (key, stream, contentType) => {
@@ -357,12 +359,12 @@ function setupRewrites(t, createdAt) {
 
 test('"Scan failed" twice, then clean, releases the same bytes, and never before the clean result', async (t) => {
   const { store, nrs, logs, at, run, scanned } = setupRewrites(t, ago(30 * MINUTE));
-  const { bytes } = tagged('Scan failed - x');
+  const { bytes } = tagged(SCAN_FAILED);
 
   await run(NOW);
   await run(NOW + 5 * MINUTE);
   assert.strictEqual(at.writes, 1, 'a written upload waits for its new result');
-  scanned('Scan failed - x');
+  scanned(SCAN_FAILED);
   await run(NOW + 10 * MINUTE);
   assert.deepStrictEqual([at.writes, store.rows.get('a').scanStatus, nrs.objects.size], [2, 'pending', 0]);
   assert.strictEqual(attention(logs), attentionLine(0, 0, 0, 0));
@@ -378,7 +380,7 @@ test('"Scan failed" three times is refused as scan-error', async (t) => {
 
   for (const minutes of [0, 5, 10]) {
     await run(NOW + minutes * MINUTE);
-    if (minutes < 10) scanned('Scan failed - x');
+    if (minutes < 10) scanned(SCAN_FAILED);
   }
 
   const settled = store.rows.get('a');

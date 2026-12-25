@@ -538,6 +538,32 @@ test('Malicious records an empty malware name list and logs intake quarantined',
   assert.strictEqual(quarantined[0].meta.documentId, DOC);
 });
 
+test('a coded "Scan failed" is written again twice while the row stays pending, then refused as scan-error', async (t) => {
+  const failed = 'SAM259210: Scan failed - blob is protected by password.';
+  const { store, account, nrs, deps } = setup(t);
+  const writes = [];
+  account.blobs.staging().putObjectStream = async (key, stream) => {
+    writes.push([key, Buffer.concat(await stream.toArray())]);
+  };
+  const state = () => {
+    const { scanStatus, scanRewrites, scanRejectReason } = store.rows.get(DOC);
+    return [scanStatus, scanRewrites, scanRejectReason];
+  };
+
+  await apply(failed, deps);
+  assert.deepStrictEqual(state(), ['pending', 1, undefined]);
+  assert.deepStrictEqual(writes, [[DOC, BYTES]]);
+
+  await apply(failed, deps);
+  assert.deepStrictEqual(state(), ['pending', 2, undefined]);
+
+  await apply(failed, deps);
+  assert.deepStrictEqual(state(), ['rejected', 2, 'scan-error']);
+  assert.strictEqual(writes.length, 2);
+  assert.ok(account.containers.quarantine.has(DOC));
+  assert.strictEqual(nrs.objects.size, 0);
+});
+
 test('a result the table does not know rejects the file', async (t) => {
   const { store, deps } = setup(t);
 
