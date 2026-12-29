@@ -25,13 +25,14 @@ param intakeUploadOrigins = [
 param intakeDevOrigins = []
 
 // ── Document storage ──────────────────────────────────────────────────────────────────────────
-// The documents account takes over from the NRS object store. The backend stays minio until the
-// store sync shows two clean full passes; the flip to azure is its own change.
+// DEMI reads and writes the documents account. The store sync keeps the NRS bucket a full copy of
+// it, so going back is storageBackend = 'minio'.
 param deployDocumentStorage = true
 param documentCapGBPerMonth = 10000
-param storageBackend = 'minio'
+param storageBackend = 'azure'
 param storeSyncSchedule = '0 */5 * * * *'
 param storeSyncFullSchedule = '0 30 2 * * *'
+param deployStoreSyncAlert = true
 
 // ── Extraction job ────────────────────────────────────────────────────────────────────────────
 // Off until the test rollout passes: no queue, no job, no extraction budget.
