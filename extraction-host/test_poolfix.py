@@ -1,6 +1,6 @@
 """Runner-fault, missing-source and tiling checks. Each fails if a fault could drop good documents.
 
-Run: DEMI_ADMIN_KEY=x WORK_DIR=<scratch dir> python3 test_poolfix.py
+Run: WORK_DIR=<scratch dir> python3 test_poolfix.py
 """
 import os
 import shutil
@@ -164,8 +164,15 @@ def main():
         core.api_get, core.http = real_api_get, real_http
 
     print("provenance — the field nothing has ever sent")
-    ocr = worker.provenance("ocr", forced=True)
-    txt = worker.provenance("text", forced=False)
+    real_backend = core.pdf_backend
+    # Provenance only reads the class name, so this needs no docling install.
+    core.pdf_backend = lambda: type("PyPdfiumDocumentBackend", (), {})
+    try:
+        ocr = worker.provenance("ocr", forced=True)
+        txt = worker.provenance("text", forced=False)
+        tiled_prov = worker.provenance("ocr", forced=False, tiled=True)
+    finally:
+        core.pdf_backend = real_backend
     check("ocr path is 'ocr'", ocr["path"] == "ocr")
     check("text path is 'text'", txt["path"] == "text")
     check("forced OCR is recorded in options", ocr["options"]["force_ocr"] is True)
@@ -173,7 +180,6 @@ def main():
     check("timestamp is ISO-8601 UTC", ocr["at"].endswith("+00:00"))
     # The API whitelists exactly these and drops the rest; a typo here is silently discarded.
     check("only whitelisted keys", set(ocr) == {"path", "engine", "doclingVersion", "options", "at"})
-    tiled_prov = worker.provenance("ocr", forced=False, tiled=True)
     check("tiling is recorded in options", tiled_prov["options"]["tiled"] is True)
     check("and named in the engine string", "tiles" in tiled_prov["engine"])
     check("a normal conversion is not marked tiled", ocr["options"]["tiled"] is False)

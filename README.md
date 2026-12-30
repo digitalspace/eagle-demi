@@ -972,6 +972,7 @@ Run both halves. This is the gate for every change.
 ```bash
 pip install requests==2.34.2
 pip install -r pdf-title/requirements.txt pytest==9.1.1 cryptography==48.0.0
+pip install pillow==12.3.0 pypdfium2==5.16.1
 yarn lint && yarn test && yarn test:py
 cd frontend && yarn lint && yarn test && yarn build
 ```

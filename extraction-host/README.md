@@ -80,12 +80,12 @@ Page batches are converted separately, and their page lists concatenate in order
 
 ```bash
 python3 worker.py --selfcheck                          # prints "selfcheck ok"; no network, GPU or docling
-DEMI_ADMIN_KEY=x WORK_DIR=<scratch dir> python3 test_poolfix.py   # needs docling
+WORK_DIR=<scratch dir> python3 test_poolfix.py         # needs requests, Pillow and pypdfium2, not docling
 pytest extraction-host/                                # test_job.py and test_ingest.py, API and queue faked
 OCR_DEVICE=cpu python3 parity_check.py                 # needs docling and pytest; prints "parity ok"
 ```
 
-`--selfcheck` covers `decide()`, the text-versus-OCR routing rule, and the work-list filter. It does not run `test_poolfix.py`.
+`--selfcheck` covers `decide()`, the text-versus-OCR routing rule, and the work-list filter. It does not run `test_poolfix.py`. `yarn test:py` and the pull request check run every line above except `parity_check.py`.
 
 ## Keeping it in step
 

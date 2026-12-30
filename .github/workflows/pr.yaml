@@ -72,6 +72,15 @@ jobs:
       - name: Run extraction job tests
         run: python3 -m pytest extraction-host/test_job.py extraction-host/test_ingest.py
 
+      # The tiling checks cut a real image and a real PDF.
+      - name: Install process pool test dependencies
+        run: pip install pillow==12.3.0 pypdfium2==5.16.1
+
+      - name: Run process pool checks
+        run: python3 extraction-host/test_poolfix.py
+        env:
+          WORK_DIR: ${{ runner.temp }}
+
   test-frontend:
     name: Test & Build Frontend
     runs-on: ubuntu-latest
