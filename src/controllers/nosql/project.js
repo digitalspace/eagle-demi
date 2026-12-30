@@ -33,7 +33,8 @@ const { eagleLevel, mergeEaglePush } = require('../../domain/project-push');
 const { redactForAccess, refusedWriteKeys } = require('../../vis/redact');
 const links = require('../../repositories/links');
 const {
-  CUSTOM_CODE, shortUrlFor, claimCode, carryShortLink, projectTarget, defaultProjectUrl, settleLinks
+  CUSTOM_CODE, shortUrlFor, claimCode, carryShortLink, projectTarget, defaultProjectUrl,
+  releaseLostClaim, settleLinks
 } = require('../../helpers/short-links');
 const { validateDestination } = require('../../helpers/link-url');
 const config = require('../../config');
@@ -927,11 +928,12 @@ exports.setShortCode = async (req, res) => {
     const urlMoves = hasUrl && (existing.shortLinkUrl || null) !== url;
     const next = urlMoves ? { ...existing, shortLinkUrl: url } : existing;
     const by = (req.user && req.user.preferred_username) || 'unknown';
-    // Claimed before the row is written, at the new target: a write that fails leaves a record the
-    // retry adopts. One still at the old target is the same project's; the claim moves it.
+    // Claimed before the row is written. A write that throws may have landed, so its record stays
+    // for the retry to adopt, even at the old target; a write that ends 404 or 503 releases it.
+    const claimed = {};
     if (codeMoves && existing.shortCode !== code) {
       const claim = await claimCode(next, code, { links, projects },
-        { createdBy: by, alsoUrl: projectTarget(existing) });
+        { createdBy: by, attempt: claimed, alsoUrl: projectTarget(existing) });
       if (claim === 'taken') return res.status(409).json({ error: 'Code already in use' });
       if (claim === 'raced') return res.status(503).json({ error: LINK_RACE_ERROR });
     }
@@ -958,8 +960,12 @@ exports.setShortCode = async (req, res) => {
             { id: req.params.id, attempt })
       });
 
-      if (written.status === 'missing') return res.status(404).json({ error: 'Project not found' });
-      if (written.status === 'conflict') return writeConflict(res, 'project short link', req.params.id);
+      if (written.status !== 'saved') {
+        await releaseLostClaim(existing.id, claimed);
+        return written.status === 'missing'
+          ? res.status(404).json({ error: 'Project not found' })
+          : writeConflict(res, 'project short link', req.params.id);
+      }
       saved = written.saved;
 
       const change = {

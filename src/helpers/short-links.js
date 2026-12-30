@@ -204,6 +204,17 @@ async function releaseCreatedCode(attempt, repos = {}) {
   }
 }
 
+/** `releaseCreatedCode` for a request whose answer is already decided: a failed release is logged. */
+async function releaseLostClaim(projectId, attempt) {
+  const { code } = attempt.created || {};
+  try {
+    await releaseCreatedCode(attempt);
+  } catch (err) {
+    logger.error('[short-links] claimed code could not be released, only its creator can claim it',
+      { projectId, code, error: err.message, stack: err.stack });
+  }
+}
+
 /**
  * Points every code the project holds, legacy too, at its target, so a printed code follows it.
  * A record that moved since read is `lost`; a missing one is recreated unless `only` narrows the pass.
@@ -346,5 +357,6 @@ async function ensureProjectShortLink(project, repos = {}, attempt = null) {
 module.exports = {
   CUSTOM_CODE, generateCode, shortUrlFor, isConflict, isPreconditionFailed, slugify, needsSlugMigration,
   defaultProjectUrl, projectTarget, isWrongHostDefault,
-  claimCode, carryShortLink, ensureProjectShortLink, releaseCreatedCode, repointProjectLinks, settleLinks
+  claimCode, carryShortLink, ensureProjectShortLink, releaseCreatedCode, releaseLostClaim,
+  repointProjectLinks, settleLinks
 };
