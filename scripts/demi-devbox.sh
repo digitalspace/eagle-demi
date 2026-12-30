@@ -7,10 +7,8 @@
 # identity, and that identity only holds Search Index Data Contributor — definitions need a
 # temporary Search Service Contributor grant, which can only be made from OUTSIDE the VM because a
 # user-assigned identity cannot assign a role to itself. So the operation is always three machines
-# deep: workstation grants, ARM run-command carries the command, devbox runs it. Three index
-# changes have each assembled that by hand from `azure/search/README.md`, and on 2026-09-08 a prod
-# `documents` index that was never widened took public Document search down for 65 minutes because
-# nothing was running the check that would have caught it.
+# deep: workstation grants, ARM run-command carries the command, devbox runs it. A prod
+# index that is never widened takes public search down, and `drift` is the check that catches it.
 #
 #   scripts/demi-devbox.sh drift --env prod
 #   scripts/demi-devbox.sh apply --env prod --only documents
@@ -31,7 +29,7 @@
 #   3. Reset and run each of those data sources' indexers, because the `_ts` high-water mark means a
 #      schema-only change re-pulls nothing. The reset is refused while an execution is in progress:
 #      a `PT5M` tick that was already running writes its old high-water mark back when it finishes
-#      and silently undoes the clear (hit 2026-09-07).
+#      and silently undoes the clear.
 #
 # Each phase is ONE run command, and each one costs 20-45 s of ARM and agent round trips. That is
 # why the per-index steps are a loop inside one payload and why the indexer wait runs on the VM
@@ -77,9 +75,7 @@ WITH_SEARCH_ADMIN="${WITH_SEARCH_ADMIN:-${SCRIPT_DIR}/with-search-admin.sh}"
 # An external wrapper is used only when the operator names one. A path baked in here would be a
 # path on one person's machine, and this repo is public.
 DEVBOX_RUNNER="${DEVBOX_RUNNER:-}"
-# `/opt/eagle-demi` is a shallow git clone made at first boot, not a deploy — so the committed
-# definitions, including `azure/search/datasources/`, are already there. That is why the deploy
-# package does not have to carry them.
+# A shallow git clone made at first boot, not a deploy, so it holds the committed search definitions.
 DEVBOX_CHECKOUT="${DEVBOX_CHECKOUT:-/opt/eagle-demi}"
 DEVBOX_RUN_MODE="${DEVBOX_RUN_MODE:-invoke}"
 DEVBOX_READY_TIMEOUT="${DEVBOX_READY_TIMEOUT:-1200}"
@@ -189,10 +185,8 @@ resolve_env() {
   echo "demi-devbox: env=${ENV_NAME} rg=${RG} service=${SERVICE} vm=${VM} (rg ${VM_RG})" >&2
 }
 
-# The grant is `az role assignment create`, which is a Graph-scoped call. An `az` session whose
-# Graph refresh token has expired does not fail there: the create returns nothing useful,
-# with-search-admin.sh prints "grant not readable after 20 tries", runs the command anyway, and the
-# devbox answers 403 — an hour of looking at the wrong layer. One read first settles it.
+# With an expired Graph token the role grant fails without an error and the devbox then answers 403,
+# which points at the wrong layer. One read first settles it.
 preflight_rbac() {
   local err
   if err="$("$AZ" role assignment list --subscription "$SUBSCRIPTION" --scope "$SCOPE" \
@@ -215,14 +209,8 @@ remote_script() {
   printf 'echo DEMI_START; cd %s && {\n%s\n}; echo DEMI_EXIT=$?' "$DEVBOX_CHECKOUT" "$1"
 }
 
-# The LAST DEMI_EXIT code on stdin, from ONE call's output. Never hand this the output of several
-# calls joined together: every exit line lands in the same text, so a grep for DEMI_EXIT=0 lets a
-# clean step hide a failing one.
-#
-# Within one call a multi-step payload keeps its own `rc` across the loop and ends on
-# `[ $rc -eq 0 ]`, so this single line is already every step's code and-ed together: a `--only a,b`
-# run whose second index is clean cannot pass for the first. The DEMI_STEP lines are for the
-# operator reading the output, not for the verdict.
+# The last DEMI_EXIT code on stdin. Hand it ONE call's output: in several joined together, a clean
+# call would hide a failing one. A multi-step payload already folds its steps into its one exit line.
 remote_exit() { grep -o 'DEMI_EXIT=[0-9][0-9]*' | tail -1 | cut -d= -f2 || true; }
 remote_ok() { [[ "$(remote_exit <<<"$1")" == '0' ]]; }
 
@@ -255,8 +243,7 @@ def code: (. // "") | ascii_downcase;
     ($iv.vmAgent.statuses[0].message // "")
   ] | join("|")'
 
-# Run-command is one more agent goal state, so it queues behind any extension the agent is still
-# working through. Called before the first remote call of each stretch with no prompt in it.
+# A run-command queues behind any extension the agent is still working through, so wait for those.
 # `$1`: what a give-up message says has already happened.
 devbox_ready() {
   [[ -z "$DEVBOX_RUNNER" ]] || return 0
