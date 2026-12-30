@@ -25,11 +25,11 @@ param intakeUploadOrigins = [
 param intakeDevOrigins = []
 
 // ── Document storage ──────────────────────────────────────────────────────────────────────────
-// DEMI reads and writes the documents account. The store sync keeps the NRS bucket a full copy of
-// it, so going back is storageBackend = 'minio'.
+// DEMI reads and writes the NRS bucket: this is the way back from the documents account. The store
+// sync and its alert stay on so the account remains a full copy.
 param deployDocumentStorage = true
 param documentCapGBPerMonth = 10000
-param storageBackend = 'azure'
+param storageBackend = 'minio'
 param storeSyncSchedule = '0 */5 * * * *'
 param storeSyncFullSchedule = '0 30 2 * * *'
 param deployStoreSyncAlert = true
