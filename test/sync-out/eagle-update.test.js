@@ -12,7 +12,7 @@ const audit = require('../../src/utils/audit');
 const { logger } = require('../../src/utils/logger');
 const syncOut = require('../../src/sync-out');
 const eagle = require('../../src/sync-out/eagle');
-const { NOTIFICATION, UPDATE } = require('../../src/sync-out/kinds');
+const { NOTIFICATION, PROJECT, UPDATE } = require('../../src/sync-out/kinds');
 const updates = require('../../src/repositories/updates');
 const notify = require('../../src/services/notify');
 const updateController = require('../../src/controllers/nosql/update');
@@ -251,8 +251,9 @@ test('sync-out of DEMI-created Updates', async (t) => {
   const PROJECT_REFS = [
     ['a DEMI project with no Eagle id', { eagleId: null, sourceSystem: 'demi' }, HELD, /held: project 207 is not in Eagle yet/],
     ['a Track project with no Eagle id', { eagleId: undefined, sourceSystem: 'track' }, HELD, /held: project 207 is not in Eagle yet/],
+    // `track`: what a project created in DEMI from a Track id holds.
     ['a project whose minted create has not landed',
-      { eagleId: MINTED, sourceSystem: 'demi', syncOut: { eagle: { mintedId: MINTED, status: 'creating' } } }, HELD, /is not in Eagle yet/],
+      { eagleId: MINTED, sourceSystem: 'track',syncOut: { eagle: { mintedId: MINTED, status: 'creating' } } }, HELD, /is not in Eagle yet/],
     ['a project DEMI does not hold', null, FAILED, /project 207 is not in DEMI/]
   ];
   for (const [what, project, expected, line] of PROJECT_REFS) {
@@ -355,6 +356,32 @@ test('sync-out of DEMI-created Updates', async (t) => {
 
     assert.strictEqual(result.status, 'sent');
     assert.deepStrictEqual(sent.map(m => [m.body.kind, m.body.id]), [[UPDATE, 'held-parent'], [UPDATE, 'held-image'], [UPDATE, 'edited-after-failing']]);
+  });
+
+  await t.test('a project\'s first send queues the DEMI Updates stored under its DEMI id or its new Eagle id', async (tt) => {
+    useEnv(tt, { SYNC_OUT_EAGLE_PROJECT_ENABLED: 'true' });
+    mirrorStore(tt, [
+      {
+        container: 'projects', id: '1234', eagleId: null, sourceSystem: 'track', sources: {}, syncVersion: 1,
+        name: 'Sunny Ridge Quarry', proponentId: 'org-1', read: [...PRIVATE_ACL]
+      },
+      { container: 'lists', id: 'org-1', kind: 'Organization', sourceSystem: 'demi', eagleId: '6720b3c0a1b2c3d4e5f6071e' }
+    ]);
+    const update = (id, projectId) => ({ id, projectId, sourceSystem: 'demi', syncVersion: 1 });
+    const pending = [update('under-demi-id', '1234'), update('unrelated', '207')];
+    fakeWhereQuery(tt, pending);
+    const sent = wireQueue(tt);
+    wireEagle(tt, {
+      'POST /project': (body) => {
+        pending.push(update('under-eagle-id', body._id));
+        return { body: { _id: body._id, read: PRIVATE_ACL } };
+      }
+    });
+
+    const result = await syncOut.run({ kind: PROJECT, consumer: 'eagle', id: '1234', attempt: 1 });
+
+    assert.strictEqual(result.status, 'sent', JSON.stringify(result));
+    assert.deepStrictEqual(sent.map(m => [m.body.kind, m.body.id]), [[UPDATE, 'under-demi-id'], [UPDATE, 'under-eagle-id']]);
   });
 
   await t.test('readForWriteByEagleId finds only the DEMI row under an Eagle id', async (tt) => {

@@ -324,6 +324,15 @@ test('native updates list', async (t) => {
     assert.deepStrictEqual(body.map(row => [row.id, row.projectName, row.projectEagleId]), [['u-native', 'Future decision', undefined]]);
   });
 
+  await t.test('an Eagle id its project hides from the caller does not name the project', async (t) => {
+    const DIALLED = 'dddddddddddddddddddddddd';
+    fakeStores(t);
+    holding(t, 'projects', { id: 'p-dialled', eagleId: DIALLED, name: 'Dialled project', read: ['public'], vis: { eagleId: 1 } });
+    holding(t, 'updates', live('u-dialled', DIALLED));
+    const { body } = await call(list, `project=${DIALLED}`);
+    assert.deepStrictEqual(body.map(row => [row.id, row.projectName]), [['u-dialled', undefined]]);
+  });
+
   await t.test('an Eagle id a notification shares with a project keeps the notification\'s updates apart', async (t) => {
     const SHARED = 'eeeeeeeeeeeeeeeeeeeeeeee';
     fakeStores(t);

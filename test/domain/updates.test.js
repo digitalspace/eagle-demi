@@ -35,7 +35,8 @@ const PUBLIC_READ = ['public', 'staff', 'sysadmin'];
 const projectParent = (id, eagleId, read = PUBLIC_READ) => ({ id, kind: 'project', read, doc: { id, eagleId, read } });
 // Projects with an Eagle id, by both ids. SHARED_EAGLE is a notification's id too, and names the notification.
 const LINKED_EAGLE = '5c1f7a3e9b1d2c0012340003';
-const SHARED_EAGLE = '5c1f7a3e9b1d2c0012340004';
+const TWIN = `eagle-${LINKED_EAGLE}`;
+const SHARED_EAGLE ='5c1f7a3e9b1d2c0012340004';
 const SEALED_EAGLE = '5c1f7a3e9b1d2c0012340005';
 const PARENTS = {
   [PUBLIC_PROJECT]: { id: 'p-public', kind: 'project', read: PUBLIC_READ },
@@ -43,6 +44,7 @@ const PARENTS = {
   207: projectParent('207', null),
   208: projectParent('208', LINKED_EAGLE),
   [LINKED_EAGLE]: projectParent('208', LINKED_EAGLE),
+  [TWIN]: projectParent(TWIN, LINKED_EAGLE),
   209: projectParent('209', SHARED_EAGLE),
   [SHARED_EAGLE]: { id: SHARED_EAGLE, kind: 'notification', read: PUBLIC_READ, doc: { id: SHARED_EAGLE, read: PUBLIC_READ } },
   210: projectParent('210', SEALED_EAGLE, ['staff', 'sysadmin']),
@@ -222,6 +224,13 @@ test('update domain', async (t) => {
     await update.create(STAFF, createBody({ projectId: '209' }));
     await update.update(STAFF, UPDATE_ID, { headline: 'x' });
     assert.deepStrictEqual(store.written.map(row => row.projectId), ['209', '209']);
+  });
+
+  await t.test('a post under an Eagle-only row keeps that id when another project row answers the Eagle id', async (t) => {
+    const store = fakeStore(t, null);
+    const result = await update.create(STAFF, createBody({ projectId: TWIN }));
+    assert.strictEqual(result.status, 'ok', JSON.stringify(result));
+    assert.strictEqual(store.written[0].projectId, TWIN);
   });
 
   await t.test('an edit of a post whose parent DEMI does not hold keeps its projectId', async (t) => {

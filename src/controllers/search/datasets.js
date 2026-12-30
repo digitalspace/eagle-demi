@@ -132,8 +132,8 @@ const COSMOS_DATASETS = {
       return { searchResults, count: searchResults.length, applied: ['top'] };
     }
 
-    // `query`, NOT `filterQuery`: `updates.projectId` holds the EAGLE project id, so the translated
-    // DEMI id would match nothing.
+    // `query`, NOT `filterQuery`: an update holds its project's Eagle id once there is one. Only the id given
+    // matches, so one still under the DEMI id is missed by Eagle id; `GET /updates?project=` matches both.
     const [projectId] = eagleQuery.projectIdsFrom(query);
     // Keywords reach here only when the index is off: the repository answers with an unranked
     // CONTAINS substring match.

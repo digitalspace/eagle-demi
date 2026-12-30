@@ -36,8 +36,8 @@ async function parentRef(parentId, ref) {
   if (notification) return ref('notification', parentId, notification);
   if (projects.EAGLE_OBJECT_ID.test(parentId)) return parentId;
   const project = await projects.readForWrite(parentId);
-  // As a native row, one without an Eagle id is waited for whatever its source: a Track project gets its id from an Eagle push.
-  return ref('project', parentId, project && !project.eagleId ? { ...project, sourceSystem: NATIVE } : project);
+  // As a native row, so one not in Eagle yet is waited for, not failed: any project can still get its Eagle id.
+  return ref('project', parentId, project && { ...project, sourceSystem: NATIVE });
 }
 
 /**
@@ -85,7 +85,8 @@ async function send(row, { update }) {
   if (!row.eagleId && !settings.eagle.nativeEnabled) return { status: 'held' };
   const { body, waiting } = await bodyFor(row, logFields);
   if (waiting.length) {
-    // The engine queues the row again when that record's own send lands (index.js, queueHeldOn).
+    // Queued again when that record's own send lands (index.js, queueHeldOn). A project that gets its Eagle id from
+    // Track or a staff edit is not sent, so the row then waits for its next save or `sync-out-pending.js --repair`.
     logger.warn(`[sync-out eagle] update ${row.id} held: ${waiting.join('; ')}`, { ...logFields, waiting });
     return { status: 'held', waiting };
   }

@@ -91,11 +91,15 @@ async function enqueueQuietly(row, { kind = DEFAULT_KIND } = {}) {
 }
 
 const updatesNaming = row => updates.listSyncPendingNaming(row.id);
+/** The Updates stored under either id of a project. */
+const updatesOfProject = async row =>
+  (await Promise.all([row.id, row.eagleId].filter(Boolean).map(id => updates.listSyncPendingNaming(id)))).flat();
 /** Per kind, the held rows its send releases: each `[kind, list(row)]`. Those rows go once the record is in Eagle. */
 const RELEASED_BY = Object.freeze({
   [COMMENT_PERIOD]: [[UPDATE, updatesNaming], [COMMENT, row => comments.listSyncPendingInPeriod(row.id)]],
   [DOCUMENT]: [[UPDATE, updatesNaming], [COMMENT, row => comments.listSyncPendingNaming(row.id)]],
-  [NOTIFICATION]: [[UPDATE, updatesNaming]]
+  [NOTIFICATION]: [[UPDATE, updatesNaming]],
+  [PROJECT]: [[UPDATE, updatesOfProject]]
 });
 
 /** Queue the `kind` rows `listHeld()` finds held on sent `row`; a failure is logged, and the pending hook still lists them. */
@@ -293,7 +297,9 @@ async function run(message, { attempt: dequeueCount = 1, maxAttempts = 1 } = {})
       });
     }
     if (status === 'sent') {
-      for (const [kind, list] of RELEASED_BY[job.kind] || []) await queueHeldOn(row, kind, () => list(row));
+      // `stored` holds the Eagle id a create minted; it is null when the row is gone.
+      const landed = { ...row, ...stored };
+      for (const [kind, list] of RELEASED_BY[job.kind] || []) await queueHeldOn(row, kind, () => list(landed));
     }
     return { status, ...(result && result.eagleId ? { eagleId: result.eagleId } : {}) };
   } catch (err) {
