@@ -26,7 +26,7 @@ const projectCascade = require('../../../src/domain/project-cascade');
 const { logger } = require('../../../src/utils/logger');
 const { readForLevel } = require('../../../src/helpers/access-sql');
 const {
-  mockRes, STAFF, PROJECT_EAGLE_ID, PUBLIC_ACL, PRIVATE_ACL, storedEagleProject
+  mockRes, STAFF, PROJECT_EAGLE_ID, PUBLIC_ACL, PRIVATE_ACL, eagleProject, storedEagleProject
 } = require('../../helpers/eagle-mirror-fixtures');
 const { writeRaceStore, projectRow, PUBLIC, OWN_PUBLIC } = require('../../helpers/engagement-race-store');
 
@@ -218,5 +218,36 @@ test('a move of the Eagle-only twin', async (t) => {
 
     assert.strictEqual(res.statusCode, 500);
     assert.deepStrictEqual(store.writes, []);
+  });
+});
+
+test('narrowing the twin is audited under the caller', async (t) => {
+  t.beforeEach(() => t.mock.method(syncOut, 'enqueue', async () => []));
+  t.afterEach(() => t.mock.restoreAll());
+  const narrowings = () => auditRows.filter(row => row.Action === 'project.narrowTwin')
+    .map(row => ({ actor: row.ActorId, target: row.TargetId, detail: row.Detail }));
+
+  await t.test('on an Eagle push', async (t) => {
+    writeRaceStore(t, [trackRow(PUBLIC), twinRow(PUBLIC)]);
+    auditRows = [];
+
+    const res = await projectController.upsertFromEagle({
+      params: { eagleId: PROJECT_EAGLE_ID }, query: {}, user: STAFF, body: { doc: eagleProject({ read: [...PRIVATE_ACL] }) }
+    }, mockRes());
+
+    assert.strictEqual(res.statusCode, 200);
+    assert.deepStrictEqual(narrowings(),
+      [{ actor: STAFF.sub, target: TWIN, detail: { from: 4, to: 2, deleteFlagMoved: false, trackRow: '207' } }]);
+  });
+
+  await t.test('on a delete of the Track row', async (t) => {
+    writeRaceStore(t, [trackRow(PUBLIC), twinRow(PUBLIC)]);
+    auditRows = [];
+
+    const res = await projectController.deleteProject({ params: { id: '207' }, query: {}, user: STAFF }, mockRes());
+
+    assert.strictEqual(res.statusCode, 200);
+    assert.deepStrictEqual(narrowings(),
+      [{ actor: STAFF.sub, target: TWIN, detail: { from: 4, to: 2, deleteFlagMoved: true, trackRow: '207' } }]);
   });
 });

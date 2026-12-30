@@ -876,7 +876,7 @@ async function applyEaglePush(req, res, { eagleId, doc, pushedAt }) {
 
     // Not the Updates: they key on the Eagle id both rows share, and the Track row caps them.
     const twinFailure = await narrowTwin(saved, eagleId,
-      (twin, id) => runCascade(twin, id, { updates: false }));
+      (twin, id) => runCascade(twin, id, { updates: false }), req);
     if (twinFailure) return res.status(500).json({ success: false, error: twinFailure });
 
     return res.json({ id: saved.id, action: 'upsert' });
@@ -1043,7 +1043,7 @@ async function deleteProjectRow(req, id, { read, marker = false, skip = () => nu
   }
 
   const twinFailure = twin && saved.eagleId
-    ? await narrowTwin(saved, saved.eagleId, (row, eagleId) => runCascade(row, eagleId, { updates: false }))
+    ? await narrowTwin(saved, saved.eagleId, (row, eagleId) => runCascade(row, eagleId, { updates: false }), req)
     : null;
   if (twinFailure) return { status: 'failed', error: twinFailure };
 

@@ -31,9 +31,10 @@ function sharedRead(own, cap) {
  *
  * @param {object} saved  the Track row this push wrote
  * @param {(row: object, eagleId: string) => Promise<string|null>} cascade  the project cascade
+ * @param {object|null} [req]  who the narrowing is audited under; null for a job
  * @returns {Promise<string|null>} an error message the caller must 500 with, or null
  */
-async function narrowTwin(saved, eagleId, cascade) {
+async function narrowTwin(saved, eagleId, cascade, req = null) {
   const twinId = eagleOnlyProjectId(String(eagleId));
   if (String(saved.id) === twinId) return null;
 
@@ -58,7 +59,7 @@ async function narrowTwin(saved, eagleId, cascade) {
         if (by) markDeleted(narrowed, by);
         else clearDeleted(narrowed);
       }
-      return { status: 'narrowed', twin: await projects.upsert(narrowed, { etag: twin._etag }) };
+      return { status: 'narrowed', from: twinLevel, follow, twin: await projects.upsert(narrowed, { etag: twin._etag }) };
     }
   });
 
@@ -70,6 +71,14 @@ async function narrowTwin(saved, eagleId, cascade) {
   if (written.status === 'narrowed') {
     logger.warn('[project-twin] narrowed the Eagle-only copy beside a Track project',
       { projectId: saved.id, twinId, eagleId });
+    // Before the cascade, which can fail with the row already moved.
+    auditEvent(req, {
+      action: 'project.narrowTwin',
+      targetType: 'project',
+      targetId: twinId,
+      projectId: twinId,
+      detail: { from: written.from, to: levelOfRead(twin.read), deleteFlagMoved: written.follow, trackRow: saved.id }
+    });
   }
   const failure = await cascade(twin, eagleId);
   if (!failure && twin.cascadePendingAt) {

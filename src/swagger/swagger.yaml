@@ -2932,7 +2932,8 @@ paths:
         Not an `eagle-<eagleId>` copy beside its Track project, nor a project with no stored Eagle
         record: those stay Eagle's. A delete that leaves the project below Eagle's level holds
         that level (`levelHeldAt`), so a restore keeps it. Updates under the Eagle id follow the
-        Track project, so deleting an `eagle-<eagleId>` copy beside it leaves them alone. Undo it with
+        Track project, so deleting an `eagle-<eagleId>` copy beside it leaves them alone. Deleting
+        the Track project narrows that copy too, audited as `project.narrowTwin`. Undo it with
         `PUT /api/projects/{id}/restore`.
       security:
         - ApiKeyAuth: []
