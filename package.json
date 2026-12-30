@@ -41,7 +41,7 @@
     "@azure/storage-blob": "^12.34.0",
     "@azure/storage-queue": "^12.32.0",
     "dotenv": "^18.0.9",
-    "flatgeobuf": "^4.7.0",
+    "flatgeobuf": "^4.8.0",
     "jsonwebtoken": "^9.0.2",
     "jwks-rsa": "^4.1.0",
     "minio": "^8.0.7",
@@ -52,6 +52,6 @@
     "@eslint/js": "^10.0.1",
     "eslint": "^10.17.0",
     "exceljs": "4.4.0",
-    "globals": "^17.15.0"
+    "globals": "^17.15.1"
   }
 }
