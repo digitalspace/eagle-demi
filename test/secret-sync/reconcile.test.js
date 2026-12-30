@@ -18,12 +18,12 @@ const API = 'https://api.silver.devops.gov.bc.ca:6443';
 
 const ENTRIES = [
   {
-    vaultSecret: 'getok-secret-clientid', namespace: NAMESPACE, secretName: 'getok-secret',
+    vaultSecret: 'example-secret-clientid', namespace: NAMESPACE, secretName: 'example-secret',
     key: 'CLIENTID',
     restart: [{ kind: 'Deployment', name: 'eagle-api' }, { kind: 'CronJob', name: 'eagle-cron-hot' }]
   },
   {
-    vaultSecret: 'getok-secret-client-secret', namespace: NAMESPACE, secretName: 'getok-secret',
+    vaultSecret: 'example-secret-client-secret', namespace: NAMESPACE, secretName: 'example-secret',
     key: 'CLIENT_SECRET',
     restart: [{ kind: 'Deployment', name: 'eagle-api' }, { kind: 'CronJob', name: 'eagle-cron-hot' }]
   }
@@ -33,10 +33,10 @@ const b64 = (value) => Buffer.from(value, 'utf8').toString('base64');
 
 /** The live Secret as the cluster holds it before a run: one key already stale. */
 const staleSecret = () => ({
-  'getok-secret': {
+  'example-secret': {
     type: 'Opaque',
     metadata: {
-      name: 'getok-secret',
+      name: 'example-secret',
       labels: { app: 'eagle-api' },
       annotations: { 'meta.helm.sh/release-name': 'eagle-api' }
     },
@@ -81,8 +81,8 @@ const vaultWith = (values) => async (name) =>
 
 const VALUES = {
   'openshift-token-test': 'token-placeholder',
-  'getok-secret-clientid': 'client-id-value',
-  'getok-secret-client-secret': 'client-secret-value'
+  'example-secret-clientid': 'client-id-value',
+  'example-secret-client-secret': 'client-secret-value'
 };
 
 const run = ({ vault = vaultWith(VALUES), cluster = fakeCluster(), logger = silentLogger() } = {}) =>
@@ -98,8 +98,8 @@ const run = ({ vault = vaultWith(VALUES), cluster = fakeCluster(), logger = sile
 test('a secret that already matches the vault is not written and nothing restarts', async () => {
   const cluster = fakeCluster({
     secrets: {
-      'getok-secret': {
-        metadata: { name: 'getok-secret', annotations: { 'meta.helm.sh/release-name': 'eagle-api' } },
+      'example-secret': {
+        metadata: { name: 'example-secret', annotations: { 'meta.helm.sh/release-name': 'eagle-api' } },
         data: { CLIENTID: b64('client-id-value'), CLIENT_SECRET: b64('client-secret-value') }
       }
     }
@@ -120,14 +120,14 @@ test('a changed value is written whole, stamped, and its consumers are patched',
   const { result } = await run({ cluster });
 
   const put = cluster.calls.find((c) => c.method === 'PUT');
-  assert.strictEqual(put.path, `/api/v1/namespaces/${NAMESPACE}/secrets/getok-secret`);
+  assert.strictEqual(put.path, `/api/v1/namespaces/${NAMESPACE}/secrets/example-secret`);
   assert.deepStrictEqual(put.body.data, {
     CLIENTID: b64('client-id-value'),
     CLIENT_SECRET: b64('client-secret-value')
   });
   assert.strictEqual(
     put.body.metadata.annotations['secret-sync/vault-version'],
-    'getok-secret-client-secret=v-getok-secret-client-secret,getok-secret-clientid=v-getok-secret-clientid'
+    'example-secret-client-secret=v-example-secret-client-secret,example-secret-clientid=v-example-secret-clientid'
   );
   assert.strictEqual(put.body.metadata.annotations['secret-sync/updated-at'], '2026-09-10T06:00:00.000Z');
   assert.strictEqual(put.body.metadata.annotations['meta.helm.sh/release-name'], 'eagle-api',
@@ -156,9 +156,9 @@ test('a changed value is written whole, stamped, and its consumers are patched',
 test('a key the mapping does not own keeps its value through the write', async () => {
   const cluster = fakeCluster({
     secrets: {
-      'getok-secret': {
+      'example-secret': {
         type: 'Opaque',
-        metadata: { name: 'getok-secret', labels: { app: 'eagle-api' }, annotations: {} },
+        metadata: { name: 'example-secret', labels: { app: 'eagle-api' }, annotations: {} },
         data: {
           CLIENTID: b64('client-id-value'),
           CLIENT_SECRET: b64('stale'),
@@ -182,8 +182,8 @@ test('a key the mapping does not own keeps its value through the write', async (
 test('a key the mapping does not own is not drift, so nothing is written for it', async () => {
   const cluster = fakeCluster({
     secrets: {
-      'getok-secret': {
-        metadata: { name: 'getok-secret' },
+      'example-secret': {
+        metadata: { name: 'example-secret' },
         data: {
           CLIENTID: b64('client-id-value'),
           CLIENT_SECRET: b64('client-secret-value'),
@@ -205,10 +205,10 @@ test('a key the mapping does not own is not drift, so nothing is written for it'
 test('the annotations and type already on the Secret survive the write', async () => {
   const cluster = fakeCluster({
     secrets: {
-      'getok-secret': {
+      'example-secret': {
         type: 'kubernetes.io/basic-auth',
         metadata: {
-          name: 'getok-secret',
+          name: 'example-secret',
           labels: { app: 'eagle-api' },
           annotations: {
             'meta.helm.sh/release-name': 'eagle-api',
@@ -227,7 +227,7 @@ test('the annotations and type already on the Secret survive the write', async (
     'meta.helm.sh/release-name': 'eagle-api',
     'kubectl.kubernetes.io/last-applied-configuration': '{}',
     'secret-sync/vault-version':
-      'getok-secret-client-secret=v-getok-secret-client-secret,getok-secret-clientid=v-getok-secret-clientid',
+      'example-secret-client-secret=v-example-secret-client-secret,example-secret-clientid=v-example-secret-clientid',
     'secret-sync/updated-at': '2026-09-10T06:00:00.000Z'
   });
   assert.strictEqual(put.body.type, 'kubernetes.io/basic-auth',
@@ -246,11 +246,11 @@ test('a mapped Secret the namespace does not have is recorded missing and fails 
   );
   assert.deepStrictEqual(result, { checked: 1, updated: 0, restarted: 0, missing: 1, ok: false });
   assert.match(logger.lines.error[0], /6cdc9e-test/);
-  assert.match(logger.lines.error[0], /getok-secret/);
+  assert.match(logger.lines.error[0], /example-secret/);
 });
 
 test('one missing vault secret writes nothing for that Secret and fails the run', async () => {
-  const { 'getok-secret-client-secret': _dropped, ...partial } = VALUES;
+  const { 'example-secret-client-secret': _dropped, ...partial } = VALUES;
   const cluster = fakeCluster();
 
   const { result, logger } = await run({ vault: vaultWith(partial), cluster });
@@ -262,13 +262,13 @@ test('one missing vault secret writes nothing for that Secret and fails the run'
   assert.strictEqual(result.ok, false);
   assert.strictEqual(result.missing, 1);
   assert.strictEqual(result.updated, 0);
-  assert.match(logger.lines.error[0], /getok-secret-client-secret/);
+  assert.match(logger.lines.error[0], /example-secret-client-secret/);
 });
 
 test('an empty value counts as missing', async () => {
   const cluster = fakeCluster();
   const { result } = await run({
-    vault: vaultWith({ ...VALUES, 'getok-secret-clientid': '' }), cluster
+    vault: vaultWith({ ...VALUES, 'example-secret-clientid': '' }), cluster
   });
 
   assert.strictEqual(result.ok, false);

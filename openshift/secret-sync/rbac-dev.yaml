@@ -1,4 +1,3 @@
-# Namespace: 6cdc9e-dev
 # Secret and workload names are copied from the sync job mapping; add a name here
 # before adding it there, or the call gets 403.
 ---
@@ -21,7 +20,6 @@ rules:
       - eagle-api-front-door
       - eagle-api-mongodb
       - eagle-api-smoke-key
-      - getok-secret
       - nr-object-store-credential
       - rproxy-basic-auth
       - typesense-api-key
