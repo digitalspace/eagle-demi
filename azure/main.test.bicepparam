@@ -24,9 +24,10 @@ param intakePrivateEndpointSubnetId = '/subscriptions/7897ceb1-9a86-4639-87d7-7f
 // The documents endpoint has its own subnet too, `snet-demi-pe-test` (10.46.52.0/28), made by hand
 // because the shared one is full.
 param documentPrivateEndpointSubnetId = '/subscriptions/7897ceb1-9a86-4639-87d7-7f9ff67142b3/resourceGroups/c4b0a8-test-networking/providers/Microsoft.Network/virtualNetworks/c4b0a8-test-vwan-spoke/subnets/snet-demi-pe-test'
-// eagle-admin uploads from this host PUT straight to the intake account. frontendHostNames joins it.
+// eagle-admin and eagle-centre uploads from these hosts PUT straight to the intake account. frontendHostNames joins them.
 param intakeUploadOrigins = [
   'test.projects.eao.gov.bc.ca'
+  replace(centreTestSite, 'https://', '')
 ]
 // Local eagle-admin development (`ng serve`) uploads from here.
 param intakeDevOrigins = [

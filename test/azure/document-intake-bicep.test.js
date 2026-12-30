@@ -181,10 +181,11 @@ test('the intake, documents and map endpoints have their own subnets and no othe
   });
 });
 
-// eagle-admin PUTs the bytes from its own origin; a missing origin fails in the browser, not the deploy.
-test('intake CORS admits the DEMI frontend and the eagle-admin host', () => {
+// eagle-admin and eagle-centre PUT the bytes from their own origins; a missing origin fails in the browser, not the deploy.
+test('intake CORS admits the DEMI frontend, eagle-admin and, on test, eagle-centre', () => {
   assert.match(moduleCall(MAIN, 'documentIntake'), /^\s+allowedOrigins: union\(frontendHostNames, intakeUploadOrigins\)$/m);
-  assert.match(TEST_PARAMS, /^param intakeUploadOrigins = \[\n\s+'test\.projects\.eao\.gov\.bc\.ca'\n\]$/m);
+  assert.match(TEST_PARAMS,
+    /^param intakeUploadOrigins = \[\n\s+'test\.projects\.eao\.gov\.bc\.ca'\n\s+replace\(centreTestSite, 'https:\/\/', ''\)\n\]$/m);
   assert.match(PROD_PARAMS, /^param intakeUploadOrigins = \[\n\s+'projects\.eao\.gov\.bc\.ca'\n\]$/m);
 });
 
