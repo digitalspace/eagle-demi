@@ -3953,7 +3953,10 @@ paths:
         '500':
           description: >-
             The level moved, but the documents, engagement or updates did not all follow. The row
-            keeps `cascadePendingAt`, and the project's next Eagle push retries them.
+            keeps `cascadePendingAt`. When the project has an Eagle record, the next Eagle push
+            retries them. For an `eagle-<eagleId>` copy beside a Track project, that push retries
+            the documents and engagement only; updates filed under the copy's own DEMI id are not
+            retried.
         '503':
           description: The row kept changing under the write; send the request again.
 
