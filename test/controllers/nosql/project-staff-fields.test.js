@@ -33,7 +33,7 @@ const CONTACTS = {
   projectLeadEmail: 'robin.example@example.invalid', responsibleEPDEmail: 'casey.sample@example.invalid',
   projectLeadPhone: '250 555 0199', responsibleEPDPhone: '250 555 0198'
 };
-const LEVEL_2_FIELDS = ['externalIds', 'capitalInvestments', 'staffNotes'];
+const LEVEL_2_FIELDS = ['externalIds', 'capitalInvestments', 'staffNotes', 'staffEditedAt'];
 const LEVEL_3_FIELDS = [...Object.keys(CONTACTS), 'staffAssignments'];
 
 const ASSIGNMENT = {
@@ -58,7 +58,7 @@ const STAFF_HISTORY = {
 // A dial at 4 on every field: the catalog cap, not the dial, is what keeps them in.
 const ROW = {
   id: '412', trackProjectId: 412, name: 'Example Gold Mine', read: ['public', 'staff', 'sysadmin'], isPublished: true,
-  ...CONTACTS, ...STAFF_HISTORY,
+  ...CONTACTS, ...STAFF_HISTORY, staffEditedAt: { name: '2026-11-01T00:00:00.000Z' },
   legislation_2002: { name: 'Example Gold Mine', ...CONTACTS },
   legislation_2018: { name: 'Example Gold Mine', ...CONTACTS },
   vis: Object.fromEntries([...LEVEL_2_FIELDS, ...LEVEL_3_FIELDS].map(field => [field, 4])),
@@ -107,7 +107,7 @@ test('staff fields on a project read', async (t) => {
       assert.deepStrictEqual(carried(body, Object.keys(CONTACTS)), []);
     });
 
-    await t.test(`anonymous ${label} has none of the four fields`, async (t) => {
+    await t.test(`anonymous ${label} has none of the four lists or staffEditedAt`, async (t) => {
       const body = await read(t, ANONYMOUS);
       assert.deepStrictEqual(carried(body, [...LEVEL_2_FIELDS, 'staffAssignments']), []);
     });
@@ -122,12 +122,13 @@ test('staff fields on a project read', async (t) => {
     assert.deepStrictEqual(body.staffAssignments, [ASSIGNMENT]);
   });
 
-  await t.test('a level 3 caller receives no externalIds, capitalInvestments or staffNotes', async (t) => {
+  await t.test('a level 3 caller receives no externalIds, capitalInvestments, staffNotes or staffEditedAt', async (t) => {
     assert.deepStrictEqual(carried(await getOne(t, IDIR), LEVEL_2_FIELDS), []);
   });
 
-  await t.test('a staff GET has the four fields and the contacts', async (t) => {
+  await t.test('a staff GET has the four fields, the contacts and the staff edit stamps', async (t) => {
     const body = await getOne(t, STAFF);
+    assert.deepStrictEqual(body.staffEditedAt, { name: '2026-11-01T00:00:00.000Z' });
     for (const [field, value] of Object.entries(STAFF_HISTORY)) assert.deepStrictEqual(body[field], value, field);
     for (const [field, value] of Object.entries(CONTACTS)) assert.strictEqual(body[field], value, field);
   });
@@ -146,7 +147,7 @@ test('a sysadmin dial cannot raise a staff field above its cap', async (t) => {
     return { status: res.statusCode, patched };
   };
 
-  await t.test('a sysadmin dial cannot raise externalIds, capitalInvestments or staffNotes above 2', async () => {
+  await t.test('a sysadmin dial cannot raise externalIds, capitalInvestments, staffNotes or staffEditedAt above 2', async () => {
     for (const field of LEVEL_2_FIELDS) {
       assert.deepStrictEqual(await classify(field, 3), { status: 400, patched: [] }, field);
       assert.strictEqual((await classify(field, 2)).status, 200, `${field} at its cap`);
@@ -245,7 +246,6 @@ test('PUT /projects/:id staff history', async (t) => {
     assert.strictEqual(reads.length, 0, 'the row was read again');
   });
 
-  await t.test('PUT refuses a stored list or entry it cannot read', async (t) => {
   await t.test('PUT answers 409 for a changed staff list on a folded copy, and saves the lists sent back as stored', async (t) => {
     const folded = { ...ROW, id: 'eagle-5850d1b4652f7e0019b52c0e', foldedInto: '90210' };
     const { staffNotes: _dropped, ...foldedSinceRead } = folded;
@@ -267,6 +267,7 @@ test('PUT /projects/:id staff history', async (t) => {
     assert.deepStrictEqual([saved.name, saved.staffNotes], ['Example Gold Mine Two', [NOTE]]);
   });
 
+  await t.test('PUT refuses a stored list or entry it cannot read', async (t) => {
     for (const [stored, body, prefix] of [
       [{ ...ROW, staffNotes: 'not a list' }, { staffNotes: [{ text: 'New' }] }, 'staffNotes: the stored value is unreadable'],
       [{ ...ROW, staffNotes: [null] }, { staffNotes: [null, { text: 'New' }] }, 'staffNotes[0]: the stored entry is unreadable']

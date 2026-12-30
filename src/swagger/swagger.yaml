@@ -2821,8 +2821,9 @@ paths:
             `responsibleEPDPhone`, and `staffAssignments`, go only to level 3 and above (any IDIR
             login, staff and service keys), at the top level and in each `legislation_<year>`
             block; no field visibility setting can publish them. `externalIds`,
-            `capitalInvestments` and `staffNotes` go only to level 2 and above (staff and service
-            keys). The project list follows the same rules.
+            `capitalInvestments`, `staffNotes` and `staffEditedAt` go only to level 2 and above
+            (staff and service keys). `staffEditedAt` maps a field name to the ISO time staff last
+            saved that field. The project list follows the same rules.
         '401':
           description: A Bearer token was presented and rejected. No token gets the public view.
         '404':
