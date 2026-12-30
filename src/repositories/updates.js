@@ -24,8 +24,8 @@ const {
 const CONTAINER = 'updates';
 const PARTITION_FIELD = 'id';
 /**
- * Holds the project's Eagle id, or its DEMI id when it had no Eagle id at the time; a later Eagle id
- * does not rewrite it. The caller's access scope, in DEMI ids, is widened to both by `inEagleIdSpace`.
+ * Holds the project's Eagle id, or its DEMI id when it had no Eagle id at the last save; the next save
+ * after it gets one rewrites it. The caller's access scope, in DEMI ids, is widened to both by `inEagleIdSpace`.
  */
 const SCOPE_FIELD = 'projectId';
 

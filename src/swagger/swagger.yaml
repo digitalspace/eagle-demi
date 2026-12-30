@@ -14182,10 +14182,11 @@ components:
       properties:
         projectId:
           type: string
+          maxLength: 200
           nullable: true
           description: >-
-            The Eagle id of the project, the DEMI id of a project created in DEMI, or the id of the
-            project notification.
+            The DEMI id or the Eagle id of the project, or the id of a project notification. Stored
+            as the project's Eagle id when it has one, so the answer can carry that id instead.
         headline: { type: string, maxLength: 1000, nullable: true }
         content: { type: string, maxLength: 100000, nullable: true }
         type: { type: string, maxLength: 200, nullable: true }
