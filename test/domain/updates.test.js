@@ -301,6 +301,26 @@ test('update domain', async (t) => {
     assert.ok(result.fields['featuredImage.alt']);
   });
 
+  await t.test('an alt of only control characters is refused, on featuredImage and in images', async (t) => {
+    const store = fakeStore(t, null);
+    const image = { document: PUBLIC_DOC, alt: '\u0001\u202e ' };
+    const result = await update.create(STAFF, createBody({ featuredImage: image, images: [image] }));
+    assert.strictEqual(result.status, 'invalid');
+    assert.deepStrictEqual(Object.keys(result.fields).sort(), ['featuredImage.alt', 'images[0].alt']);
+    assert.strictEqual(store.written.length, 0);
+  });
+
+  await t.test('a tag split by a control character is refused in every image text', async (t) => {
+    const store = fakeStore(t, null);
+    const split = 'a <\u0001b>bold claim';
+    const result = await update.create(STAFF, createBody({
+      images: [{ document: PUBLIC_DOC, alt: split, caption: split, credit: split }]
+    }));
+    assert.strictEqual(result.status, 'invalid');
+    assert.deepStrictEqual(Object.keys(result.fields).sort(), ['images[0].alt', 'images[0].caption', 'images[0].credit']);
+    assert.strictEqual(store.written.length, 0);
+  });
+
   await t.test('a caption over 300 characters is refused', async (t) => {
     fakeStore(t, null);
     const image = { document: PUBLIC_DOC, alt: 'A creek', caption: 'x'.repeat(301) };
