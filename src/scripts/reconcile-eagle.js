@@ -683,16 +683,16 @@ async function reconcile(argv = [], deps = {}) {
   return summary;
 }
 
+/** A count and its first 20 ids: a real drift can carry thousands, and --json is where the full set lives. */
+const tally = ids => `${ids.length}${ids.length ? ` — ${ids.slice(0, 20).join(', ')}` : ''}${ids.length > 20 ? ', …' : ''}`;
+
 function report(summary, { json } = {}) {
   const lines = [`[reconcile] eagle=${summary.eagle}`];
   for (const label of LABELS) {
     const s = summary[label];
     // `comments` is only there when the run swept it — see `--comments`.
     if (!s) continue;
-    // Capped: a real drift can carry thousands of ids and --json is where the full set lives.
-    const preview = ids => ids.slice(0, 20).join(', ') + (ids.length > 20 ? ', …' : '');
-    const line = (text, ids) =>
-      lines.push(`  ${text}: ${ids.length}${ids.length ? ` — ${preview(ids)}` : ''}`);
+    const line = (text, ids) => lines.push(`  ${text}: ${tally(ids)}`);
 
     lines.push(`${label}: ${s.inDemi} mirrored in DEMI, ${s.inEagle} published in Eagle`);
     if (s.engageOwned) {
@@ -746,23 +746,21 @@ function report(summary, { json } = {}) {
       ['aclMismatch (read[] is not what the mirror would write from its own Eagle read and parent)', s.aclMismatch],
       ['missingParent (the parent row it is capped by is not in DEMI)', s.missingParent]
     ]) {
-      if (ids.length) lines.push(`  ${text}: ${ids.length} — ${ids.slice(0, 20).join(', ')}${ids.length > 20 ? ', …' : ''}`);
+      if (ids.length) lines.push(`  ${text}: ${tally(ids)}`);
     }
   }
   const orphans = summary.engageOrphans;
   if (orphans) {
-    const preview = ids => ids.slice(0, 20).join(', ') + (ids.length > 20 ? ', …' : '');
     lines.push(`engageOrphans: ${orphans.checked} isMet period(s) resolved against ENGAGE`);
     lines.push(`  dead (ENGAGE no longer holds the slug)${orphans.dropped.length ? '' : ', NOT dropped'}: ` +
-      `${orphans.dead.length}${orphans.dead.length ? ` — ${preview(orphans.dead)}` : ''}`);
+      tally(orphans.dead));
     if (orphans.dropped.length) {
-      lines.push(`  dropped from the mirror: ${orphans.dropped.length} — ${preview(orphans.dropped)}`);
+      lines.push(`  dropped from the mirror: ${tally(orphans.dropped)}`);
     }
     if (orphans.unknown.length) {
       // NEVER a delete list. These are the periods ENGAGE did not answer for — an unreachable host,
       // a 401, a metURL with no slug in it — and "could not check" is not "gone".
-      lines.push(`  unknown (ENGAGE gave no usable answer, left alone): ${orphans.unknown.length} — ` +
-        preview(orphans.unknown));
+      lines.push(`  unknown (ENGAGE gave no usable answer, left alone): ${tally(orphans.unknown)}`);
       // A slow ENGAGE and an unreachable one both land here, but not for the same reason — count
       // them apart so the alert says which one to go chase.
       const reasons = Object.values(orphans.unknownReasons || {});
