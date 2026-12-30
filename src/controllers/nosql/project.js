@@ -33,7 +33,7 @@ const { eagleLevel, mergeEaglePush } = require('../../domain/project-push');
 const { redactForAccess, refusedWriteKeys } = require('../../vis/redact');
 const links = require('../../repositories/links');
 const {
-  CUSTOM_CODE, shortUrlFor, claimCode, carryShortLink, projectTarget, defaultProjectUrl, repointProjectLinks
+  CUSTOM_CODE, shortUrlFor, claimCode, carryShortLink, projectTarget, defaultProjectUrl, settleLinks
 } = require('../../helpers/short-links');
 const { validateDestination } = require('../../helpers/link-url');
 const config = require('../../config');
@@ -989,27 +989,6 @@ exports.setShortCode = async (req, res) => {
     return serverError(res, err, 'project controller failed');
   }
 };
-
-/**
- * Point every record the project holds at its target, then one more pass at a target a concurrent
- * PUT stored meanwhile. Null when a record moved under the repoint or the target is still moving.
- */
-async function settleLinks(id, saved, access, by) {
-  let current = saved;
-  for (let pass = 0; pass < 2; pass++) {
-    const { lost } = await repointProjectLinks(current, { links }, { by });
-    if (lost.length) {
-      logger.warn('[Project Controller] project links changed under the repoint, asking for a retry', { id, lost });
-      return null;
-    }
-    const reread = await projects.getById(access, id);
-    if (!reread || projectTarget(reread) === projectTarget(current)) return reread || current;
-    logger.warn('[Project Controller] project short link target moved during the repoint, following it',
-      { id, from: projectTarget(current), to: projectTarget(reread), pass });
-    current = reread;
-  }
-  return null;
-}
 
 /** Flag and narrow to staff, never remove: staff and reconcile still read the row. Shared by both DELETE routes.
  * Resolves `{status}`: missing, conflict, skipped (`reason`), failed (`error`), deleted (`from` unset on a repeat). */

@@ -261,6 +261,27 @@ async function recreate(project, code, links, by, result) {
     { projectId: project.id, code, to: projectTarget(project), by });
 }
 
+/**
+ * Point every record the project holds at its target, then one more pass at a target a concurrent
+ * PUT stored meanwhile. Null when a record moved under the repoint or the target is still moving.
+ */
+async function settleLinks(id, saved, access, by) {
+  let current = saved;
+  for (let pass = 0; pass < 2; pass++) {
+    const { lost } = await repointProjectLinks(current, { links: linksRepository }, { by });
+    if (lost.length) {
+      logger.warn('[short-links] project links changed under the repoint, asking for a retry', { id, lost });
+      return null;
+    }
+    const reread = await projectsRepository.getById(access, id);
+    if (!reread || projectTarget(reread) === projectTarget(current)) return reread || current;
+    logger.warn('[short-links] project short link target moved during the repoint, following it',
+      { id, from: projectTarget(current), to: projectTarget(reread), pass });
+    current = reread;
+  }
+  return null;
+}
+
 /** Copies the short-link fields off the stored row onto the row about to replace it. */
 function carryShortLink(target, existing) {
   if (!existing) return target;
@@ -325,5 +346,5 @@ async function ensureProjectShortLink(project, repos = {}, attempt = null) {
 module.exports = {
   CUSTOM_CODE, generateCode, shortUrlFor, isConflict, isPreconditionFailed, slugify, needsSlugMigration,
   defaultProjectUrl, projectTarget, isWrongHostDefault,
-  claimCode, carryShortLink, ensureProjectShortLink, releaseCreatedCode, repointProjectLinks
+  claimCode, carryShortLink, ensureProjectShortLink, releaseCreatedCode, repointProjectLinks, settleLinks
 };
