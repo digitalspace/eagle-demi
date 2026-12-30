@@ -299,7 +299,7 @@ test('updates', async (t) => {
       'the publish gate every public read carries');
   });
 
-  await t.test('a scoped caller reads its own project, by the EAGLE id of it', async () => {
+  await t.test('a scoped caller reads its own project, by either id of it', async () => {
     const scoped = {
       tier: TIER.SCOPED, roles: ['staff'], projectScope: ['207'], teams: [], level: 1
     };
@@ -309,18 +309,18 @@ test('updates', async (t) => {
 
     assert.deepStrictEqual(rows.map(r => r.id), ['u1']);
     const read = specFor(seen, 'updates');
-    assert.match(read.query, /c\.projectId IN \(@scope0\)/);
+    assert.match(read.query, /c\.projectId IN \(@scope0, @scope1\)/);
     assert.deepStrictEqual(
-      read.parameters.filter(p => p.name === '@scope0').map(p => p.value), [EAGLE_PROJECT_ID],
-      'the scope is in DEMI ids and this container stores Eagle ones — 207 reads zero rows');
+      read.parameters.filter(p => p.name.startsWith('@scope')).map(p => p.value), [EAGLE_PROJECT_ID, '207'],
+      'the scope is in DEMI ids and this container may store either — 207 alone misses Eagle posts');
   });
 
-  await t.test('a scope whose project has no Eagle counterpart matches nothing', async () => {
+  await t.test('a scope whose project DEMI does not hold matches nothing', async () => {
     // Fail closed: an untranslatable id must not fall through to an unrestricted read.
     const scoped = {
       tier: TIER.SCOPED, roles: ['staff'], projectScope: ['999'], teams: [], level: 1
     };
-    const seen = serve([{ id: '999', name: 'Track-only project' }]);
+    const seen = serve([]);
 
     await updates.count(scoped);
 

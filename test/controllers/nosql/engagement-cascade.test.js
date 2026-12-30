@@ -139,7 +139,8 @@ test('publishing a project publishes the engagement Eagle published', async (t) 
     async (tt) => {
       const { writes, unexpected } = stubCosmos(tt, {
         periods: [{ id: 'cp1', read: STAFF_READ, eagleRead: ['public'] }],
-        commentsByPeriod: { cp1: [{ id: 'c1', read: STAFF_READ, eagleRead: ['public'] }] }
+        commentsByPeriod: { cp1: [{ id: 'c1', read: STAFF_READ, eagleRead: ['public'] }] },
+        updates: []
       });
 
       const res = await moveTo(tt, 4, 2);

@@ -285,6 +285,32 @@ test('setAclForProject — updates follow their project', async (t) => {
     assert.deepStrictEqual(patched(seen.ops[0])['/read'], ['staff', 'sysadmin']);
   });
 
+  await t.test('a post under the DEMI id that fails to patch is counted, though the Eagle id\'s all landed', async () => {
+    stub(t, [{ id: 'u1', read: PUBLIC_ACL, eagleRead: PUBLIC_ACL }]);
+    t.mock.method(cosmos, 'query', async (_container, { parameters: [{ value }] }) => (
+      { items: [{ id: `under-${value}`, read: PUBLIC_ACL, eagleRead: PUBLIC_ACL }] }));
+    t.mock.method(cosmos, 'bulkVerified', async (_container, [{ id }]) => (id === 'under-p-1'
+      ? { succeeded: 0, failed: 1, failedIds: [id] } : { succeeded: 1, failed: 0 }));
+
+    const { succeeded, failed, failedIds } = await setAclForProject(PROJECT_EAGLE_ID, PRIVATE_ACL, 'p-1');
+
+    assert.deepStrictEqual({ succeeded, failed, failedIds }, { succeeded: 1, failed: 1, failedIds: ['under-p-1'] });
+  });
+
+  await t.test('a notification sharing the Eagle id keeps its posts; the project\'s own still follow it', async () => {
+    const store = engagementRaceStore(t, [
+      { container: 'notifications', id: PROJECT_EAGLE_ID, read: PUBLIC_ACL },
+      ...[['u-note', PROJECT_EAGLE_ID], ['u-own', 'p-1']].map(([id, projectId]) => ({
+        container: 'updates', id, projectId, read: PUBLIC_ACL, isPublished: true, sources: { eagle: { read: PUBLIC_ACL } }
+      }))
+    ]);
+
+    await setAclForProject(PROJECT_EAGLE_ID, PRIVATE_ACL, 'p-1');
+
+    assert.strictEqual(store.row('updates', 'u-note').isPublished, true);
+    assert.strictEqual(store.row('updates', 'u-own').isPublished, false);
+  });
+
   await t.test('an empty project ACL is refused rather than read as level 1', async () => {
     stub(t, []);
     await assert.rejects(setAclForProject(PROJECT_EAGLE_ID, []), TypeError);
