@@ -6870,6 +6870,11 @@ paths:
           description: >-
             The id is stored in more than one DEMI row, so nothing was written. Not retried: a
             retry finds the same rows.
+        '500':
+          description: >-
+            The project was mirrored, but its documents, engagement or updates did not all follow,
+            or the `eagle-<eagleId>` copy beside its Track project could not be narrowed. The caller
+            sends the push again.
         '503':
           description: >-
             The project changed repeatedly while the push was retried. The caller retries.
