@@ -2915,7 +2915,9 @@ paths:
             changes `eagleId` on a project mirrored from Eagle or taken over from it. Or a staff
             list in the body appends to an older copy of the stored list, which has gained entries
             since the caller read it, or another write changed it while this request ran; read the
-            project again. Or an appended external id is held by another project; the answer is one
+            project again. Or the row is an `eagle-<eagleId>` copy folded into its Track project
+            and a staff list in the body differs from the stored one; edit the lists on the Track
+            project. Or an appended external id is held by another project; the answer is one
             fixed message that names neither the id nor the project. Nothing is written.
         '500':
           description: >-

@@ -174,6 +174,14 @@ function nextEntries(field, stored, sent, now) {
 const unwritableStaffFields = (access, changes) => (access.roles.some(role => ADMIN_ROLES.includes(role))
   ? [] : STAFF_ROLE_FIELDS.filter(field => Object.hasOwn(changes, field)));
 
+// Nobody reads a folded copy's lists. `foldedInto` is not in the catalog, so the message must not
+// name the Track id.
+function foldedRefusal(stored, changes) {
+  if (stored.foldedInto === undefined || stored.foldedInto === null) return null;
+  const field = STAFF_ROLE_FIELDS.find(key => Object.hasOwn(changes, key) && !isDeepStrictEqual(changes[key], stored[key] ?? []));
+  return field ? { error: `${field}: this copy was folded into its Track project; edit the staff lists there`, stale: true } : null;
+}
+
 /** The PUT diff rule over `stored`'s lists; `{values}` to store, or the first refusal. */
 function diffStaffFields(stored, changes, now) {
   const values = {};
@@ -193,9 +201,9 @@ function diffStaffFields(stored, changes, now) {
 }
 
 // A sent staff field may only append entries and close open ones. `{values}` holds the arrays to
-// store, or `{error}` (with `stale` when the stored list moved) names the field and index; `context` is logged.
+// store, or `{error}` names the field; `stale` (the list moved, or the row is folded) asks for a 409. `context` is logged.
 function staffFieldChanges(stored, changes, now, context = {}) {
-  const result = diffStaffFields(stored, changes, now);
+  const result = foldedRefusal(stored, changes) || diffStaffFields(stored, changes, now);
   if (result.error) logger.warn('[Project Staff Fields] staff history refused', { ...context, error: result.error });
   return result;
 }

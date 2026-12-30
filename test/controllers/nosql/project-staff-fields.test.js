@@ -246,6 +246,27 @@ test('PUT /projects/:id staff history', async (t) => {
   });
 
   await t.test('PUT refuses a stored list or entry it cannot read', async (t) => {
+  await t.test('PUT answers 409 for a changed staff list on a folded copy, and saves the lists sent back as stored', async (t) => {
+    const folded = { ...ROW, id: 'eagle-5850d1b4652f7e0019b52c0e', foldedInto: '90210' };
+    const { staffNotes: _dropped, ...foldedSinceRead } = folded;
+    for (const [label, body, stored] of [
+      ['an appended note', { staffNotes: [NOTE, { text: 'Proponent replied' }] }, folded],
+      ['a closed investment', { capitalInvestments: [{ ...INVESTMENT, effectiveTo: '2026-11-10' }] }, folded],
+      ['a list the fold took off the copy', { staffNotes: [NOTE] }, foldedSinceRead]
+    ]) {
+      t.mock.restoreAll();
+      const { res, saved } = await put(t, body, { stored });
+      assert.strictEqual(res.statusCode, 409, label);
+      assert.match(res.body.error, /^(staffNotes|capitalInvestments): .*Track project/, label);
+      assert.ok(!res.body.error.includes('90210'), 'the Track id is never returned');
+      assert.strictEqual(saved, undefined, label);
+    }
+    t.mock.restoreAll();
+    const { res, saved } = await put(t, { ...structuredClone(STAFF_HISTORY), name: 'Example Gold Mine Two' }, { stored: folded });
+    assert.strictEqual(res.statusCode, 200);
+    assert.deepStrictEqual([saved.name, saved.staffNotes], ['Example Gold Mine Two', [NOTE]]);
+  });
+
     for (const [stored, body, prefix] of [
       [{ ...ROW, staffNotes: 'not a list' }, { staffNotes: [{ text: 'New' }] }, 'staffNotes: the stored value is unreadable'],
       [{ ...ROW, staffNotes: [null] }, { staffNotes: [null, { text: 'New' }] }, 'staffNotes[0]: the stored entry is unreadable']
