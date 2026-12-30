@@ -736,7 +736,7 @@ Caller: eagle-admin `UserService.save` and `add`. `toDemiUserBody` (`models/demi
 
 ### CAC
 
-Status: done (eagle-notify e1c389b, eagle-demi 05ffdb67), Dark. Both deployed to test. DEMI owns the three CAC fields (F11-d); the edge rule is todo.
+Status: done (eagle-notify e1c389b, eagle-demi 05ffdb67), Dark. Both deployed to test. DEMI owns the three CAC fields (F11-d).
 
 `projectCAC`, `projectCACPublished` and `cacEmail` are top-level project fields in `DEMI_ONLY_FIELDS` (`CAC_FIELDS` in `src/ownership/project.js`, catalogued in `src/vis/catalog/projects.js`). Public sign-up and remove-member live in eagle-notify (`subscriptions.js`, `codes.js`). eagle-api has no admin CAC handlers.
 
@@ -759,7 +759,7 @@ Test use: `demi-kv-test/notify-api-key` holds eagle-notify's limited function ke
 
 After a key rotation, the Function App's floating Key Vault reference keeps the old value through a plain restart. Re-save the `NOTIFY_API_KEY` app setting with its same reference: that restarts the app and resolves the new value.
 
-Through Front Door, `/demi/api/*` refuses every method but GET, HEAD and OPTIONS (eagle-edge rule `demiapimethod`). So eagle-admin cannot call the CAC write routes until F11 adds an edge rule.
+Front Door passes the CAC write routes on test and prod, because the eagle-edge write list `demiApiWritePrefixes` holds `/demi/api/projects/`.
 
 Ownership:
 - An Eagle push or re-merge keeps the stored CAC fields. Each CAC field the row lacks takes Eagle's value once; `false` seeds, an empty string does not (`seedEagleFields` in `src/merge/project.js`).
