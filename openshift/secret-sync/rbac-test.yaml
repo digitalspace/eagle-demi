@@ -23,7 +23,6 @@ rules:
       - eagle-api-front-door
       - eagle-api-mongodb
       - eagle-api-smoke-key
-      - getok-secret
       - nr-object-store-credential
   - apiGroups: ["apps"]
     resources: ["deployments"]

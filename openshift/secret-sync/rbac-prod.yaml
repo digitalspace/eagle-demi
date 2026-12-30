@@ -20,7 +20,6 @@ rules:
       - eagle-api-appinsights
       - eagle-api-front-door
       - eagle-api-mongodb
-      - getok-secret
       - nr-object-store-credential
   - apiGroups: ["apps"]
     resources: ["deployments"]

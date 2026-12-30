@@ -21,7 +21,6 @@ rules:
       - eagle-api-front-door
       - eagle-api-mongodb
       - eagle-api-smoke-key
-      - getok-secret
       - nr-object-store-credential
       - rproxy-basic-auth
       - typesense-api-key
