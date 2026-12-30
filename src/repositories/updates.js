@@ -24,8 +24,8 @@ const {
 const CONTAINER = 'updates';
 const PARTITION_FIELD = 'id';
 /**
- * Holds the Eagle project id as eagle-api pushed it, not the DEMI one: never translate a filter id.
- * The caller's access scope, in DEMI ids, is translated the other way by `inEagleIdSpace`.
+ * Holds the project's Eagle id, or its DEMI id when it had no Eagle id at the last save; the next save
+ * after it gets one rewrites it. The caller's access scope, in DEMI ids, is widened to both by `inEagleIdSpace`.
  */
 const SCOPE_FIELD = 'projectId';
 
@@ -177,16 +177,16 @@ function demiProjectIds(access) {
 }
 
 /**
- * Access with every DEMI project id rewritten to the Eagle id `projectId` holds here. Read under
- * systemAccess(), as it maps ids the credential was issued with; an id with no Eagle match drops out.
+ * Access with every DEMI project id widened to the ids `projectId` may hold here, Eagle and DEMI. Read under
+ * systemAccess(), as it maps ids the credential was issued with; an id with no project row drops out.
  */
 async function inEagleIdSpace(access) {
   const demiIds = demiProjectIds(access);
   if (demiIds.length === 0) return access;
 
   const rows = await projects.listByIds(systemAccess(), demiIds);
-  const eagleById = new Map(rows.filter(p => p.eagleId).map(p => [String(p.id), String(p.eagleId)]));
-  const translate = (ids) => (ids || []).map(id => eagleById.get(String(id))).filter(Boolean);
+  const heldIds = new Map(rows.map(p => [String(p.id), [p.eagleId, p.id].filter(Boolean).map(String)]));
+  const translate = (ids) => (ids || []).flatMap(id => heldIds.get(String(id)) || []);
 
   const translated = { ...access };
   if (Array.isArray(access.projectScope)) translated.projectScope = translate(access.projectScope);
@@ -402,7 +402,7 @@ async function listTop(access, { limit = TOP_ROWS, types } = {}) {
   return [...pinned, ...unpinned.slice(0, Math.max(0, limit - pinned.length))];
 }
 
-// `GET /updates` (helpers/native-query.js) under the gates `list` applies: Eagle-id scope, publish
+// `GET /updates` (helpers/native-query.js) under the gates `list` applies: project scope, publish
 // and parent. `readAll` is the unpaged re-read of a keyword list (search/native-index.js).
 async function nativeSpec(access, criteria, orderBy) {
   return selectWhere({
@@ -628,7 +628,7 @@ module.exports = {
   isLive,
   isInNotifyWindow,
   publishedAt,
-  // The keyword index holds Eagle project ids, so `updatesIndexAcl` (search/native-index.js) builds its OData ACL from this.
+  // The keyword index holds the same `projectId`, so `updatesIndexAcl` (search/native-index.js) builds its OData ACL from this.
   inEagleIdSpace,
   hiddenParentIds,
   forgetParents,

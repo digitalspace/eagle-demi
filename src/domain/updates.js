@@ -40,7 +40,7 @@ const NULLABLE_ID = { type: 'id', nullable: true };
 
 /** The flat fields a body may set. `featuredImage`, `images` and `regions` are checked by `shapeErrors`. */
 const FIELDS = Object.freeze({
-  projectId: NULLABLE_ID,
+  projectId: TEXT(200),
   headline: TEXT(1000),
   content: TEXT(100000),
   type: TEXT(200),
@@ -62,6 +62,8 @@ const FIELDS = Object.freeze({
   publishDate: { type: 'isoDate', nullable: true }
 });
 const CREATE_SCHEMA = FIELDS;
+/** A new row holds null for each of these the body leaves out. */
+const EMPTY = Object.freeze(Object.fromEntries(Object.keys(FIELDS).filter(key => FIELDS[key].nullable).map(key => [key, null])));
 /** PUT may also pin; a create always starts unpinned (recentActivity.js:183). */
 const UPDATE_SCHEMA = Object.freeze({ ...FIELDS, pinned: { type: 'boolean' }, _etag: { type: 'string', max: 200 } });
 
@@ -72,18 +74,15 @@ const IGNORED_ON_CREATE = [...IGNORED, 'pinned'];
 
 const STALE_EDIT = 'The update was changed by someone else. Reload and try again.';
 const NOT_PUBLIC = 'featuredImage, images and attachments must be public documents';
+const UNKNOWN_PARENT = 'must name a project or notification';
+// The Cosmos client throws on a point read of an id holding one of these.
+const UNREADABLE_ID = /[/\\#]/;
 
 const isBlank = (value) => value === undefined || value === null || String(value).trim() === '';
 // Browsers open a tag at `<` plus a letter, `/` or `!` (updateRules.js:28).
 const hasTag = (value) => /<[a-z/!]/i.test(String(value));
 
-function isHttpUrl(value) {
-  try {
-    return ['http:', 'https:'].includes(new URL(value).protocol);
-  } catch {
-    return false;
-  }
-}
+const isHttpUrl = (value) => URL.canParse(value) && ['http:', 'https:'].includes(new URL(value).protocol);
 
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 
@@ -106,9 +105,10 @@ function imageErrors(image, label, { requireDocument }) {
   return errors;
 }
 
-/** The nested fields `check` has no type for. */
+/** The nested fields `check` has no type for, and a `projectId` no parent can have. */
 function shapeErrors(body) {
   let errors = {};
+  if (typeof body.projectId === 'string' && UNREADABLE_ID.test(body.projectId)) errors.projectId = UNKNOWN_PARENT;
   if (Object.hasOwn(body, 'featuredImage') && body.featuredImage !== null) errors = { ...errors, ...imageErrors(body.featuredImage, 'featuredImage', { requireDocument: false }) };
   if (Object.hasOwn(body, 'images')) {
     if (!Array.isArray(body.images)) errors.images = 'must be a list';
@@ -123,7 +123,7 @@ function shapeErrors(body) {
   return errors;
 }
 
-/** The stored form of the nested fields a body gave. */
+/** The stored form of the nested and plain-text fields a body gave, and null for a blank `projectId`. */
 function shaped(body) {
   const imageOf = (image) => ({
     document: isBlank(image.document) ? null : String(image.document),
@@ -132,6 +132,7 @@ function shaped(body) {
     credit: isBlank(image.credit) ? null : withoutControlsOrNull(image.credit)
   });
   const out = {};
+  if (Object.hasOwn(body, 'projectId') && isBlank(body.projectId)) out.projectId = null;
   for (const key of ['headline', 'shortHeadline', 'summary']) if (Object.hasOwn(body, key)) out[key] = withoutControlsOrNull(body[key]);
   if (Object.hasOwn(body, 'featuredImage')) {
     out.featuredImage = body.featuredImage && !isBlank(body.featuredImage.document) ? imageOf(body.featuredImage) : null;
@@ -281,6 +282,15 @@ async function parentOf(projectId) {
   return (await updateParent.readParent(String(projectId))) || undefined;
 }
 
+/** The id a row stores for `parent`, found by `projectId`: a project's Eagle id when it has one, else `projectId`. */
+async function storedParentId(projectId, parent) {
+  const eagleId = parent.kind === 'project' && parent.doc && parent.doc.eagleId;
+  if (!eagleId || eagleId === projectId) return projectId;
+  // A notification sharing the Eagle id owns the updates under it, so the post would not hide with its project.
+  const named = await updateParent.readParent(eagleId);
+  return named && named.kind === 'project' && named.id === parent.id ? eagleId : projectId;
+}
+
 const auditOf = auditFor('update');
 
 /** Thrown from a build when the row moved past the version the client loaded. */
@@ -310,33 +320,21 @@ async function create(ctx, input) {
   const given = checked.value;
 
   const parent = await parentOf(given.projectId);
-  if (parent === undefined) return { status: 'invalid', fields: { projectId: 'must name a project or notification' } };
+  if (parent === undefined) return { status: 'invalid', fields: { projectId: UNKNOWN_PARENT } };
+  if (parent) given.projectId = await storedParentId(given.projectId, parent);
 
   const id = crypto.randomUUID();
   const actor = actorOf(ctx);
   const now = new Date().toISOString();
   const base = {
+    ...EMPTY,
     id,
     eagleId: null,
-    projectId: null,
-    headline: null,
-    content: null,
-    type: null,
     complianceAndEnforcement: false,
-    contentUrl: null,
-    documentUrl: null,
-    pcp: null,
-    projectNotification: null,
-    category: null,
-    subject: null,
-    shortHeadline: null,
-    summary: null,
     featuredImage: null,
     images: [],
     attachments: [],
     regions: [],
-    location: null,
-    engagementUrl: null,
     ...given,
     pinned: false,
     dateAdded: now,
@@ -400,17 +398,19 @@ async function update(ctx, id, changes) {
 
   const movesParent = Object.hasOwn(given, 'projectId');
   // A stored parent DEMI does not hold caps nothing, as on the mirror; only moving to one is refused.
-  const parent = await parentOf(movesParent ? given.projectId : existing.projectId);
-  if (parent === undefined && movesParent) {
-    return { status: 'invalid', fields: { projectId: 'must name a project or notification' } };
-  }
+  const namedId = movesParent ? given.projectId : existing.projectId;
+  const parent = await parentOf(namedId);
+  if (parent === undefined && movesParent) return { status: 'invalid', fields: { projectId: UNKNOWN_PARENT } };
+  const projectId = parent ? await storedParentId(namedId, parent) : namedId;
 
   const actor = actorOf(ctx);
   const rowFor = (current) => {
     const now = new Date().toISOString();
     // A body that names neither keeps the status; `active` alone derives one, except on an archived row.
     const derive = given.status === undefined && given.active !== undefined && current.status !== ARCHIVED;
-    const merged = { ...current, ...(derive && { status: null }), ...given };
+    // Without a project in the body, one that another save stored meanwhile stays.
+    const setsProject = movesParent || current.projectId === existing.projectId;
+    const merged = { ...current, ...(derive && { status: null }), ...given, ...(setsProject && { projectId }) };
     const { own, ...status } = statusFields(given, merged, { live: wasLive(current, now), now });
     return {
       ...merged,
@@ -428,7 +428,7 @@ async function update(ctx, id, changes) {
   if (invalid) return invalid;
 
   try {
-    return await writeWithImages(ctx, {
+    const result = await writeWithImages(ctx, {
       before: existing,
       after: preview,
       parentId,
@@ -446,6 +446,11 @@ async function update(ctx, id, changes) {
         audit: auditOf('update.update', fields)
       })
     });
+    const rekeyed = parent && existing.projectId === parent.id && projectId !== parent.id;
+    if (rekeyed && result.status === 'ok' && result.value.projectId === projectId) {
+      logger.info('[Update] update moved to its project\'s Eagle id', { id, from: parent.id, to: projectId });
+    }
+    return result;
   } catch (err) {
     if (err !== STALE) throw err;
     logger.warn('[Update] edit refused, row changed since the client read it', { id });
@@ -466,32 +471,27 @@ async function remove(ctx, id) {
     before: existing,
     after: { id: existing.id, status: ARCHIVED },
     parentId: null,
-    write: (seen) => archive(ctx, existing, actor, seen)
-  });
-}
-
-function archive(ctx, existing, actor, seen) {
-  return writeRow({
-    ctx,
-    repo: updates,
-    existing,
-    reread: () => updates.getById(ctx.access, existing.id),
-    build: (current) => {
-      seen(current);
-      if (!current) return null;
-      const read = (current.read || []).filter(role => role !== 'public');
-      return {
-        ...current,
-        status: ARCHIVED,
-        active: false,
-        read,
-        isPublished: false,
-        ...ownedByDemi(current, [...STAFF_READ], ARCHIVED),
-        updatedBy: actor,
-        dateUpdated: new Date().toISOString()
-      };
-    },
-    audit: auditOf('update.archive')
+    write: (seen) => writeRow({
+      ctx,
+      repo: updates,
+      existing,
+      reread: () => updates.getById(ctx.access, existing.id),
+      build: (current) => {
+        seen(current);
+        if (!current) return null;
+        return {
+          ...current,
+          status: ARCHIVED,
+          active: false,
+          read: (current.read || []).filter(role => role !== 'public'),
+          isPublished: false,
+          ...ownedByDemi(current, [...STAFF_READ], ARCHIVED),
+          updatedBy: actor,
+          dateUpdated: new Date().toISOString()
+        };
+      },
+      audit: auditOf('update.archive')
+    })
   });
 }
 

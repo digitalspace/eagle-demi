@@ -106,8 +106,9 @@ async function loadHiddenParents(access) {
     const id = String(p.eagleId);
     if (!readable.has(id) && !notificationIds.has(id)) hidden.add(id);
   }
-  // DEMI ids, which documents and chunks hold as `projectId`; `parents` holds projects' Eagle ids, as Updates do.
+  // DEMI ids, which documents and chunks hold as `projectId`. An Update holds one when its project had no Eagle id.
   const hiddenProjects = projectRows.filter(p => !readableRows.has(p)).map(p => String(p.id));
+  for (const id of hiddenProjects) hidden.add(id);
   if (hidden.size || hiddenProjects.length) {
     logger.debug('[updates] parent gate', {
       hiddenParents: hidden.size, hiddenNotifications: hiddenNotifications.length, hiddenProjects: hiddenProjects.length

@@ -38,6 +38,14 @@ test('find-public-under-closed', async (t) => {
     assert.deepStrictEqual([...flagged], []);
   });
 
+  await t.test('a post under a closed project\'s DEMI id is flagged on it, with or without an Eagle id', () => {
+    const rows = [trackRow(CLOSED), { id: '300', read: CLOSED, sources: {} }, { id: '301', read: PUBLIC, sources: {} }];
+
+    const flagged = finder.closedUpdateParents([update('u1', '1234'), update('u2', '300'), update('u3', '301')], rows, new Set());
+
+    assert.deepStrictEqual([...flagged], [['1234', ['u1']], ['300', ['u2']]]);
+  });
+
   await t.test('a twin with a Track row repairs with {updates:false}; a lone twin with none', () => {
     const lone = { id: 'eagle-aaaaaaaaaaaaaaaaaaaaaaaa', eagleId: 'aaaaaaaaaaaaaaaaaaaaaaaa', read: CLOSED, sources: {} };
     const findings = finder.buildFindings({

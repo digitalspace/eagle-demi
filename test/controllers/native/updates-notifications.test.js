@@ -238,7 +238,7 @@ test('native updates list', async (t) => {
     assert.strictEqual(res.status, 200);
     // u4 and u3 have no project; the Cosmos re-read drops them though the index ranked them.
     assert.deepStrictEqual(ids(res.body), ['u5', 'u2', 'u1']);
-    assert.ok(searches[0].filter.includes(`search.in(projectId, '${PROJECT_EAGLE_ID},${HIDDEN_EAGLE_ID}', ',')`), searches[0].filter);
+    assert.ok(searches[0].filter.includes(`search.in(projectId, '${PROJECT_EAGLE_ID},${HIDDEN_EAGLE_ID},p1,p2', ',')`), searches[0].filter);
   });
 
   await t.test('complianceAndEnforcement=true keeps flagged rows; false keeps the rest, unflagged rows included', async (t) => {
@@ -285,6 +285,62 @@ test('native updates list', async (t) => {
     assert.deepStrictEqual(ids(res.body), ['u1']);
     assert.strictEqual(res.body[0].projectName, 'Site C');
     assert.strictEqual(res.body[0].projectEagleId, PROJECT_EAGLE_ID);
+  });
+
+  /** `rows` added to `container` until the test ends. */
+  const holding = (t, container, ...rows) => {
+    CONTAINERS[container].push(...rows);
+    t.after(() => rows.forEach(row => CONTAINERS[container].splice(CONTAINERS[container].indexOf(row), 1)));
+  };
+  const live = (id, projectId) => ({
+    id, projectId, type: 'News', headline: 'Trail work', read: ['public'], status: 'published',
+    publishDate: '2026-01-05T00:00:00.000Z', dateAdded: '2026-01-05T00:00:00.000Z'
+  });
+
+  for (const [what, asked] of [['Eagle', PROJECT_EAGLE_ID], ['DEMI', 'p1']]) {
+    await t.test(`project=<${what} id> finds and counts updates stored under either id, each with the project's name`, async (t) => {
+      fakeStores(t);
+      holding(t, 'updates', live('u-demi', 'p1'));
+      const res = await call(list, `project=${asked}&count=true`);
+      assert.deepStrictEqual(res.body.map(row => [row.id, row.projectName, row.projectEagleId]),
+        [['u-demi', 'Site C', PROJECT_EAGLE_ID], ['u1', 'Site C', PROJECT_EAGLE_ID]]);
+      assert.strictEqual(res.headers['x-total-count'], '2');
+    });
+  }
+
+  await t.test('the q path sends both ids to the index, once for the page and its count', async (t) => {
+    holding(t, 'updates', live('u-demi', 'p1'));
+    const { searches } = fakeStores(t, { ranked: ['u-demi', 'u5', 'u1'] });
+    const res = await call(list, 'q=trail&project=p1&count=true');
+    assert.deepStrictEqual(ids(res.body), ['u-demi', 'u1']);
+    assert.strictEqual(searches.length, 1);
+    assert.ok(searches[0].filter.includes(`search.in(projectId, 'p1,${PROJECT_EAGLE_ID}', ',')`), searches[0].filter);
+  });
+
+  await t.test('an update of a project with no Eagle id is listed by the DEMI id, with the project\'s name', async (t) => {
+    fakeStores(t);
+    holding(t, 'updates', live('u-native', 'p3'));
+    const { body } = await call(list, 'project=p3');
+    assert.deepStrictEqual(body.map(row => [row.id, row.projectName, row.projectEagleId]), [['u-native', 'Future decision', undefined]]);
+  });
+
+  await t.test('an Eagle id its project hides from the caller does not name the project', async (t) => {
+    const DIALLED = 'dddddddddddddddddddddddd';
+    fakeStores(t);
+    holding(t, 'projects', { id: 'p-dialled', eagleId: DIALLED, name: 'Dialled project', read: ['public'], vis: { eagleId: 1 } });
+    holding(t, 'updates', live('u-dialled', DIALLED));
+    const { body } = await call(list, `project=${DIALLED}`);
+    assert.deepStrictEqual(body.map(row => [row.id, row.projectName]), [['u-dialled', undefined]]);
+  });
+
+  await t.test('an Eagle id a notification shares with a project keeps the notification\'s updates apart', async (t) => {
+    const SHARED = 'eeeeeeeeeeeeeeeeeeeeeeee';
+    fakeStores(t);
+    holding(t, 'notifications', { id: SHARED, name: 'Shared notice', read: ['public'] });
+    holding(t, 'projects', { id: 'p-shared', eagleId: SHARED, name: 'Shared project', read: ['public'] });
+    holding(t, 'updates', live('u-notice', SHARED), live('u-project', 'p-shared'));
+    assert.deepStrictEqual(ids((await call(list, `project=${SHARED}`)).body), ['u-notice']);
+    assert.deepStrictEqual(ids((await call(list, 'project=p-shared')).body), ['u-project']);
   });
 
   await t.test('a notification-raised update names its notification only where the caller may read the name', async (t) => {

@@ -34,8 +34,8 @@ const keywordSearched = dataset => searchedOf(aiSearch.KEYWORD_INDEXES[dataset].
 const badRequest = message => Object.assign(new Error(message), { status: 400 });
 
 /**
- * The `activities` index filter: role ACL and project scope in the Eagle id space the index holds,
- * the parent gate, and the publish gate `updates.liveCriteria` applies to the container.
+ * The `activities` index filter: role ACL, project scope by the Eagle and DEMI ids an update can be stored
+ * under, the parent gate, and the publish gate `updates.liveCriteria` applies to the container.
  */
 async function updatesIndexAcl(access) {
   const acl = filterFor(await updates.inEagleIdSpace(access), 'projectId');

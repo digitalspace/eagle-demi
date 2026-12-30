@@ -7,6 +7,7 @@ const { EAGLE_OBJECT_ID } = projectsRepo;
 const commentPeriodsRepo = require('../../repositories/comment-periods');
 const notificationsRepo = require('../../repositories/notifications');
 const listsRepo = require('../../repositories/lists');
+const { projectsNamed } = require('../../helpers/update-parent');
 
 /**
  * The eagle-search wire shape for a REDACTED Cosmos row. Spread on purpose: the catalog decides what
@@ -47,11 +48,10 @@ function byStoredId(entity, rows, access) {
 
 /**
  * Resolve update rows' projects and documents under the CALLER's access, one query per kind for the
- * page. `updates.projectId` holds the EAGLE id. Unreadable: project gives null, document drops out.
+ * page. `updates.projectId` holds either project id. Unreadable: project gives null, document drops out.
  */
 async function updateProjects(access, rows) {
   const idsOf = (field) => Array.from(new Set(rows.map(r => r[field]).filter(Boolean).map(String)));
-  const eagleIds = idsOf('projectId');
   const periodIds = idsOf('pcp');
   const notificationIds = idsOf('projectNotification');
   // Document ids are Eagle `_id`s on both sides: the document mirror keys its rows by them.
@@ -62,19 +62,18 @@ async function updateProjects(access, rows) {
   ]).filter(Boolean).map(String)));
 
   // Redacted before anything reads a field off them, like every other repository row on this route.
-  const [projectRows, byPeriodId, byNotificationId, documentRefs] = await Promise.all([
-    eagleIds.length ? projectsRepo.listByEagleIds(access, eagleIds) : [],
+  const [byProjectId, byPeriodId, byNotificationId, documentRefs] = await Promise.all([
+    projectsNamed(access, idsOf('projectId')),
     periodIds.length ? commentPeriodsRepo.listByIds(access, periodIds) : [],
     notificationIds.length ? notificationsRepo.listByIds(access, notificationIds) : [],
     updateDocuments(access, documentIds)
   ]).then(([p, cp, n, d]) => [
-    redactAllForAccess('projects', p, access),
+    p,
     byStoredId('commentPeriods', cp, access),
     byStoredId('notifications', n, access),
     redactAllForAccess('documents', d, access)
   ]);
 
-  const byEagleId = new Map(projectRows.map(p => [String(p.eagleId), p]));
   const byDocumentId = new Map(documentRefs.map(d => [String(d.id), d]));
   // `_id` beside `id`: eagle-public reads a document reference by `_id`, like every Eagle row.
   const documentRef = (id) => {
@@ -86,7 +85,7 @@ async function updateProjects(access, rows) {
   };
 
   return (row) => {
-    const project = row.projectId ? byEagleId.get(String(row.projectId)) : null;
+    const project = row.projectId ? byProjectId.get(String(row.projectId)) : null;
     const period = row.pcp ? byPeriodId.get(String(row.pcp)) : null;
     const notification = row.projectNotification
       ? byNotificationId.get(String(row.projectNotification))
@@ -100,7 +99,7 @@ async function updateProjects(access, rows) {
     return {
       // `location` on the wire, `address` at rest, as on the Project dataset.
       project: project
-        ? { _id: String(project.eagleId), name: project.name, location: project.address || null }
+        ? { _id: String(project.eagleId || project.id), name: project.name, location: project.address || null }
         : null,
       ...(Array.isArray(row.attachments)
         ? { attachments: row.attachments.map(documentRef).filter(Boolean) }

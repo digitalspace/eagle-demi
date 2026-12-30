@@ -16,7 +16,7 @@ const { finishes } = require('../helpers/finishes');
 
 const ITEM = {
   id: '5cf00c03a266b7e1877504db',
-  projectId: '207',
+  projectId: '5c1f7a3e9b1d2c0012340001',
   headline: 'Public comment period opens',
   content: '<p>The <b>comment period</b> opens\n  on Monday.</p>'
 };
@@ -68,11 +68,11 @@ test('notify.updatePublished', async (t) => {
     });
     assert.deepStrictEqual(JSON.parse(calls[0].opts.body), {
       kind: 'project-updated',
-      serviceName: 'project:207',
+      serviceName: 'project:5c1f7a3e9b1d2c0012340001',
       title: 'Public comment period opens',
       idempotencyKey: ITEM.id,
       id: ITEM.id,
-      url: 'https://test.projects.eao.gov.bc.ca/p/207/project-details',
+      url: 'https://test.projects.eao.gov.bc.ca/p/5c1f7a3e9b1d2c0012340001/project-details',
       projectName: 'Nicomen Wind Energy',
       // Tags out, whitespace collapsed — the notification is plain text.
       excerpt: 'The comment period opens on Monday.',
@@ -191,6 +191,20 @@ test('notify.updatePublished', async (t) => {
     assert.strictEqual(body.projectName, null);
   });
 
+  await t.test('an update under a DEMI project id goes to the all-updates list and links the project page', async () => {
+    configure();
+    const calls = wire(() => ({ ok: true, status: 202 }));
+    const uuid = '0b6f3f0e-6f0f-4d55-9a53-0c8f7f5f2a11';
+
+    await notify.updatePublished({ ...ITEM, projectId: '207' }, null);
+    await notify.updatePublished({ ...ITEM, projectId: uuid }, null);
+    await notify.updateCancelled({ ...ITEM, projectId: '207' });
+
+    const bodies = calls.map(call => JSON.parse(call.opts.body));
+    assert.deepStrictEqual(bodies.map(body => body.serviceName), ['eao:updates', 'eao:updates', 'eao:updates']);
+    assert.strictEqual(bodies[0].url, 'https://test.projects.eao.gov.bc.ca/p/207/project-details');
+  });
+
   await t.test('with reader links on, a project update links its own reader page', async () => {
     configure();
     config.notifyUpdateReaderLinks = true;
@@ -260,7 +274,7 @@ test('notify.updateCancelled carries the same identity, the update id, and cance
   assert.strictEqual(await notify.updateCancelled(ITEM), notify.OUTCOME.SENT);
   assert.deepStrictEqual(JSON.parse(calls[0].opts.body), {
     kind: 'project-updated',
-    serviceName: 'project:207',
+    serviceName: 'project:5c1f7a3e9b1d2c0012340001',
     title: 'Public comment period opens',
     idempotencyKey: ITEM.id,
     // eagle-notify cancels every open event for this Update by it.

@@ -31,9 +31,24 @@ const PRIVATE_PROJECT = '5c1f7a3e9b1d2c0012340002';
 const UPDATE_ID = '5c1f7a3e9b1d2c0012350001';
 const PUBLIC_DOC = '5c1f7a3e9b1d2c0012360001';
 const PRIVATE_DOC = '5c1f7a3e9b1d2c0012360002';
+const PUBLIC_READ = ['public', 'staff', 'sysadmin'];
+const projectParent = (id, eagleId, read = PUBLIC_READ) => ({ id, kind: 'project', read, doc: { id, eagleId, read } });
+// Projects with an Eagle id, by both ids. SHARED_EAGLE is a notification's id too, and names the notification.
+const LINKED_EAGLE = '5c1f7a3e9b1d2c0012340003';
+const TWIN = `eagle-${LINKED_EAGLE}`;
+const SHARED_EAGLE ='5c1f7a3e9b1d2c0012340004';
+const SEALED_EAGLE = '5c1f7a3e9b1d2c0012340005';
 const PARENTS = {
-  [PUBLIC_PROJECT]: { id: 'p-public', kind: 'project', read: ['public', 'staff', 'sysadmin'] },
-  [PRIVATE_PROJECT]: { id: 'p-private', kind: 'project', read: ['staff', 'sysadmin'] }
+  [PUBLIC_PROJECT]: { id: 'p-public', kind: 'project', read: PUBLIC_READ },
+  [PRIVATE_PROJECT]: { id: 'p-private', kind: 'project', read: ['staff', 'sysadmin'] },
+  207: projectParent('207', null),
+  208: projectParent('208', LINKED_EAGLE),
+  [LINKED_EAGLE]: projectParent('208', LINKED_EAGLE),
+  [TWIN]: projectParent(TWIN, LINKED_EAGLE),
+  209: projectParent('209', SHARED_EAGLE),
+  [SHARED_EAGLE]: { id: SHARED_EAGLE, kind: 'notification', read: PUBLIC_READ, doc: { id: SHARED_EAGLE, read: PUBLIC_READ } },
+  210: projectParent('210', SEALED_EAGLE, ['staff', 'sysadmin']),
+  [SEALED_EAGLE]: projectParent('210', SEALED_EAGLE, ['staff', 'sysadmin'])
 };
 const OWN_IMAGE = '5c1f7a3e9b1d2c0012370001';
 // An upload from the Update form under PUBLIC_PROJECT's DEMI id (PARENTS above).
@@ -55,7 +70,11 @@ function fakeStore(t, stored = STORED) {
   const store = { written: [] };
   t.mock.method(updates, 'getById', async (access, id) => stored && id === stored.id ? { ...stored } : null);
   t.mock.method(updates, 'upsert', async (row) => { store.written.push(row); return { ...row, _etag: 'e2' }; });
-  t.mock.method(updateParent, 'readParent', async (eagleId) => PARENTS[eagleId] ? { ...PARENTS[eagleId] } : null);
+  t.mock.method(updateParent, 'readParent', async (parentId) => {
+    // As the Cosmos client does for an id it cannot address.
+    if (/[/\\#]/.test(parentId)) throw new Error('Illegal characters cannot be used in Resource ID');
+    return PARENTS[parentId] ? { ...PARENTS[parentId] } : null;
+  });
   t.mock.method(documents, 'listByIdsUnscoped', async (access, ids) =>
     ids.filter(id => id === PUBLIC_DOC).map(id => ({ id })));
   return store;
@@ -70,6 +89,7 @@ async function audited(fn) {
 }
 
 const TAKEOVER_LINE = '[Update] DEMI write took over an Eagle update';
+const REKEYED_LINE = '[Update] update moved to its project\'s Eagle id';
 
 const createBody = (fields = {}) => ({ projectId: PUBLIC_PROJECT, headline: 'Open house', ...fields });
 
@@ -151,12 +171,91 @@ test('update domain', async (t) => {
     assert.ok(!store.written[0].read.includes('public'));
   });
 
-  await t.test('create under a project DEMI does not hold is a 400 on projectId', async (t) => {
+  await t.test('an unknown id, a number, a text over 200 characters or one Cosmos cannot address is refused', async (t) => {
     const store = fakeStore(t, null);
-    const result = await update.create(STAFF, createBody({ projectId: '5c1f7a3e9b1d2c00123400ff' }));
-    assert.strictEqual(result.status, 'invalid');
-    assert.ok(result.fields.projectId);
+    const given = ['5c1f7a3e9b1d2c00123400ff', '999', 207, '2'.repeat(201), '20/7', '20\\7', '20#7'];
+    const results = await Promise.all(given.map(projectId => update.create(STAFF, createBody({ projectId }))));
+    const unknown = 'must name a project or notification';
+    assert.deepStrictEqual(results.map(result => result.fields?.projectId),
+      [unknown, unknown, 'must be a string', 'must be at most 200 characters', unknown, unknown, unknown]);
     assert.strictEqual(store.written.length, 0);
+  });
+
+  await t.test('an empty or blank projectId is stored as null', async (t) => {
+    const store = fakeStore(t, null);
+    await update.create(STAFF, createBody({ projectId: '' }));
+    await update.create(STAFF, createBody({ projectId: '  ' }));
+    assert.deepStrictEqual(store.written.map(row => row.projectId), [null, null]);
+  });
+
+  await t.test('create under the DEMI id of a project with no Eagle id is stored under that id', async (t) => {
+    const store = fakeStore(t, null);
+    const result = await update.create(STAFF, createBody({ projectId: '207' }));
+    assert.strictEqual(result.status, 'ok', JSON.stringify(result));
+    assert.strictEqual(store.written[0].projectId, '207');
+  });
+
+  await t.test('create under the DEMI id of a project with an Eagle id is stored under the Eagle id', async (t) => {
+    const store = fakeStore(t, null);
+    const result = await update.create(STAFF, createBody({ projectId: '208' }));
+    assert.strictEqual(result.status, 'ok', JSON.stringify(result));
+    assert.strictEqual(store.written[0].projectId, LINKED_EAGLE);
+  });
+
+  await t.test('a move to the DEMI id of a project with an Eagle id is stored under the Eagle id', async (t) => {
+    const store = fakeStore(t, DRAFT);
+    const result = await update.update(STAFF, UPDATE_ID, { projectId: '208' });
+    assert.strictEqual(result.status, 'ok', JSON.stringify(result));
+    assert.strictEqual(store.written[0].projectId, LINKED_EAGLE);
+  });
+
+  await t.test('an edit that names no project moves the post to the Eagle id its project got since, logged once', async (t) => {
+    const store = fakeStore(t, { ...DRAFT, projectId: '208' });
+    const info = t.mock.method(logger, 'info', () => {});
+    const result = await update.update(STAFF, UPDATE_ID, { status: 'published' });
+    assert.strictEqual(result.status, 'ok', JSON.stringify(result));
+    assert.strictEqual(store.written[0].projectId, LINKED_EAGLE);
+    assert.deepStrictEqual(info.mock.calls.map(c => c.arguments).filter(([msg]) => msg === REKEYED_LINE),
+      [[REKEYED_LINE, { id: UPDATE_ID, from: '208', to: LINKED_EAGLE }]]);
+  });
+
+  await t.test('a post keeps the DEMI id when a notification holds its project\'s Eagle id too', async (t) => {
+    const store = fakeStore(t, { ...DRAFT, projectId: '209' });
+    await update.create(STAFF, createBody({ projectId: '209' }));
+    await update.update(STAFF, UPDATE_ID, { headline: 'x' });
+    assert.deepStrictEqual(store.written.map(row => row.projectId), ['209', '209']);
+  });
+
+  await t.test('a post under an Eagle-only row keeps that id when another project row answers the Eagle id', async (t) => {
+    const store = fakeStore(t, null);
+    const result = await update.create(STAFF, createBody({ projectId: TWIN }));
+    assert.strictEqual(result.status, 'ok', JSON.stringify(result));
+    assert.strictEqual(store.written[0].projectId, TWIN);
+  });
+
+  await t.test('an edit of a post whose parent DEMI does not hold keeps its projectId', async (t) => {
+    const store = fakeStore(t, { ...DRAFT, projectId: '999' });
+    const result = await update.update(STAFF, UPDATE_ID, { headline: 'x' });
+    assert.strictEqual(result.status, 'ok', JSON.stringify(result));
+    assert.strictEqual(store.written[0].projectId, '999');
+  });
+
+  await t.test('an edit that names no project keeps the project another save moved the post to meanwhile', async (t) => {
+    const store = fakeStore(t, { ...DRAFT, projectId: '208' });
+    updates.getById.mock.mockImplementation(async () => ({ ...DRAFT, projectId: '207', _etag: 'e9' }));
+    updates.getById.mock.mockImplementationOnce(async () => ({ ...DRAFT, projectId: '208' }));
+    updates.upsert.mock.mockImplementationOnce(async () => { throw Object.assign(new Error('etag moved'), { code: 412 }); });
+    const result = await update.update(STAFF, UPDATE_ID, { headline: 'x' });
+    assert.strictEqual(result.status, 'ok', JSON.stringify(result));
+    assert.strictEqual(store.written[0].projectId, '207');
+  });
+
+  await t.test('create published by the DEMI id of a private project is not public', async (t) => {
+    const store = fakeStore(t, null);
+    const result = await update.create(STAFF, createBody({ projectId: '210', status: 'published' }));
+    assert.strictEqual(result.status, 'ok', JSON.stringify(result));
+    assert.strictEqual(store.written[0].isPublished, false);
+    assert.ok(!store.written[0].read.includes('public'));
   });
 
   await t.test('markup in shortHeadline is refused', async (t) => {

@@ -27,6 +27,7 @@ const { readForLevel } = require('../../../src/helpers/access-sql');
 const {
   mockRes, STAFF, PROJECT_EAGLE_ID, PUBLIC_ACL, PRIVATE_ACL, storedEagleProject
 } = require('../../helpers/eagle-mirror-fixtures');
+const { writeRaceStore, projectRow, PUBLIC, OWN_PUBLIC } = require('../../helpers/engagement-race-store');
 
 const ETAG_READ = '"0x8DC1"';
 const ETAG_LANDED = '"0x8DC2"';
@@ -127,4 +128,24 @@ test('the owed-cascade marker lands on a row that moved since the write', async 
 
   assert.ok(failure);
   assert.deepStrictEqual(etags, [ETAG_READ, ETAG_LANDED], 'owing a cascade is never wrong, so the 412 is retried once');
+});
+
+test('a post under the project\'s DEMI id closes and reopens with it', async (t) => {
+  t.afterEach(() => t.mock.restoreAll());
+
+  for (const [named, over] of [['with no Eagle id', {}], ['given an Eagle id since', { eagleId: PROJECT_EAGLE_ID }]]) {
+    await t.test(`project ${named}`, async (t) => {
+      const store = writeRaceStore(t, [projectRow(PUBLIC, over), {
+        container: 'updates', id: 'u1', projectId: '207', sourceSystem: 'demi', status: 'published',
+        read: OWN_PUBLIC, isPublished: true, sources: { demi: { read: OWN_PUBLIC, status: 'published' } }
+      }]);
+
+      await store.setProject(PRIVATE_ACL);
+      assert.strictEqual(store.row('updates', 'u1').isPublished, false);
+      assert.ok(!store.row('updates', 'u1').read.includes('public'));
+
+      await store.setProject(PUBLIC);
+      assert.strictEqual(store.row('updates', 'u1').isPublished, true);
+    });
+  }
 });

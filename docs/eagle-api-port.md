@@ -183,12 +183,14 @@ Each ported route's entry also carries a role column, which the test checks agai
 - Each notification call carries the row's level as `?publish=`, which eagle-api reads on the POST and the PUT, so no publish call follows.
 - A row with no `eagleId`, or one Eagle lacks, is POSTed only when `SYNC_OUT_EAGLE_NATIVE_ENABLED` is `true`. Until then the send answers `held`.
 - The update consumer PUTs a row that holds an `eagleId` to `/recentActivity/<id>`. An unknown Update answers 404, which leads to a POST of the same id. eagle-api sets the level from `status`, so no publish call follows.
-- The update body names its parent, `pcp`, `projectNotification`, images and attachments by their `eagleId`. A project parent is stored under its Eagle id already, so it is sent as stored.
-- A named DEMI or ENGAGE record that sync-out has not sent, or a document still in the intake scan, holds the Update. The warn line `held:` names it, and the version stays owed.
-- When that document, notification or comment period is sent, the engine queues the Updates held on it (`queueHeldOn` in `src/sync-out/index.js`). Otherwise the pending hook lists them and `--repair` queues them.
+- The update body names its parent, `pcp`, `projectNotification`, images and attachments by their `eagleId`.
+- An Update is stored under its project's Eagle id, or under the DEMI id when the project had none at the last save. A DEMI id is never sent: the consumer looks up the project's `eagleId` and sends that.
+- A named DEMI or ENGAGE record that sync-out has not sent, or a document still in the intake scan, holds the Update. So does any project with no Eagle id. The warn line `held:` names it, and the version stays owed.
+- When that project, document, notification or comment period is sent, the engine queues the Updates held on it (`queueHeldOn` in `src/sync-out/index.js`). Otherwise the pending hook lists them and `--repair` queues them.
 - That wake-up skips a stray Update and one whose send failed at its current version. Only a new write or `--repair` sends those again.
-- So the update kind needs the document and notification kinds on as well (`SYNC_OUT_EAGLE_DOCUMENT_ENABLED`, `SYNC_OUT_EAGLE_NOTIFICATION_ENABLED`). With either off, an Update that names a DEMI record of that kind stays held.
-- Some named records fail the send before any call, with the error line `not sent:` naming them. These are a record DEMI does not hold, one deleted in DEMI, ENGAGE or Eagle, a document the intake scan rejected, and an Eagle-owned record with no `eagleId`. The engine retries twice more, then moves the message to the poison queue.
+- A project that gets its Eagle id from Track or a staff edit is not sent, so it queues nothing. An Update held on it goes with its next save or `--repair`.
+- So the update kind needs the project, document and notification kinds on as well (`SYNC_OUT_EAGLE_PROJECT_ENABLED`, `SYNC_OUT_EAGLE_DOCUMENT_ENABLED`, `SYNC_OUT_EAGLE_NOTIFICATION_ENABLED`). With one off, an Update that names a DEMI record of that kind stays held.
+- Some named records fail the send before any call, with the error line `not sent:` naming them. These are a record DEMI does not hold, one deleted in DEMI, ENGAGE or Eagle, a document the intake scan rejected, or an Eagle-owned non-project with no `eagleId`. The engine retries twice more, then moves the message to the poison queue.
 - An Update archived before Eagle held it is not sent.
 - eagle-api stores every new Update unpinned, so a pinned Update's create ends with a PUT.
 - Every Update write in `domain/updates.js` (create, edit, archive) calls `enqueueQuietly` once it lands, before the image publish and release that follow it.

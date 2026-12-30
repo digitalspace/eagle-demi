@@ -34,15 +34,16 @@ function parseArgs(argv) {
 const append = (map, key, value) => map.set(key, [...(map.get(key) || []), value]);
 
 // Public updates by the DEMI id of a closed parent, as `update-parent:readParent` picks it: a notification
-// owns its id (skipped), otherwise `pickByEagleId`, so a twin's updates follow its Track row.
+// owns its id (skipped), then `pickByEagleId`, so a twin's updates follow its Track row, then the DEMI id.
 function closedUpdateParents(updateRows, projectRows, notificationIds) {
   const byEagleId = groupByEagleId(projectRows);
+  const byId = new Map(projectRows.map(row => [String(row.id), row]));
   const flagged = new Map();
   for (const row of updateRows) {
     if (!row.projectId || !isPublic(row.read)) continue;
-    const eagleId = String(row.projectId);
-    if (notificationIds.has(eagleId)) continue;
-    const parent = projects.pickByEagleId(byEagleId.get(eagleId), eagleId);
+    const parentId = String(row.projectId);
+    if (notificationIds.has(parentId)) continue;
+    const parent = projects.pickByEagleId(byEagleId.get(parentId), parentId) || byId.get(parentId);
     if (parent && !isPublic(parent.read)) append(flagged, String(parent.id), String(row.id));
   }
   return flagged;

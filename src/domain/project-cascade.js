@@ -85,10 +85,10 @@ async function cascadeEngagementVisibility(projectId, read) {
   }
 }
 
-/** The project's Updates, keyed by the EAGLE id (`updates.projectId`); an error message the caller must 500 with, or null. */
+/** The project's Updates, filed under its Eagle id or its DEMI id; an error message the caller must 500 with, or null. */
 async function cascadeUpdateVisibility(projectId, eagleId, read) {
   try {
-    const cascade = await updateAcl.setAclForProject(eagleId, read);
+    const cascade = await updateAcl.setAclForProject(eagleId, read, projectId);
     if (cascade.failed > 0) {
       logger.error('[Project Controller] update ACL cascade partially failed', {
         projectId, eagleId, succeeded: cascade.succeeded, failed: cascade.failed

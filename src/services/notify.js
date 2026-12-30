@@ -7,6 +7,7 @@
 
 const config = require('../config');
 const { logger } = require('../utils/logger');
+const { EAGLE_OBJECT_ID } = require('../repositories/projects');
 const { decodeEntities, plainTextOf, replaceTags, withoutControls } = require('../helpers/html-entities');
 
 const TIMEOUT_MS = 10000;
@@ -51,7 +52,8 @@ function urlFor(item) {
 function eventFor(item) {
   return {
     kind: 'project-updated',
-    serviceName: item.projectId ? `project:${item.projectId}` : 'eao:updates',
+    // eagle-notify refuses a project topic that is not an Eagle id, and nobody can subscribe under a DEMI id.
+    serviceName: EAGLE_OBJECT_ID.test(String(item.projectId)) ? `project:${item.projectId}` : 'eao:updates',
     title: withoutControls(item.headline),
     idempotencyKey: item.id
   };

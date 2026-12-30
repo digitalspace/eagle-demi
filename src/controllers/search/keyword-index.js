@@ -21,8 +21,8 @@ const KEYWORD_INDEX_DATASETS = {
     // `?top=true` (the home strip, ordered by pinned-ness) and `and[_id]` (a point read) stay Cosmos
     // reads whatever else the caller sent.
     cosmosOnly: (query) => String(query.top) === 'true' || filterValue(query, '_id') !== null,
-    // `updates.projectId` holds the EAGLE id, so filter on the UNTRANSLATED ids, flattened onto
-    // `project`, the one form `buildFilter` applies.
+    // The ids as given, for the reason in `RecentActivity` (datasets.js), flattened onto `project`,
+    // the one form `buildFilter` applies.
     indexQuery: (query) => eagleQuery.withProjectIds(query, eagleQuery.projectIdsFrom(query)),
     acl: updatesIndexAcl,
     rows: async (access, ids) => {

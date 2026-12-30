@@ -2,7 +2,7 @@
 
 /**
  * `GET /updates`, `/updates/feed`, `/updates/:id`: below staff sees published rows only. `projectId`
- * holds the EAGLE project id, and `project=` filters on it as stored.
+ * holds the project's Eagle id, or its DEMI id when it had none; `project=` takes either and matches both.
  */
 
 const updates = require('../../repositories/updates');
@@ -11,7 +11,8 @@ const notifications = require('../../repositories/notifications');
 const { listHandler, getHandler, NO_STORE } = require('../nosql/mirror-reads');
 const { indexedKind, INDEX_MAPS } = require('../../search/native-index');
 const { resolveAccess } = require('../../helpers/access-sql');
-const { withProjectNames } = require('../../helpers/native-query');
+const { nativeCriteria, withProjectNames } = require('../../helpers/native-query');
+const { projectsNamed, withOtherIds } = require('../../helpers/update-parent');
 const { assertFilterable } = require('../../repositories/_sql');
 const { redactAllForAccess } = require('../../vis/redact');
 const { serverError } = require('../../helpers/response');
@@ -24,8 +25,8 @@ const FEED_MAX_ROWS = 20;
 const idsOf = (rows, field) => [...new Set(rows.map(row => row && row[field]).filter(Boolean).map(String))];
 
 /**
- * `projectName`, `projectEagleId` (by Eagle id, as an update carries it) and `notificationName`, each
- * as this caller may see its source; a source the caller cannot read adds nothing.
+ * `projectName`, `projectEagleId` and `notificationName`, each as this caller may see its source; a
+ * source the caller cannot read adds nothing.
  */
 async function updateParentJoin(access, rows) {
   // A stored `notificationName` is the update's own field and is kept, so a read never rewrites it.
@@ -35,12 +36,10 @@ async function updateParentJoin(access, rows) {
   if (projectIds.length === 0 && notificationIds.length === 0) return rows;
 
   // Whole rows, not the id-and-name label: the redactor needs each row's `vis` to honour a dial on `name`.
-  const [parentRows, notificationRows] = await Promise.all([
-    projectIds.length ? projects.listByEagleIds(access, projectIds) : [],
+  const [parents, notificationRows] = await Promise.all([
+    projectsNamed(access, projectIds),
     notificationIds.length ? notifications.listByIds(access, notificationIds, { full: true }) : []
   ]);
-  const parents = new Map(redactAllForAccess('projects', parentRows, access)
-    .map(parent => [String(parent.eagleId), parent]));
   const names = new Map(redactAllForAccess('notifications', notificationRows, access)
     .filter(notification => notification.name !== undefined)
     .map(notification => [String(notification.id), notification.name]));
@@ -50,9 +49,31 @@ async function updateParentJoin(access, rows) {
   });
 }
 
+const indexed = indexedKind({ index: 'activities', store: updates.nativeRepository });
+
+// One widened query per request: list and count then hand `indexed` the same `parsed`, which its shared read is keyed on.
+const widened = new WeakMap();
+async function widen(access, parsed) {
+  const filters = { ...parsed.filters, projectId: await withOtherIds(access, parsed.filters.projectId) };
+  const query = { ...parsed, filters };
+  return { parsed: query, criteria: nativeCriteria(SPEC, query, access).criteria };
+}
+
+/** `args` with `project=` matching updates stored under either id of the project. */
+async function byEitherId(access, args) {
+  const { parsed } = args;
+  if (!parsed?.filters?.projectId) return args;
+  if (!widened.has(parsed)) widened.set(parsed, widen(access, parsed));
+  return { ...args, ...await widened.get(parsed) };
+}
+
 const SPEC = Object.freeze({
   entity: 'updates',
-  repository: indexedKind({ index: 'activities', store: updates.nativeRepository }),
+  repository: Object.freeze({
+    ...indexed,
+    list: async (access, args) => indexed.list(access, await byEitherId(access, args)),
+    count: async (access, args) => indexed.count(access, await byEitherId(access, args))
+  }),
   sortKeys: updates.SORTABLE,
   filters: ['projectId', 'type'],
   aliases: { project: 'projectId' },

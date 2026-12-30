@@ -59,6 +59,21 @@ test('GET /search?dataset=RecentActivity&and[_id]', async (t) => {
     assert.strictEqual(body[0].searchResults[0].project.location, 'Merritt, BC');
   });
 
+  for (const [what, eagleId, expected] of [
+    ['with an Eagle id', PROJECT_ROW.eagleId, PROJECT_ROW.eagleId], ['with no Eagle id', undefined, '207']
+  ]) {
+    await t.test(`an update stored under the DEMI id of a project ${what} carries the project`, async () => {
+      stubCosmos(t, {
+        ...rowsFor([{ ...NEWS, projectId: '207' }]), projects: [{ ...PROJECT_ROW, eagleId, address: 'Merritt, BC' }]
+      });
+
+      const { body } = await get(`/api/search?dataset=RecentActivity&and%5B_id%5D=${UPDATE_ID}`);
+
+      assert.deepStrictEqual(body[0].searchResults[0].project,
+        { _id: expected, name: PROJECT_ROW.name, location: 'Merritt, BC' });
+    });
+  }
+
   await t.test('the Updates fields reach a public caller', async () => {
     const fields = {
       category: 'Engagement',
@@ -463,7 +478,7 @@ test('GET /search?dataset=RecentActivity — the parent gates its updates', asyn
 
     await get('/api/search?dataset=RecentActivity&keywords=application');
 
-    assert.ok(sent.filter.includes(`not search.in(projectId, '${HIDDEN_EAGLE_ID}', ',')`), sent.filter);
+    assert.ok(sent.filter.includes(`not search.in(projectId, '${HIDDEN_EAGLE_ID},208', ',')`), sent.filter);
   });
 
   await t.test('a quote in a hidden parent id is escaped, not able to close the filter literal', async () => {
@@ -475,6 +490,6 @@ test('GET /search?dataset=RecentActivity — the parent gates its updates', asyn
 
     await get('/api/search?dataset=RecentActivity&keywords=application');
 
-    assert.ok(sent.filter.includes("not search.in(projectId, 'x'') or true or (''', ',')"), sent.filter);
+    assert.ok(sent.filter.includes("not search.in(projectId, 'x'') or true or ('',209', ',')"), sent.filter);
   });
 });

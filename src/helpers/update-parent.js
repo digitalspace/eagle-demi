@@ -7,25 +7,63 @@
 
 const projects = require('../repositories/projects');
 const notifications = require('../repositories/notifications');
+const { groupByEagleId } = require('../repositories/project-links');
+const { redactForAccess } = require('../vis/redact');
 const { pickParent } = require('./parent-admit');
 const { levelOfRead, capRead, isDemiSeal, noLadderToken } = require('./access-sql');
 const { eagleBaseAcl } = require('../seed/transform');
 
-// The DEMI parent of an Eagle id, `{id, read, kind, name, doc}` or null. Both rows read unfiltered: a private
-// or sealed parent must still cap its Update, and systemAccess cannot see a sealed row.
-async function readParent(eagleId, { sentNotifications = false } = {}) {
-  if (!eagleId) return null;
-  const [project, notificationRow] = await Promise.all([
-    projects.readByEagleId(eagleId),
-    notifications.readForWrite(String(eagleId))
+/** True for an id of Eagle's shape, which no DEMI project id has. */
+const isEagleShaped = id => projects.EAGLE_OBJECT_ID.test(String(id));
+
+// The parent `updates.projectId` names, `{id, read, kind, name, doc}` or null: a notification, else a project by Eagle
+// id, else by DEMI id. Read unfiltered: a private or sealed parent must still cap its Update.
+async function readParent(parentId, { sentNotifications = false } = {}) {
+  if (!parentId) return null;
+  const [byEagleId, notificationRow] = await Promise.all([
+    projects.readByEagleId(parentId),
+    notifications.readForWrite(String(parentId))
   ]);
   // For a read gate only: a push would store a cap that nothing widens again, and announce would email subscribers.
   const bySentId = sentNotifications && !notificationRow;
-  const notification = bySentId ? await notifications.readForWriteByEagleId(eagleId) : notificationRow;
+  const notification = bySentId ? await notifications.readForWriteByEagleId(parentId) : notificationRow;
+  const byDemiId = !byEagleId && !notification && !isEagleShaped(parentId);
+  const project = byDemiId ? await projects.readForWrite(parentId) : byEagleId;
   const parent = pickParent(project, notification);
   if (!parent) return null;
   const doc = parent.kind === 'notification' ? notification : project;
   return { ...parent, name: doc.name || null, doc };
+}
+
+/**
+ * The projects `parentIds` name, by Eagle id or DEMI id, as this caller may see them, redacted and keyed by the id
+ * given. One it cannot read, or whose Eagle id is hidden from it when named by that id, is absent.
+ */
+async function projectsNamed(access, parentIds) {
+  const demiIds = parentIds.filter(id => !isEagleShaped(id));
+  const [byEagleId, byDemiId] = await Promise.all([
+    parentIds.length ? projects.listByEagleIds(access, parentIds) : [],
+    demiIds.length ? projects.listRowsByIds(access, demiIds) : []
+  ]);
+  const named = new Map(byDemiId.map(row => [String(row.id), redactForAccess('projects', row, access)]));
+  for (const [eagleId, rows] of groupByEagleId(byEagleId)) {
+    const project = redactForAccess('projects', projects.pickByEagleId(rows, eagleId), access);
+    if (project.eagleId !== undefined) named.set(eagleId, project);
+  }
+  return named;
+}
+
+/**
+ * `parentIds` plus the other id of each project they name. A project the caller cannot read adds nothing, nor does one
+ * whose Eagle id is a notification's: the notification owns the Updates under that id.
+ */
+async function withOtherIds(access, parentIds) {
+  const named = [...(await projectsNamed(access, parentIds)).values()];
+  const others = await Promise.all(named.map(async ({ id, eagleId }) => {
+    if (!eagleId || await notifications.readForWrite(String(eagleId))) return [];
+    return [id, eagleId].filter(Boolean).map(String);
+  }));
+  return [...new Set([...parentIds, ...others.flat()])];
 }
 
 /**
@@ -94,4 +132,4 @@ function isPublicParent(parent) {
   return Boolean(parent) && Array.isArray(parent.read) && parent.read.includes('public');
 }
 
-module.exports = { readParent, ownRead, readUnder, hasNoRead, inheritsParentRead, updateRead, isPublicParent };
+module.exports = { readParent, projectsNamed, withOtherIds, ownRead, readUnder, hasNoRead, inheritsParentRead, updateRead, isPublicParent };

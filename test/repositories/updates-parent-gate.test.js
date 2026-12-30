@@ -15,6 +15,7 @@ const updates = require('../../src/repositories/updates');
 const notifications = require('../../src/repositories/notifications');
 const { resolveAccess } = require('../../src/helpers/access-sql');
 const { setAclForProject } = require('../../src/helpers/update-acl');
+const { updatesIndexAcl } = require('../../src/search/native-index');
 const notificationController = require('../../src/controllers/nosql/notification');
 const { parentProject, parentNotification } = require('../helpers/update-parents');
 
@@ -39,8 +40,8 @@ test('the list gate caches parent rows per process', async (t) => {
   await t.test('a second request, from another caller, reads no parent again', async () => {
     const seen = scans(t, { projects: [{ id: '208', eagleId: 'e-private', read: PRIVATE }] });
 
-    assert.deepStrictEqual(await updates.hiddenParentIds(anonymous()), ['e-private']);
-    assert.deepStrictEqual(await updates.hiddenParentIds(resolveAccess({})), ['e-private']);
+    assert.deepStrictEqual(await updates.hiddenParentIds(anonymous()), ['e-private', '208']);
+    assert.deepStrictEqual(await updates.hiddenParentIds(resolveAccess({})), ['e-private', '208']);
 
     assert.deepStrictEqual(seen, { projects: 1, notifications: 1 });
   });
@@ -62,7 +63,7 @@ test('the list gate caches parent rows per process', async (t) => {
   await t.test('a project cascade drops the cache, so a publish shows at once', async () => {
     const store = { projects: [{ id: '208', eagleId: 'e-proj', read: PRIVATE }] };
     scans(t, store);
-    assert.deepStrictEqual(await updates.hiddenParentIds(anonymous()), ['e-proj']);
+    assert.deepStrictEqual(await updates.hiddenParentIds(anonymous()), ['e-proj', '208']);
 
     store.projects = [{ id: '208', eagleId: 'e-proj', read: PUBLIC }];
     parentNotification(t, null);
@@ -85,19 +86,13 @@ test('the list gate caches parent rows per process', async (t) => {
     assert.deepStrictEqual(await updates.hiddenParentIds(anonymous()), ['e-note']);
   });
 
-  await t.test('a hidden project with no Eagle id adds no id: Updates hold Eagle ids', async () => {
-    scans(t, { projects: [{ id: '300', read: PRIVATE }, { id: '301', eagleId: null, read: PRIVATE }] });
-
-    assert.deepStrictEqual(await updates.hiddenParentIds(anonymous()), []);
-  });
-
-  await t.test('a public DEMI-created notification wins its Eagle id over a private project carrying it', async () => {
+  await t.test('a public DEMI-created notification wins its Eagle id over a private project, which keeps its DEMI id hidden', async () => {
     scans(t, {
       projects: [{ id: '353', eagleId: 'e-note', read: PRIVATE }],
       notifications: [{ id: 'n-1', eagleId: 'e-note', read: PUBLIC }]
     });
 
-    assert.deepStrictEqual(await updates.hiddenParentIds(anonymous()), []);
+    assert.deepStrictEqual(await updates.hiddenParentIds(anonymous()), ['353']);
   });
 
   await t.test('a closed notification does not hide the Eagle id a public one is stored under', async () => {
@@ -164,5 +159,90 @@ test('a point read checks its own parent, not the scan', async (t) => {
     parentNotification(t, null);
 
     assert.strictEqual((await updates.getById(anonymous(), 'u1')).id, 'u1');
+  });
+});
+
+const SEALED = ['compliance'];
+const TEAM = ['sysadmin', 'team'];
+const memberOf = (id) => resolveAccess({ user: { realm_access: { roles: [`project:${id}`] } } });
+
+/** Serve `projects` and `posts`; the updates query applies the parent gate's one parameter. */
+function served(t, projects, posts) {
+  const valuesOf = (spec, prefix) => spec.parameters.filter(p => p.name.startsWith(prefix)).map(p => p.value);
+  const rowsOf = {
+    projects(spec) {
+      if (/@eagleId/.test(spec.query)) return projects.filter(p => valuesOf(spec, '@eagleId').includes(p.eagleId));
+      return /@pid0/.test(spec.query) ? projects.filter(p => valuesOf(spec, '@pid').includes(p.id)) : projects;
+    },
+    updates(spec) {
+      if (!spec.query.includes('NOT ARRAY_CONTAINS(@hiddenParents, c.projectId)')) return posts;
+      const [hidden] = valuesOf(spec, '@hiddenParents');
+      return posts.filter(p => !hidden.includes(p.projectId));
+    }
+  };
+  t.mock.method(cosmos, 'query', async (container, spec) => ({ items: rowsOf[container] ? rowsOf[container](spec) : [], requestCharge: 0 }));
+  t.mock.method(cosmos, 'readItem', async (container, id) => (container === 'updates' && posts.find(p => p.id === id)) || null);
+}
+
+/** Post ids by surface: `GET /updates`, the feed's strip, and the index filter's hidden-parent term. */
+async function shown(access, posts) {
+  const idsOf = rows => [...new Set(rows.map(row => row.id))];
+  const { filter } = await updatesIndexAcl(access);
+  const hidden = /not search\.in\(projectId, '([^']*)', ','\)/.exec(filter)?.[1].split(',') || [];
+  return {
+    list: idsOf(await updates.nativeRepository.list(access, { criteria: [], pageNum: 0, pageSize: 10 })),
+    feed: idsOf(await updates.listTop(access)),
+    index: idsOf(posts.filter(p => !hidden.includes(p.projectId)))
+  };
+}
+
+test('a public post stored under its project\'s DEMI id', async (t) => {
+  t.beforeEach(() => updates.forgetParents());
+  t.afterEach(() => t.mock.restoreAll());
+
+  // Its own read is still public: the gate alone must hide it.
+  const posts = [
+    { id: 'u-own', projectId: '300', read: PUBLIC },
+    { id: 'u-other', projectId: '301', read: PUBLIC }
+  ];
+  const everywhere = ids => ({ list: ids, feed: ids, index: ids });
+
+  for (const [named, eagleId] of [['with no Eagle id', undefined], ['given an Eagle id since', 'e-300']]) {
+    for (const [state, read, expected] of [
+      ['unpublished', PRIVATE, ['u-other']],
+      ['sealed', SEALED, ['u-other']],
+      ['published', PUBLIC, ['u-own', 'u-other']]
+    ]) {
+      await t.test(`${state} project ${named}: ${expected.join(' and ')} shown`, async () => {
+        served(t, [{ id: '300', eagleId, read }, { id: '301', read: PUBLIC }], posts);
+
+        assert.deepStrictEqual(await shown(anonymous(), posts), everywhere(expected));
+      });
+    }
+  }
+});
+
+test('a team-level post under a DEMI id is its own team\'s', async (t) => {
+  t.beforeEach(() => updates.forgetParents());
+  t.afterEach(() => t.mock.restoreAll());
+
+  const posts = [{ id: 'u-team', projectId: '300', read: TEAM }];
+  const projects = [{ id: '300', read: TEAM }, { id: '301', read: TEAM }];
+
+  await t.test('a member of the project sees it, in the point read, the list and the index', async () => {
+    served(t, projects, posts);
+
+    assert.strictEqual((await updates.getById(memberOf('300'), 'u-team'))?.id, 'u-team');
+    assert.deepStrictEqual((await shown(memberOf('300'), posts)).list, ['u-team']);
+    assert.match((await updatesIndexAcl(memberOf('300'))).filter, /r eq 'team'\) and search\.in\(projectId, '300', ','\)/);
+  });
+
+  await t.test('nobody else does', async () => {
+    served(t, projects, posts);
+
+    for (const other of [memberOf('301'), anonymous()]) {
+      assert.strictEqual(await updates.getById(other, 'u-team'), null);
+      assert.deepStrictEqual(await shown(other, posts), { list: [], feed: [], index: [] });
+    }
   });
 });
