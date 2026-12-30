@@ -68,7 +68,10 @@ run_command() {
         conflict) echo "ERROR: (Conflict) Run command extension execution is in progress. Please wait for completion before invoking a run command." >&2; exit 1 ;;
         ?*) echo "ERROR: HTTPSConnectionPool(host='management.azure.com', port=443): Read timed out." >&2; exit 1 ;;
       esac
-      remote_reply "$scripts" ;;
+      echo "Enable succeeded:"
+      echo "[stdout]"
+      # The real call keeps the last 4096 bytes of stdout. A managed run's blob keeps all of it.
+      remote_stdout "$scripts" | tail -c 4096 ;;
     create)
       if [[ -n "\${AZ_CREATE_FAIL:-}" ]]; then
         echo "ERROR: (AuthorizationFailed) cannot write https://acct.blob.core.windows.net/devbox-run-output/x/stdout?sv=1&sig=FAKESIG" >&2
@@ -83,7 +86,7 @@ run_command() {
         cat "\${outuri#@}" > "\${state}/sas-seen"
         stat -c %a "\${outuri#@}" > "\${state}/sas-mode"
       fi
-      [[ -n "\${AZ_NO_BLOB:-}" ]] || remote_reply "$scripts" > "\${state}/blob-\${name}-stdout"
+      [[ -n "\${AZ_NO_BLOB:-}" ]] || remote_stdout "$scripts" >"\${state}/blob-\${name}-stdout"
       [[ -z "\${AZ_STDERR_TEXT:-}" ]] || echo "\${AZ_STDERR_TEXT}" > "\${state}/blob-\${name}-stderr" ;;
     delete)
       [[ -z "\${AZ_DELETE_SLEEP:-}" ]] || sleep "\${AZ_DELETE_SLEEP}"
@@ -152,10 +155,9 @@ indexer_transcript() {
   done
 }
 
-remote_reply() {
+remote_stdout() {
   local s="$1" name disp bad=0
-  echo "Enable succeeded:"
-  echo "[stdout]"
+  [[ "$s" != *"echo DEMI_START;"* ]] || echo "DEMI_START"
   for name in $(names_of "$s"); do
     # \`all\` is the script's label for "no --only"; the real tool still reports an index name.
     disp="$name"; [[ "$disp" != all ]] || disp=documents
@@ -166,6 +168,7 @@ remote_reply() {
         echo "ok \${disp}"; echo "DEMI_STEP \${name} 0"
       fi
     elif [[ "$s" == *"apply-search-definitions.js --live"* ]]; then
+      if [[ -n "\${AZ_LIVE_FAIL:-}" ]]; then echo "PUT refused"; echo "DEMI_STEP \${name} 1"; bad=1; continue; fi
       echo "applied 2 definition(s) to \${disp}."
       echo "DEMI_STEP \${name} 0"
     elif [[ "$s" == *"apply-search-definitions.js"* ]]; then
@@ -190,6 +193,8 @@ remote_reply() {
   if [[ "$s" == *"reset-and-run-indexers.js"* ]]; then indexer_transcript "$s"; fi
   # A one-off \`run\`: as many lines as asked for, and the exit code asked for.
   if [[ -n "\${AZ_RUN_LINES:-}" ]]; then seq 1 "\${AZ_RUN_LINES}"; bad="\${AZ_RUN_EXIT:-0}"; fi
+  # AZ_NOISY: part of a payload. The matching call prints over 4 KB after its real lines.
+  if [[ -n "\${AZ_NOISY:-}" && "$s" == *"\${AZ_NOISY}"* ]]; then seq 1 2000; fi
 
   [[ -n "\${AZ_NO_EXIT_LINE:-}" ]] || echo "DEMI_EXIT=\${bad}"
 }
@@ -344,7 +349,7 @@ function innerOf(payload) {
 /** Runs an unwrapped command here, in a temp dir standing in for the devbox checkout. */
 function runInner(inner) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'demi-checkout-'));
-  const res = spawnSync('bash', ['-c', inner.replace(/^cd \/opt\/eagle-demi /, `cd ${dir} `)], { encoding: 'utf8' });
+  const res = spawnSync('bash', ['-c', inner.replace('cd /opt/eagle-demi ',`cd ${dir} `)], { encoding: 'utf8' });
   fs.rmSync(dir, { recursive: true, force: true });
   return res;
 }

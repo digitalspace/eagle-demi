@@ -213,7 +213,7 @@ test('demi-devbox.sh', async (t) => {
     assert.ok(!ds.includes('demi-chunks-ds'), 'only the named data sources are written');
     // Without the pull, a data source added in this commit is missing from the devbox checkout,
     // since this step runs before the dry run that would refresh it.
-    assert.match(ds, /git pull --ff-only && \{ rm -rf \/tmp\/demi-ds/);
+    assert.match(ds, /git pull --ff-only --no-stat && \{ rm -rf \/tmp\/demi-ds/);
     assert.match(r.stdout, /pre-created data source\(s\): demi-updates-ds,demi-notifications-ds/);
     assert.strictEqual(deletes(r.calls).length, creates(r.calls).length, 'no grant left standing');
   });
@@ -371,7 +371,7 @@ test('demi-devbox.sh', async (t) => {
       const inner = innerOf(payload);
       const innerCheck = spawnSync('bash', ['-n', '-c', inner], { encoding: 'utf8' });
       assert.strictEqual(innerCheck.status, 0, `the command demi-run receives is not valid bash: ${innerCheck.stderr}\n${inner}`);
-      assert.match(inner, /^cd \/opt\/eagle-demi &&/, 'every command runs in the checkout');
+      assert.match(inner, /^echo DEMI_START; cd \/opt\/eagle-demi &&/, 'every command marks its start and runs in the checkout');
       assert.match(inner, /echo DEMI_EXIT=\$\?$/, 'every command must carry its exit code back');
     }
   });
@@ -961,20 +961,20 @@ test('demi-devbox.sh', async (t) => {
     const r = run(['run', '--', 'printf', '%s|', 'a', 'c d']);
     assert.strictEqual(r.status, 0, r.stderr);
     const ran = runInner(innerOf(r.payloads[0]));
-    assert.match(ran.stdout, /^a\|c d\|/);
+    assert.match(ran.stdout, /^DEMI_START\na\|c d\|/);
   });
 
   await t.test('run keeps a quote, a newline and a $ intact on the VM', () => {
     const r = run(['run', '--', 'printf', '%s|', "it's", 'a\nb', '$HOME']);
     assert.strictEqual(r.status, 0, r.stderr);
     const ran = runInner(innerOf(r.payloads[0]));
-    assert.ok(ran.stdout.startsWith("it's|a\nb|$HOME|"), ran.stdout + ran.stderr);
+    assert.ok(ran.stdout.startsWith("DEMI_START\nit's|a\nb|$HOME|"), ran.stdout + ran.stderr);
   });
 
   await t.test('a one-argument command keeps its trailing space', () => {
     // Stripped to `a\`, it would join the wrapper's closing brace onto the command line.
     const ran = runInner(innerOf(run(['run', '--', 'printf "%s|" a\\ ']).payloads[0]));
-    assert.match(ran.stdout, /^a \|DEMI_EXIT=0/, ran.stderr);
+    assert.match(ran.stdout, /^DEMI_START\na \|DEMI_EXIT=0/,ran.stderr);
   });
 
   await t.test('a trailing & or a # comment does not break the wrapper', () => {

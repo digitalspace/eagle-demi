@@ -209,11 +209,10 @@ preflight_rbac() {
 # ---------------------------------------------------------------------------------------------
 # Running a command on the devbox
 
-# run-command drops the remote exit code — `value[].message` is stdout and stderr, nothing else —
-# so every command carries its own status back in a line the caller greps for. The newlines keep a
-# trailing `&` or a `#` comment in the command from swallowing the closing brace.
+# run-command drops the remote exit code and all but the last 4 KB, so the output carries its own exit
+# and start lines. The newlines keep a trailing `&` or `#` comment from swallowing the closing brace.
 remote_script() {
-  printf 'cd %s && {\n%s\n}; echo DEMI_EXIT=$?' "$DEVBOX_CHECKOUT" "$1"
+  printf 'echo DEMI_START; cd %s && {\n%s\n}; echo DEMI_EXIT=$?' "$DEVBOX_CHECKOUT" "$1"
 }
 
 # The LAST DEMI_EXIT code on stdin, from ONE call's output. Never hand this the output of several
@@ -226,6 +225,19 @@ remote_script() {
 # operator reading the output, not for the verdict.
 remote_exit() { grep -o 'DEMI_EXIT=[0-9][0-9]*' | tail -1 | cut -d= -f2 || true; }
 remote_ok() { [[ "$(remote_exit <<<"$1")" == '0' ]]; }
+
+CUT_NOTE="the start of the output was cut, since run-command returns the last 4 KB; DEVBOX_RUN_MODE=managed${DEVBOX_RUNNER:+ with DEVBOX_RUNNER unset} returns all of it"
+# Output on stdin that ends but does not start. With no exit line it is lost, which callers handle.
+# LC_ALL=C: the cut can fall inside a multi-byte character.
+output_cut() { LC_ALL=C awk '/DEMI_START$/ { s = 1 } /DEMI_EXIT=[0-9]/ { e = 1 } END { exit !(e && !s) }'; }
+warn_cut() { if output_cut; then echo "demi-devbox: lines may be missing above: ${CUT_NOTE}" >&2; fi; }
+# The end of a failure message, when the reason may not be in the output shown.
+cut_hint() { if output_cut <<<"$1"; then printf '; the reason may be in the cut part: %s' "$CUT_NOTE"; fi; }
+# For a check whose verdict is in its lines: a lost `DIFFERS` line would read as a clean result.
+check_ok() {
+  if output_cut <<<"$1"; then echo "demi-devbox: this check proves nothing: ${CUT_NOTE}" >&2; return 1; fi
+  remote_ok "$1"
+}
 
 # Instance view to `power|agent|busy|failed|agent message`. Extensions and handlers both count.
 # Failed and NotReady ones are reported, never waited on: a stuck handler does not settle.
@@ -563,12 +575,15 @@ only_labels() {
   printf '%s' "$out"
 }
 
+# Without `--no-stat` a big pull lists every file it brought, which alone fills the 4 KB.
+DEVBOX_PULL='git pull --ff-only --no-stat'
+
 # One payload for every `--only` name. A call per index used to be most of an apply's wall time:
 # each `az vm run-command invoke` is a 20-45 s ARM long poll whatever it carries.
 multi_only_cmd() {
   local flag="$1"
-  printf 'git pull --ff-only && { rc=0; for n in %s; do if [ "$n" = all ]; then o=""; else o="--only $n"; fi; node src/scripts/apply-search-definitions.js %s$o; s=$?; echo "DEMI_STEP $n $s"; [ $s -eq 0 ] || rc=$s; done; [ $rc -eq 0 ]; }' \
-    "$(only_labels)" "${flag:+${flag} }"
+  printf '%s && { rc=0; for n in %s; do if [ "$n" = all ]; then o=""; else o="--only $n"; fi; node src/scripts/apply-search-definitions.js %s$o; s=$?; echo "DEMI_STEP $n $s"; [ $s -eq 0 ] || rc=$s; done; [ $rc -eq 0 ]; }' \
+    "$DEVBOX_PULL" "$(only_labels)" "${flag:+${flag} }"
 }
 
 # The indexers that read the named data sources, one per name, in the order given.
@@ -608,7 +623,7 @@ internal_drift_run() {
   local out rc=0
   out="$(devbox_run "$(multi_only_cmd --check)")" || rc=1
   printf '%s\n' "$out"
-  remote_ok "$out" || rc=1
+  check_ok "$out" || rc=1
   return "$rc"
 }
 
@@ -728,6 +743,7 @@ do_run() {
   devbox_run "$RUN_CMD" >"$out" || true
   cat "$out"
   code="$(remote_exit <"$out")"
+  warn_cut <"$out"
   rm -f "$out"
   if [[ -z "$code" ]]; then
     # Any other failure (timeout, transport error, lost output) may come after the command ran, so
@@ -742,7 +758,7 @@ internal_dry_run() {
   local out rc=0
   out="$(devbox_run "$(multi_only_cmd '')")" || rc=1
   printf '%s\n' "$out"
-  remote_ok "$out" || rc=1
+  check_ok "$out" || rc=1
   return "$rc"
 }
 
@@ -788,9 +804,10 @@ put_datasources() {
   resolve_datasource_env
   # `git pull` here as well as in the apply: the pre-create step runs BEFORE the dry run, and a
   # data source added in this commit is not in the devbox checkout until something pulls it.
-  out="$(devbox_run "git pull --ff-only && $(datasource_cmd "$1")")" || true
+  out="$(devbox_run "${DEVBOX_PULL} && $(datasource_cmd "$1")")" || true
   printf '%s\n' "$out"
-  remote_ok "$out" || die "the data source PUT failed — the indexes are widened but the columns are not projected"
+  remote_ok "$out" || die "the data source PUT failed — the indexes are widened but the columns are not projected$(cut_hint "$out")"
+  ! output_cut <<<"$out" || die "the data source PUT exited 0, but ${CUT_NOTE}"
 }
 
 field_of() { grep -o "$2=[^ ]*" <<<"$1" | tail -1 | cut -d= -f2-; }
@@ -801,7 +818,7 @@ field_of() { grep -o "$2=[^ ]*" <<<"$1" | tail -1 | cut -d= -f2-; }
 run_indexers_remote() {
   local list="$1" mode="${2:-reset}" out line timeout="$INDEXER_TIMEOUT" busy
   if has_long_indexer "$list"; then timeout="$INDEXER_TIMEOUT_LONG"; fi
-  out="$(devbox_run "git pull --ff-only && \
+  out="$(devbox_run "${DEVBOX_PULL} && \
 DEMI_MODE='${mode}' DEMI_POLL_SLEEP='${INDEXER_POLL_SLEEP}' DEMI_TIMEOUT='${timeout}' \
 DEMI_NO_WAIT='${NO_WAIT}' node src/scripts/reset-and-run-indexers.js ${list//,/ }")" || true
   printf '%s\n' "$out"
@@ -814,8 +831,9 @@ DEMI_NO_WAIT='${NO_WAIT}' node src/scripts/reset-and-run-indexers.js ${list//,/ 
     if grep -q 'DEMI_RESET_NOT_APPLIED' <<<"$out"; then
       die "the reset did not take — the execution kept its old high-water mark, so nothing was re-pulled"
     fi
-    die "reset and run of ${list} failed — see the output above"
+    die "reset and run of ${list} failed — see the output above$(cut_hint "$out")"
   fi
+  warn_cut <<<"$out"
 
   while read -r line; do
     echo "demi-devbox: $(field_of "$line" name) finished, $(field_of "$line" items) processed"
@@ -848,7 +866,9 @@ internal_apply_run() {
   fi
   out="$(devbox_run "$cmd")" || true
   printf '%s\n' "$out"
-  remote_ok "$out" || die "the write failed — see the output above"
+  remote_ok "$out" || die "the write failed — see the output above$(cut_hint "$out")"
+  # Not a failure: the write is done, and stopping here would skip the reset that fills it.
+  warn_cut <<<"$out"
 
   [[ -n "$DATASOURCES" ]] || { echo "demi-devbox: no data source to write, no indexer to reset"; return 0; }
 

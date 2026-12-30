@@ -109,18 +109,32 @@ a failed login fails the run-command visibly.
 Four things to know:
 
 1. **By default output is cut at 4 KB and a run stops at 90 minutes.** That is
-   `az vm run-command invoke`, which the script uses unless `DEVBOX_RUN_MODE=managed`. Managed mode
-   runs a managed run command instead: the VM writes stdout and stderr to append blobs in container
-   `devbox-run-output` on the `demifc*` account (`DEVBOX_OUTPUT_ACCOUNT` to override), so there is
-   no output cap, and the script timeout is `DEVBOX_RUN_TIMEOUT` (default 4 hours for `run`, 90
-   minutes under a search role grant). The blobs are written through a user-delegation SAS minted
-   from your `az` login, which carries only your own blob roles, so **managed mode needs Storage
-   Blob Data Contributor on that container**, plus the delegator role below; with Reader the run
-   fails with `403 AuthorizationPermissionMismatch`. After every managed run, including one that timed out,
-   was interrupted or failed at create, the script asks Azure to delete the run-command resource (a
-   VM holds at most 25) and deletes the blobs it finds. A timed-out or interrupted script may still
-   be running and can write the blobs again until its SAS expires; the script prints that expiry.
-   If the output download itself fails, the blobs are kept and the script prints their path.
+   `az vm run-command invoke`, which the script uses unless `DEVBOX_RUN_MODE=managed`. It returns
+   only the last 4 KB.
+
+   Each command prints `DEMI_START` first, so output that ends without it was cut. The script then
+   does one of two things:
+
+   - `drift`, the `apply` dry run and the `--datasources` write fail, because the lost part can hold
+     the line that matters. Run them again with `DEVBOX_RUN_MODE=managed`.
+   - Every other command prints a warning. Its exit code stays its own.
+
+   In managed mode the VM writes stdout and stderr to append blobs, so there is no output cap. The
+   container is `devbox-run-output` on the `demifc*` account (`DEVBOX_OUTPUT_ACCOUNT` to override).
+   The script timeout is `DEVBOX_RUN_TIMEOUT`: by default 4 hours for `run`, and 90 minutes under a
+   search role grant.
+
+   **Managed mode needs Storage Blob Data Contributor on that container**, plus the delegator role
+   below. The VM writes through a user-delegation SAS minted from your `az` login, which carries only
+   your own blob roles. With Reader the run fails with `403 AuthorizationPermissionMismatch`.
+
+   After every managed run the script asks Azure to delete the run-command resource, because a VM
+   holds at most 25. It also deletes the blobs it finds. Both happen after a run that timed out, was
+   interrupted or failed at create too.
+
+   A timed-out or interrupted script may still be running and can write the blobs again until its SAS
+   expires. The script prints that expiry. If the output download itself fails, the blobs are kept
+   and the script prints their path.
 
    In deployed environments the container comes from `azure/modules/api-function-flex.bicep`; the
    script still creates it if it is missing. The roles are granted by hand to each person who runs
