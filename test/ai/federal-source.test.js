@@ -14,6 +14,7 @@ const {
   parsePdfLink, parseInlineContent, inlinePages, pdfToPages, fetchFederalSource, MAX_REQUESTS,
   CRAWL_DELAY_MS, USER_AGENT
 } = require('../../src/ai/federal-source');
+const { finishes } = require('../helpers/finishes');
 
 /**
  * Trimmed copies of the registry's pages: markup, entity escaping and unquoted `href` kept as found,
@@ -334,6 +335,14 @@ test('parseInlineContent', async (t) => {
 
     assert.strictEqual(content.title, 'Site C Report draft');
     assert.strictEqual(content.text, `Site C Report draft\n\nSite C Report draft\n\n${rtl} next line`);
+  });
+
+  await t.test('is linear in long runs of markup that never closes', () => {
+    const module = require.resolve('../../src/ai/federal-source');
+    for (const run of ['<script>', '<!--', '<', '<h2', '<h2>T', '<div']) {
+      assert.ok(finishes(module, `m.parseInlineContent('<h2>T</h2>' + ${JSON.stringify(run)}.repeat(100000))`, 5000), run);
+      assert.ok(finishes(module, `m.parseInlineContent(${JSON.stringify(run)}.repeat(100000))`, 5000), `${run}, no heading`);
+    }
   });
 
   await t.test('answers null for a page with no document heading', () => {

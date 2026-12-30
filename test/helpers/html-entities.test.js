@@ -3,7 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 
-const { decodeEntities, plainTextOf, withoutControls } = require('../../src/helpers/html-entities');
+const { decodeEntities, plainTextOf, withoutControls, withoutElements } = require('../../src/helpers/html-entities');
 const { finishes } = require('./finishes');
 
 test('decodeEntities', async (t) => {
@@ -71,4 +71,36 @@ test('plainTextOf is linear in a long run of tags that never close', () => {
   const module = require.resolve('../../src/helpers/html-entities');
   assert.ok(finishes(module, "m.plainTextOf('<'.repeat(400000))"));
   assert.ok(finishes(module, "m.plainTextOf('<p'.repeat(200000))"));
+});
+
+test('withoutElements', async (t) => {
+  const names = ['script', 'nav', 'form'];
+
+  await t.test('drops comments and the named elements, whatever their case or attributes', () => {
+    assert.strictEqual(
+      withoutElements('a<!-- <p> -->b<SCRIPT type="x">if (1 < 2)</script>c<nav><p>menu</p></NAV>d<p>e</p>', names),
+      'a b c d<p>e</p>');
+  });
+
+  await t.test('keeps an element whose name only starts with a listed one', () => {
+    assert.strictEqual(withoutElements('<navy>blue</navy>', names), '<navy>blue</navy>');
+  });
+
+  await t.test('keeps the text after an element or comment that never closes', () => {
+    assert.strictEqual(withoutElements('a<form>b<nav>c</nav>d<!-- e', names), 'a<form>b d<!-- e');
+  });
+
+  await t.test('drops a closed element after one of the same name was dropped', () => {
+    assert.strictEqual(withoutElements('<nav>1</nav>a<nav>2</nav>b<nav>c', names), ' a b<nav>c');
+  });
+
+  await t.test('is linear in long runs of openings that never close', () => {
+    const module = require.resolve('../../src/helpers/html-entities');
+    for (const run of ['<script>', '<!--', '<script ', '<script><nav><form>']) {
+      for (const end of ['', '>']) {
+        const html = `${JSON.stringify(run)}.repeat(100000) + '${end}'`;
+        assert.ok(finishes(module, `m.withoutElements(${html}, ['script', 'nav', 'form'])`, 5000), run + end);
+      }
+    }
+  });
 });
