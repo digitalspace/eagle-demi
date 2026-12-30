@@ -197,7 +197,8 @@ async function admitParent(ref, { childId } = {}) {
   } else if (notification && notification !== notificationRow) {
     logger.warn('[parent-admit] notification stored sealed by an Eagle push, admitted at its Eagle read',
       { eagleId, ...child, notificationId: parent.id });
-  } else if (notificationRow && !notification) {
+  }
+  if (parent && parent.kind === 'project' && notificationRow) {
     logger.warn('[parent-admit] hidden notification passed its children to a same-id project',
       { eagleId, ...child, projectId: parent.id });
   }

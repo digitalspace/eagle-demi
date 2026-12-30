@@ -332,6 +332,21 @@ test('admitParent — a refusal logs why, an admission reads nothing extra', asy
       }]);
     });
 
+  await t.test('a hidden notification is logged when its project is admitted from an Eagle seal',
+    async () => {
+      const { warned } = stubParents(t, {
+        notification: { id: PROJECT_EAGLE_ID, read: ['compliance', 'sysadmin'], sealedAt: SEALED_AT },
+        stored: { id: '207', eagleId: PROJECT_EAGLE_ID, read: ['compliance'] }
+      });
+
+      assert.strictEqual((await admitParent(PROJECT_EAGLE_ID, CHILD)).id, '207');
+      const meta = { eagleId: PROJECT_EAGLE_ID, childId: CHILD_ID, projectId: '207' };
+      assert.deepStrictEqual(warned, [
+        { message: '[parent-admit] project stored sealed by an Eagle push, admitted at its Eagle read', meta },
+        { message: '[parent-admit] hidden notification passed its children to a same-id project', meta }
+      ]);
+    });
+
   const malformed = {
     message: '[parent-admit] parent not admitted',
     meta: { childId: CHILD_ID, project: MALFORMED_REF, notification: MALFORMED_REF }
