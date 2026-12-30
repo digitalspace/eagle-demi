@@ -21,6 +21,7 @@ const { surplusOf, truncatedReads, documentAdmission } = require('./seed-nosql')
 const { eagleBaseAcl, eagleReadUnder } = require('../seed/transform');
 const { readUnder } = require('../helpers/update-parent');
 const { eachCommentPage } = require('./seed-public-reads');
+const { demiCopies, copyLines, eagleIdOf, isPublicUpdate } = require('./reconcile-demi-copies');
 const { systemAccess, sameAccess } = require('../helpers/access-sql');
 const { eagleRef } = require('../helpers/parent-admit');
 const cache = require('../repositories/cache');
@@ -193,12 +194,12 @@ function aclMismatch(rows, keyOf, eagleRead, parentReadOf = () => null, derive =
  * `diff` for rows keyed by their own id. A row created in DEMI is not the push's to keep in step; once
  * sync-out creates it in Eagle, its `eagleId` names that copy, so the copy is not eagleOnly either.
  */
-function diffById(rows, eagleIds, parentPublished) {
+function diffById(rows, eagleIds, parentPublished, shown) {
   const created = row => row.sourceSystem === 'demi';
   const copies = new Set(rows.filter(row => created(row) && row.eagleId).map(row => String(row.eagleId)));
   const result = diff(rows.filter(row => !created(row)), row => String(row.id), eagleIds, undefined, parentPublished);
   const notCopy = id => !copies.has(id);
-  return { ...result, eagleOnly: result.eagleOnly.filter(notCopy),
+  return { ...result, ...demiCopies(rows, eagleIds, shown), eagleOnly: result.eagleOnly.filter(notCopy),
     unresolvedParent: result.unresolvedParent.filter(notCopy) };
 }
 
@@ -582,7 +583,7 @@ async function reconcile(argv = [], deps = {}) {
   for (const row of notificationRows) updateParentRead.set(String(row.id), row.read);
   summary.updates = {
     inDemi: updateRows.length, inEagle: eagleUpdateIds.size,
-    ...diffById(updateRows, eagleUpdateIds),
+    ...diffById(updateRows, eagleUpdateIds, undefined, isPublicUpdate),
     // A taken-over row keeps its Eagle id but DEMI owns its read now, so it is not drift.
     aclMismatch: aclMismatch(updateRows.filter(row => row.sourceSystem !== 'demi'), row => String(row.id), eagleRead,
       row => updateParentRead.get(String(row.projectId)) || null, updateRead)
@@ -603,7 +604,7 @@ async function reconcile(argv = [], deps = {}) {
 
   // The parent a drifted child names, as the push would find it (states: parity-map `classify`).
   const demiParentIds = new Set(periodParents.map(row => String(row.id)));
-  const demiEagleIds = new Set(periodParents.map(row => String(row.eagleId || row.id)));
+  const demiEagleIds = new Set(periodParents.map(eagleIdOf));
   const parentOfRef = (ref) => {
     const id = eagleRef(ref);
     if (!id) return 'missing-in-eagle';
@@ -653,7 +654,7 @@ async function reconcile(argv = [], deps = {}) {
         periodReadOf.set(String(row.id), period.read);
       }
       commentCount += await commentsRepo.countByPeriod(period.id, access);
-      await eachCommentPage(period.id, { sources: src }, (items) => {
+      await eachCommentPage(eagleIdOf(period),{ sources: src }, (items) => {
         for (const row of items) {
           eagleCommentIds.add(String(row._id));
           noteRead(row);
@@ -732,6 +733,7 @@ function report(summary, { json } = {}) {
       line('retired (deleted in DEMI, or under a deleted project, and gone from Eagle; not counted as drift)',
         s.retired);
     }
+    for (const [text, ids] of copyLines(s)) line(text, ids);
     if (s.trackOnly.length) {
       lines.push(`  ${s.trackOnly.length} Track-only project(s) are gone from Eagle's public search ` +
         'but are still in DEMI; the push never unpublishes or deletes them');
@@ -775,7 +777,7 @@ function report(summary, { json } = {}) {
   if (json) {
     const ids = s => ({
       unpublishedOrDeleted: s.unpublishedOrDeleted.map(r => r.id), eagleOnly: s.eagleOnly,
-      unresolvedParent: s.unresolvedParent, aclMismatch: s.aclMismatch || []
+      unresolvedParent: s.unresolvedParent, aclMismatch: s.aclMismatch || [], copyNotPublic: s.copyNotPublic, copyStillPublic: s.copyStillPublic
     });
     const full = {};
     for (const label of LABELS) if (summary[label]) full[label] = ids(summary[label]);

@@ -397,6 +397,18 @@ DEMI-side changes.
 A document DEMI took over counts as the copy of its Eagle id, so Eagle's record is not `eagleOnly`.
 The row stays out of `aclMismatch`, because DEMI sets its read.
 
+Two lists cover rows DEMI owns and has sent to Eagle. They appear in the report body and in `--json`,
+and do not count toward `drift=`. They cover every kind above except projects.
+
+| List | DEMI row | Eagle copy |
+|---|---|---|
+| `copyNotPublic` | public | deleted or unpublished; Eagle's public search cannot tell which |
+| `copyStillPublic` | not public, or deleted | still in Eagle's public search |
+
+A row with a change sync-out has not sent is in neither list. A scheduled Update counts as public
+from its publish date. A row closed only by its project or period can be in `copyStillPublic`,
+because sync-out sends the row's own level.
+
 One line is what a log alert matches:
 
 ```
