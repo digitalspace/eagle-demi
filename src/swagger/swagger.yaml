@@ -2963,7 +2963,9 @@ paths:
             The row was flagged, but its documents, engagement or updates were not narrowed. The
             row keeps `cascadePendingAt`. When the project has an Eagle record, the next Eagle push
             or `seed-nosql --live --reconcile` run retries the cascade; otherwise send the DELETE
-            again.
+            again. For an `eagle-<eagleId>` copy beside a Track project, that push or run retries
+            the documents and engagement only, then clears `cascadePendingAt`; updates filed under
+            the copy's own DEMI id are retried only by sending the DELETE again before then.
         '503':
           description: The row kept changing under the write; send the request again.
 
@@ -3007,8 +3009,11 @@ paths:
         '500':
           description: >-
             The project was restored, but its documents, engagement or updates did not take the
-            new level. The row keeps `cascadePendingAt`; the next Eagle push or
-            `seed-nosql --live --reconcile` run retries the cascade.
+            new level. The row keeps `cascadePendingAt`. When the project has an Eagle record, the
+            next Eagle push retries the cascade; a `seed-nosql --live --reconcile` run does not, as
+            it retries only deleted projects. For an `eagle-<eagleId>` copy beside a Track project,
+            that push retries the documents and engagement only; updates filed under the copy's own
+            DEMI id are not retried.
         '503':
           description: >-
             The project or its `eagle-<eagleId>` copy kept changing under the write; send the
