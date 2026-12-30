@@ -984,7 +984,7 @@ implementation:
 | API | `demi-api-fc-test` — Functions **Flex Consumption** (FC1) on plan `demi-plan-fc-test`, scale 0-20 instances, 2048 MB each. Manage with `az functionapp` |
 | Database | **Azure Cosmos DB for NoSQL** (`@azure/cosmos`), account `demi-cosmos-test` |
 | Search | **Azure AI Search** `demi-search-test` — Basic, keyless, private endpoint only. Live indexes `chunks`, `projects`, `documents` since the cutover on 2026-08-22. The retired `demi-*` indexes are still present and still indexing — they are the rollback target (`azure/search/README.md`) |
-| Object store | The param files set `storageBackend = 'azure'` for test and prod: documents account `demidocs<env>…`, container `documents-<env>`. An infra apply puts the value live. Store sync keeps the NRS bucket (`nrs.objectstore.gov.bc.ca`, S3-compatible; `zdspnb` on test, `ozwdez` on prod) a full copy |
+| Object store | The param files set `storageBackend = 'azure'` for test (documents account `demidocs<env>…`, container `documents-<env>`) and `'minio'` for prod (NRS bucket at `nrs.objectstore.gov.bc.ca`, S3-compatible; `zdspnb` on test, `ozwdez` on prod). An infra apply puts the value live. Store sync keeps both stores full copies of each other |
 | Frontend | React (Vite), built to `frontend/dist`, published to the `$web` container of the `demiweb…` storage account (`azure/modules/static-site.bicep`) and served through the Front Door profile in `eagle-search` |
 | Edge | Azure Front Door Standard, profile `eagle-edge-<env>` — **owned by `eagle-search`**, not by this repo. It supplies TLS, the security headers and the SPA fallback rewrite that `$web` cannot |
 | IaC | Bicep — `azure/main.bicep`, `azure/modules/` |
