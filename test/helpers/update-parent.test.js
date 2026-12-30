@@ -10,8 +10,14 @@ process.env.NODE_ENV = 'test';
 const test = require('node:test');
 const assert = require('node:assert');
 
-const { updateRead, inheritsParentRead, readUnder } = require('../../src/helpers/update-parent');
-const { PUBLIC_ACL, PRIVATE_ACL } = require('./eagle-mirror-fixtures');
+const audit = require('../../src/utils/audit');
+const updateDomain = require('../../src/domain/updates');
+const { readParent, updateRead, inheritsParentRead, readUnder } = require('../../src/helpers/update-parent');
+const { PUBLIC_ACL, PRIVATE_ACL, PROJECT_EAGLE_ID, storedProject } = require('./eagle-mirror-fixtures');
+const { ctxFor } = require('./domain-ctx');
+const { mirrorStore } = require('./mirror-store');
+
+audit._setTransport(async () => {});
 
 // Spelled out, not built from readForLevel, so the assertion cannot agree with any helper output.
 const PUBLIC_PARENT = { id: '207', read: ['staff', 'idir', 'public'] };
@@ -19,6 +25,54 @@ const PRIVATE_PARENT = { id: '207', read: PRIVATE_ACL };
 
 /** An Eagle `RecentActivity` as the pre-2025 migration left it: no `read` field at all. */
 const legacy = (extra = {}) => ({ status: null, active: true, ...extra });
+
+test('an Update saved under the DEMI id of a project with no Eagle id', async (t) => {
+  t.afterEach(() => t.mock.restoreAll());
+  const PROJECT_ID = '7d1e2f40-0000-4000-8000-0000000000aa';
+  const native = fields => ({ container: 'projects', id: PROJECT_ID, name: 'Sunny Ridge', sourceSystem: 'demi', ...fields });
+  const publish = () => updateDomain.create(ctxFor(['sysadmin']),
+    { projectId: PROJECT_ID, headline: 'Open house', status: 'published' });
+
+  for (const [what, project, isPublic] of [
+    ['public', { read: PUBLIC_ACL }, true],
+    ['private', { read: PRIVATE_ACL }, false],
+    ['sealed', { read: ['compliance'], sealedAt: '2026-01-01T00:00:00.000Z' }, false]
+  ]) {
+    await t.test(`a ${what} project is accepted and its read is the ceiling`, async () => {
+      const store = mirrorStore(t, [native(project)]);
+
+      const result = await publish();
+
+      assert.strictEqual(result.status, 'ok', JSON.stringify(result));
+      const [row] = store.rows('updates');
+      assert.strictEqual(row.projectId, PROJECT_ID);
+      assert.strictEqual(row.isPublished, isPublic);
+      assert.strictEqual(row.read.includes('public'), isPublic);
+      assert.strictEqual(row.read.includes('staff'), what !== 'sealed');
+    });
+  }
+
+  await t.test('an id no project or notification holds is refused', async () => {
+    mirrorStore(t, []);
+    assert.deepStrictEqual((await publish()).fields, { projectId: 'must name a project or notification' });
+  });
+});
+
+test('readParent — which record an id names', async (t) => {
+  t.afterEach(() => t.mock.restoreAll());
+  const project = { container: 'projects', ...storedProject() };
+
+  await t.test('a project by either of its ids', async () => {
+    mirrorStore(t, [project]);
+    for (const id of [PROJECT_EAGLE_ID, '207']) assert.strictEqual((await readParent(id)).id, '207');
+  });
+
+  await t.test('a notification over a project that shares its id', async () => {
+    mirrorStore(t, [project, { container: 'notifications', id: PROJECT_EAGLE_ID, read: PRIVATE_ACL }]);
+    const parent = await readParent(PROJECT_EAGLE_ID);
+    assert.deepStrictEqual([parent.kind, parent.read], ['notification', PRIVATE_ACL]);
+  });
+});
 
 test('updateRead — a legacy open update takes its parent\'s read', async (t) => {
   await t.test('missing read, null status, active: the parent\'s read', () => {

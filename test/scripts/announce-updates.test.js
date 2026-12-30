@@ -8,6 +8,7 @@ process.env.NODE_ENV = 'test';
 const test = require('node:test');
 const assert = require('node:assert');
 
+const projects = require('../../src/repositories/projects');
 const updates = require('../../src/repositories/updates');
 const notify = require('../../src/services/notify');
 const { logger } = require('../../src/utils/logger');
@@ -93,6 +94,19 @@ test('scheduled announce', async (t) => {
     assert.deepStrictEqual(
       ['u-private', 'u-orphan'].map(id => [row(id).notifySkippedAt, row(id).notifySkipReason]),
       [[NOW, 'parent-not-public'], [NOW, 'parent-missing']]);
+  });
+
+  await t.test('a row under a DEMI project id is sent only once that project is public', async () => {
+    const sent = wire();
+    parentProject(t, null);
+    parentNotification(t, null);
+    t.mock.method(projects, 'readForWrite', async (id) => ({ id, name: 'Sunny Ridge', read: id === '901' ? ['staff'] : ['public', 'staff'] }));
+    const { row } = updatesStore(t, [due('u-private', { projectId: '901' }), due('u-public', { projectId: '902' })]);
+
+    await run({ now: NOW });
+
+    assert.deepStrictEqual(sent.map(s => s.id), ['u-public']);
+    assert.strictEqual(row('u-private').notifySkipReason, 'parent-not-public');
   });
 
   await t.test('a full batch of rows the parent gate skipped does not hold back a newer due row', async () => {

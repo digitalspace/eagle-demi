@@ -238,6 +238,36 @@ test('sync-out of DEMI-created Updates', async (t) => {
     });
   }
 
+  await t.test('an Update stored under a project\'s DEMI id is sent under its Eagle id', async (tt) => {
+    mirrorStore(tt, [nativeUpdate({ eagleId: EAGLE_ID, projectId: '207' }), parent()]);
+    wireQueue(tt);
+    const calls = wireEagle(tt, { 'PUT *': { body: {} } });
+
+    assert.deepStrictEqual(await run(), { status: 'sent', eagleId: EAGLE_ID });
+    assert.strictEqual(calls[0].body.project, PROJECT_EAGLE_ID);
+  });
+
+  // Each the project the Update is stored under by DEMI id, or null for none.
+  const PROJECT_REFS = [
+    ['a DEMI project with no Eagle id', { eagleId: null, sourceSystem: 'demi' }, HELD, /held: project 207 is not in Eagle yet/],
+    ['a Track project with no Eagle id', { eagleId: undefined, sourceSystem: 'track' }, HELD, /held: project 207 is not in Eagle yet/],
+    ['a project whose minted create has not landed',
+      { eagleId: MINTED, sourceSystem: 'demi', syncOut: { eagle: { mintedId: MINTED, status: 'creating' } } }, HELD, /is not in Eagle yet/],
+    ['a project DEMI does not hold', null, FAILED, /project 207 is not in DEMI/]
+  ];
+  for (const [what, project, expected, line] of PROJECT_REFS) {
+    await t.test(`an Update stored under the DEMI id of ${what}: ${expected.result.status || 'retried'}, nothing sent`, async (tt) => {
+      mirrorStore(tt, [nativeUpdate({ projectId: '207' }), ...(project ? [{ ...parent(), ...project }] : [])]);
+      wireQueue(tt);
+      const calls = wireEagle(tt, {});
+
+      assert.deepStrictEqual(await run(), expected.result);
+
+      assert.match(logger[expected.level].mock.calls[0].arguments[0], line);
+      assert.deepStrictEqual(calls, []);
+    });
+  }
+
   const PERIOD_ID = '7d1e2f40-0000-4000-8000-0000000000ff';
   const period = fields => ({ container: 'commentPeriods', id: PERIOD_ID, projectId: '207', read: [...PUBLIC_ACL], ...fields });
 

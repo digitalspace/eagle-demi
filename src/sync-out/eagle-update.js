@@ -8,6 +8,7 @@ const updates = require('../repositories/updates');
 const commentPeriods = require('../repositories/comment-periods');
 const documents = require('../repositories/documents');
 const notifications = require('../repositories/notifications');
+const projects = require('../repositories/projects');
 const { systemAccess } = require('../helpers/access-sql');
 const { logger } = require('../utils/logger');
 const {
@@ -29,6 +30,16 @@ const FIELDS = Object.freeze([
 
 const pathOf = eagleId => `${ROUTE}/${encodeURIComponent(eagleId)}`;
 
+/** The parent's Eagle id: a notification's own, `parentId` when it is a project's already, else the one its DEMI project holds. */
+async function parentRef(parentId, ref) {
+  const notification = await notifications.readForWrite(parentId);
+  if (notification) return ref('notification', parentId, notification);
+  if (projects.EAGLE_OBJECT_ID.test(parentId)) return parentId;
+  const project = await projects.readForWrite(parentId);
+  // As a native row, one without an Eagle id is waited for whatever its source: a Track project gets its id from an Eagle push.
+  return ref('project', parentId, project && !project.eagleId ? { ...project, sourceSystem: NATIVE } : project);
+}
+
 /**
  * eagle-api's Update body, each reference as an Eagle id, and the references that are not in Eagle yet. Throws
  * when one never will be.
@@ -39,9 +50,7 @@ async function bodyFor(row, logFields) {
   for (const field of FIELDS) {
     if (row[field] !== undefined) body[field] = row[field];
   }
-  // A project parent is stored under its Eagle id already; a notification parent is stored under its own.
-  const parentNotification = row.projectId ? await notifications.readForWrite(String(row.projectId)) : null;
-  body.project = parentNotification ? ref('notification', row.projectId, parentNotification) : row.projectId ?? null;
+  body.project = row.projectId ? await parentRef(String(row.projectId), ref) : null;
   body.pcp = row.pcp ? ref('comment period', row.pcp, await commentPeriods.getById(systemAccess(), row.pcp)) : null;
   body.projectNotification = row.projectNotification
     ? ref('notification', row.projectNotification, await notifications.readForWrite(String(row.projectNotification)))
