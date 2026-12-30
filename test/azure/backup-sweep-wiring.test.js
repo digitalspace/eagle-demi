@@ -104,11 +104,11 @@ test('the API gets the documents account, the sync-state container and both sync
     'a sync with no documents account to write to must not run');
 });
 
-for (const [envName, params, backend] of [['test', TEST_PARAMS, 'azure'], ['prod', PROD_PARAMS, 'minio']]) {
-  test(`${envName} deploys the documents account, syncs it with NRS and reads documents from ${backend}`, () => {
+for (const [envName, params] of [['test', TEST_PARAMS], ['prod', PROD_PARAMS]]) {
+  test(`${envName} deploys the documents account, syncs it with NRS and reads documents from azure`, () => {
     assert.strictEqual(boolParam(params, 'deployDocumentStorage', false), true);
-    assert.strictEqual(stringParam(params, 'storageBackend', 'minio'), backend,
-      'each flip to azure is its own approved change');
+    assert.strictEqual(stringParam(params, 'storageBackend', 'minio'), 'azure',
+      'a change of backend is its own approved change');
     assert.strictEqual(stringParam(params, 'storeSyncSchedule'), '0 */5 * * * *');
     assert.strictEqual(stringParam(params, 'storeSyncFullSchedule'), '0 30 2 * * *',
       'with no full pass, a key changed in a store with no row change is never synced');
@@ -137,9 +137,9 @@ test('the store sync alert deploys where the sync runs and fires on failed, conf
   assert.match(STORE_SYNC_QUERY, /^let absent = sync \| where Message contains "pass=full" \| summarize n = count\(\) \| where n == 0 /m);
 });
 
-test('the store sync alert is on in test and off in prod', () => {
-  assert.strictEqual(boolParam(TEST_PARAMS, 'deployStoreSyncAlert', false), true);
+test('the store sync alert is on in test and prod, and off unless a param file turns it on', () => {
   assert.match(MAIN, /^param deployStoreSyncAlert bool = false$/m);
-  assert.strictEqual(boolParam(PROD_PARAMS, 'deployStoreSyncAlert', false), false,
-    'the absence half fires until prod has logged its first full pass');
+  assert.strictEqual(boolParam(TEST_PARAMS, 'deployStoreSyncAlert', false), true);
+  assert.strictEqual(boolParam(PROD_PARAMS, 'deployStoreSyncAlert', false), true,
+    'with no alert, nobody hears when NRS and the documents account drift apart');
 });
