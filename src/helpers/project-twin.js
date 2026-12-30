@@ -11,7 +11,8 @@ const { writeGuarded } = require('./etag-write');
 const { eagleBaseAcl } = require('./eagle-acl');
 const { logger } = require('../utils/logger');
 const { auditEvent } = require('../utils/audit');
-const { eagleOnlyProjectId, deletedBy, markDeleted, clearDeleted } = require('../merge/project');
+const { DUPLICATE_ID } = require('./duplicate-id');
+const { eagleOnlyProjectId, isEagleOnlyProjectId, deletedBy, markDeleted, clearDeleted } = require('../merge/project');
 const { refusedWriteKeys } = require('../vis/redact');
 
 /**
@@ -110,6 +111,18 @@ async function readPartner(row) {
   return partner && String(partner.id) !== String(row.id) ? partner : null;
 }
 
+/** Whether `row` is an `eagle-<id>` twin beside a Track row, which then owns that Eagle id's Updates and its sync-out. */
+async function besideTrackRow(row) {
+  if (!isEagleOnlyProjectId(row.id)) return false;
+  try {
+    return Boolean(await readPartner(row));
+  } catch (err) {
+    if (err.code !== DUPLICATE_ID) throw err;
+    logger.warn('[project-twin] several rows beside the twin hold its Eagle id', { id: row.id, eagleId: row.eagleId });
+    return true;
+  }
+}
+
 /**
  * The keys of `body` the partner's field dials refuse this caller, as a direct PUT there would.
  * Its `read[]` is left unchecked, the same as `mirrorFields`.
@@ -166,4 +179,4 @@ async function mirrorFields(row, req, { fields, action }) {
   return `The project ${fields[0]} changed, but the other copy of this project could not take them.`;
 }
 
-module.exports = { narrowTwin, mirrorFields, partnerRefuses, MIRRORED, sameTags, onePerEagleId };
+module.exports = { narrowTwin, besideTrackRow, mirrorFields, partnerRefuses, MIRRORED, sameTags, onePerEagleId };

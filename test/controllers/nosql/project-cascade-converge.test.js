@@ -20,6 +20,7 @@ const documents = require('../../../src/repositories/documents');
 const commentPeriods = require('../../../src/repositories/comment-periods');
 const aiSearch = require('../../../src/search/ai-search');
 const updateAcl = require('../../../src/helpers/update-acl');
+const syncOut = require('../../../src/sync-out');
 const projectController = require('../../../src/controllers/nosql/project');
 const projectCascade = require('../../../src/domain/project-cascade');
 const { logger } = require('../../../src/utils/logger');
@@ -148,4 +149,74 @@ test('a post under the project\'s DEMI id closes and reopens with it', async (t)
       assert.strictEqual(store.row('updates', 'u1').isPublished, true);
     });
   }
+});
+
+const TWIN = `eagle-${PROJECT_EAGLE_ID}`;
+const trackRow = (read, over = {}) => projectRow(read, { eagleId: PROJECT_EAGLE_ID, trackProjectId: 207, sourceSystem: 'track', ...over });
+/** The Eagle-only row, DEMI-owned with Eagle's copy public, so a restore moves its level. */
+const twinRow = (read, over = {}) => projectRow(read, {
+  id: TWIN, eagleId: PROJECT_EAGLE_ID, sourceSystem: 'eagle', demiOwnedAt: '2026-10-30T00:00:00.000Z',
+  sources: { eagle: { _id: PROJECT_EAGLE_ID, read: [...PUBLIC_ACL] } }, ...over
+});
+const post = (id, projectId, read) => ({
+  container: 'updates', id, projectId, sourceSystem: 'demi', status: 'published',
+  read: [...read], isPublished: read.includes('public'), sources: { demi: { read: OWN_PUBLIC, status: 'published' } }
+});
+/** A post names the twin by its DEMI id when a Track row holds the Eagle id (`domain/updates.js:storedParentId`). */
+const posts = (read) => [post('by-eagle-id', PROJECT_EAGLE_ID, read), post('by-twin-id', TWIN, read)];
+const published = (store) => Object.fromEntries(store.rows('updates').map(row => [row.id, row.isPublished]));
+
+const onTwin = (handler, body) => projectController[handler]({ params: { id: TWIN }, query: {}, user: STAFF, body }, mockRes());
+const publishTwin = () => onTwin('setLevel', { level: 4, confirm: true, reason: 'publish' });
+
+/** Each route that moves a project's level; the twin and the posts start at `read`. */
+const TWIN_MOVES = [
+  { name: 'a level change', read: PRIVATE_ACL, move: publishTwin, opens: true },
+  { name: 'a delete', read: PUBLIC, move: () => onTwin('deleteProject'), opens: false },
+  { name: 'a restore', read: PRIVATE_ACL, over: { isDeleted: true }, move: () => onTwin('restoreProject'), opens: true }
+];
+
+test('a move of the Eagle-only twin', async (t) => {
+  t.beforeEach(() => t.mock.method(syncOut, 'enqueue', async () => []));
+  t.afterEach(() => t.mock.restoreAll());
+
+  for (const { name, read, over, move, opens } of TWIN_MOVES) {
+    await t.test(`${name} beside a Track row leaves that row's posts and carries the twin's own`, async (t) => {
+      const store = writeRaceStore(t, [trackRow(read), twinRow(read, over), ...posts(read)]);
+
+      const res = await move();
+
+      assert.strictEqual(res.statusCode, 200);
+      assert.deepStrictEqual(published(store), { 'by-eagle-id': !opens, 'by-twin-id': opens });
+    });
+
+    await t.test(`${name} with no Track row carries the posts under both ids`, async (t) => {
+      const store = writeRaceStore(t, [twinRow(read, over), ...posts(read)]);
+
+      const res = await move();
+
+      assert.strictEqual(res.statusCode, 200);
+      assert.deepStrictEqual(published(store), { 'by-eagle-id': opens, 'by-twin-id': opens });
+    });
+  }
+
+  await t.test('beside several Track rows leaves the posts under the Eagle id', async (t) => {
+    const store = writeRaceStore(t,
+      [trackRow(PRIVATE_ACL), trackRow(PRIVATE_ACL, { id: '208' }), twinRow(PRIVATE_ACL), ...posts(PRIVATE_ACL)]);
+
+    const res = await publishTwin();
+
+    assert.strictEqual(res.statusCode, 200);
+    assert.strictEqual(published(store)['by-eagle-id'], false);
+  });
+
+  await t.test('whose Track row cannot be looked up answers 500 and writes nothing', async (t) => {
+    const store = writeRaceStore(t, [trackRow(PRIVATE_ACL), twinRow(PRIVATE_ACL)]);
+    t.mock.method(projects, 'readForWriteByEagleId', async () => { throw new Error('projects container busy'); });
+
+    const res = await publishTwin();
+
+    assert.strictEqual(res.statusCode, 500);
+    assert.deepStrictEqual(store.writes, []);
+  });
 });

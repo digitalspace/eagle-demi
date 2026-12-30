@@ -2931,7 +2931,8 @@ paths:
         from Eagle over, so an Eagle push does not undo or change it; Eagle's own copy stays live.
         Not an `eagle-<eagleId>` copy beside its Track project, nor a project with no stored Eagle
         record: those stay Eagle's. A delete that leaves the project below Eagle's level holds
-        that level (`levelHeldAt`), so a restore keeps it. Undo it with
+        that level (`levelHeldAt`), so a restore keeps it. Updates under the Eagle id follow the
+        Track project, so deleting an `eagle-<eagleId>` copy beside it leaves them alone. Undo it with
         `PUT /api/projects/{id}/restore`.
       security:
         - ApiKeyAuth: []
@@ -2975,7 +2976,8 @@ paths:
         one created in DEMI. When DEMI deleted a Track project, its `eagle-<eagleId>` copy loses
         the delete DEMI gave it too. A project Eagle deleted is taken over, so an Eagle push that
         still carries its delete does not delete it again; not an `eagle-<eagleId>` copy beside
-        its Track project, nor a project with no stored Eagle record. Audited as
+        its Track project, nor a project with no stored Eagle record. Restoring such a copy leaves
+        the updates under the Eagle id alone: they follow the Track project. Audited as
         `project.restore`. Restore itself sends nothing to Eagle; the next
         change to a project created in DEMI or taken over is what sync-out sends.
       security:
@@ -3877,8 +3879,9 @@ paths:
         Move a project on the row plane (docs site page /demi/access/access-checks-and-credentials/,
         "Change a record's level").
         Nothing else raises a record's level — no job, no push, no merge. Every move is audited as
-        `record.widen` or `record.narrow`, and the change cascades to the project's documents.
-        Pulling a project back from level 4 needs the `sysadmin` role and is audited as
+        `record.widen` or `record.narrow`, and the change cascades to the project's documents,
+        engagement and updates. Updates under an Eagle id follow the Track project that holds it, so
+        a move on the `eagle-<eagleId>` copy beside it leaves them alone. Pulling a project back from level 4 needs the `sysadmin` role and is audited as
         `record.takedown`; narrowing the row alone does not finish a takedown, see docs site page
         `/demi/runbooks/takedown/`. A narrow is held across Eagle pushes and re-seeds
         (`levelHeldAt`) until a widen here reaches level 4 or Eagle's level. A move on a project
@@ -3943,6 +3946,12 @@ paths:
             the project has no Eagle record to rebuild that year from.
             Also `Project is deleted` for a project flagged `isDeleted`, at any level. Nothing is
             written.
+        '500':
+          description: >-
+            The level moved, but the documents, engagement or updates did not all follow. The row
+            keeps `cascadePendingAt`, and the project's next Eagle push retries them.
+        '503':
+          description: The row kept changing under the write; send the request again.
 
   /api/projects/{id}/short-code:
     put:

@@ -17,7 +17,7 @@ const { logger } = require('../../utils/logger');
 const { auditEvent } = require('../../utils/audit');
 const {
   carryDemiOnlyFields, resolveProjectAcl, markDeleted, clearDeleted, deleteStands, deletedBy, TRIMMED_FIELDS,
-  hasValue, isNativeProject, isDemiOwnedProject, isEagleOnlyProjectId, validCoordinates
+  hasValue, isNativeProject, isDemiOwnedProject, validCoordinates
 } = require('../../merge/project');
 const {
   LEGISLATION_KEY, PUT_IGNORED_FIELDS, EAGLE_ONLY_FIELDS, DEMI_OWNED_AT, DEMI_ONLY_FIELDS, TRACK_PRECEDENCE,
@@ -42,8 +42,8 @@ const { writeGuarded, raced } = require('../../helpers/etag-write');
 const { eaglePush, ignoreStalePush, pushConflict } = require('./eagle-mirror');
 const { isStalePush, stampPush, keepSeal } = require('../../domain/eagle-push');
 const { refId } = require('../../seed/transform');
-const { mirrorError, DUPLICATE_ID } = require('../../helpers/duplicate-id');
-const { narrowTwin, mirrorFields, partnerRefuses, MIRRORED, sameTags } = require('../../helpers/project-twin');
+const { mirrorError } = require('../../helpers/duplicate-id');
+const { narrowTwin, besideTrackRow, mirrorFields, partnerRefuses, MIRRORED, sameTags } = require('../../helpers/project-twin');
 const { listHandler } = require('./mirror-reads');
 const { indexedKind, INDEX_MAPS } = require('../../search/native-index');
 const { PROJECT_TYPE_SPELLINGS } = require('../../helpers/spellings');
@@ -128,20 +128,11 @@ const staffStamps = (current, fields, now) => (fields.length ? {
  */
 async function takeOver(current, now) {
   if (!eagleMirrored(current) || isDemiOwnedProject(current) || !(current.sources && current.sources.eagle)) return {};
-  if (isEagleOnlyProjectId(current.id)) {
-    let primary;
-    try {
-      primary = await projects.readForWriteByEagleId(current.eagleId);
-    } catch (err) {
-      // Several Track rows hold this Eagle id: a partner exists, so the twin stays Eagle's.
-      if (err.code !== DUPLICATE_ID) throw err;
-      logger.warn('[Project Controller] takeover skipped: several rows hold the Eagle id', { id: current.id, eagleId: current.eagleId });
-      return {};
-    }
-    if (primary && String(primary.id) !== String(current.id)) return {};
-  }
-  return { [DEMI_OWNED_AT]: now };
+  return await besideTrackRow(current) ? {} : { [DEMI_OWNED_AT]: now };
 }
+
+/** `row` as its cascade takes it: beside a Track row it keeps only the Updates filed under its own DEMI id. */
+const cascadeRow = (row, beside) => (beside ? { ...row, eagleId: null } : row);
 
 /** Log the write that first set `demiOwnedAt`, the one that took the row from Eagle. */
 function noteTakeover(before, saved, route) {
@@ -629,6 +620,8 @@ exports.setLevel = async (req, res) => {
     const existing = await projects.getById(access, req.params.id);
     if (!existing) return res.status(404).json({ error: 'Project not found' });
 
+    // Read before the write, so a failed lookup leaves nothing half done.
+    const beside = await besideTrackRow(existing);
     const acl = { read: readForLevel(level), isPublished: level === 4 };
     // Same guard as the push path: a level move that replaced the item from this snapshot would
     // undo whatever content a push had written since, and carry an old `eaglePushedAt` back with it.
@@ -711,7 +704,7 @@ exports.setLevel = async (req, res) => {
     await enqueueProject(saved);
 
     if (level !== from) {
-      const failure = await cascadeProjectVisibility(existing.id, acl, existing.eagleId);
+      const failure = await cascadeProjectVisibility(existing.id, acl, cascadeRow(existing, beside).eagleId);
       if (failure) {
         // The next push for this project runs the cascade again, as it does after a push's failure.
         await markCascadePending(saved, existing.eagleId);
@@ -1001,6 +994,7 @@ exports.setShortCode = async (req, res) => {
 async function deleteProjectRow(req, id, { read, marker = false, skip = () => null, twin = true, auditDetail = {} }) {
   const existing = await read();
   if (!existing) return { status: 'missing' };
+  const beside = await besideTrackRow(existing);
 
   const written = await writeGuarded({
     existing,
@@ -1043,7 +1037,7 @@ async function deleteProjectRow(req, id, { read, marker = false, skip = () => nu
 
   const owed = Boolean(saved.cascadePendingAt);
   if ((from && visibilityMoved(from, saved)) || owed) {
-    const failure = await runCascade(saved, saved.eagleId);
+    const failure = await runCascade(cascadeRow(saved, beside), saved.eagleId);
     if (failure) return { status: 'failed', error: failure };
     if (owed) await clearCascadePending(saved, saved.eagleId);
   }
@@ -1091,6 +1085,7 @@ exports.restoreProject = async (req, res) => {
       return res.status(409).json({ error: 'Project is not deleted' });
     };
     if (existing.isDeleted !== true) return refuseLive();
+    const beside = await besideTrackRow(existing);
     // Before the row: a retry after a lost race below still finds it deleted, and finishes both.
     if (!await restoreTwin(existing)) return writeConflict(res, 'project twin restore', req.params.id);
 
@@ -1133,7 +1128,7 @@ exports.restoreProject = async (req, res) => {
     });
 
     if (visibilityMoved(replaced, saved)) {
-      const failure = await runCascade(saved, saved.eagleId);
+      const failure = await runCascade(cascadeRow(saved, beside), saved.eagleId);
       if (failure) return res.status(500).json({ success: false, error: failure });
     }
 
