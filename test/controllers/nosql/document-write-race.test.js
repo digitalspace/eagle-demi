@@ -397,6 +397,25 @@ test('the document push finds the row whatever its ACL', async (t) => {
       'the marker is removed, not left behind as null');
   });
 
+  await t.test('a move whose marker patch failed is finished by the retry', async () => {
+    const store = mirrorStore(t, [parent, stored('100', { displayName: 'Before the move' })]);
+    quiet();
+    const storePatch = cosmos.patch;
+    let failures = 1;
+    t.mock.method(cosmos, 'patch', async (...args) => {
+      if (failures-- > 0) throw new Error('patch failed');
+      return storePatch(...args);
+    });
+
+    const first = await push(eagleDocument());
+    const retry = await push(eagleDocument());
+
+    assert.deepStrictEqual([first.statusCode, retry.statusCode], [500, 200]);
+    const rows = store.rows('documents');
+    assert.deepStrictEqual(rows.map(r => r.projectId), ['207']);
+    assert.deepStrictEqual(['movedFromProjectId', 'movedFromEtag'].filter(f => f in rows[0]), [],
+      'the retry has nothing left to delete under 100 and must still clear the marker');
+  });
 });
 
 test('a push that loses to a seal is answered as sealed, and nothing lands', async (t) => {
