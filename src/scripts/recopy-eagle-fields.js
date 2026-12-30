@@ -22,7 +22,7 @@ const TAG = '[recopy-eagle-fields]';
 const PROJECT_LIST_FIELDS = [...EXTENSION_LIST_FIELDS, 'pinsRead', 'pinsHistory'];
 
 // Machine writes from Eagle and Track, the very updates being re-copied, and reads, which change nothing.
-const NOT_STAFF_ACTIONS = ['project.push', 'organization.push'];
+const NOT_STAFF_ACTIONS = ['project.push', 'project.narrowTwin', 'organization.push'];
 const STAFF_TARGETS_KQL =
   " | where TargetType in ('project', 'organization') and isnotempty(TargetId)" +
   ` | where Action !in (${NOT_STAFF_ACTIONS.map(a => `'${a}'`).join(', ')})` +

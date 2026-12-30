@@ -124,6 +124,18 @@ test('recopyEagleFields', async (t) => {
     assert.deepStrictEqual(calls.writes, []);
   });
 
+  await t.test('copies a Track row whose eagle-<id> twin was only narrowed by a push', async (t) => {
+    const { deps } = harness(t, {
+      projectRows: [mirrored('102')],
+      audit: { targets: [target('eagle-e102', 'project.narrowTwin')] }
+    });
+
+    const summary = await recopyEagleFields(SINCE, deps);
+
+    assert.strictEqual(summary.copy, 1);
+    assert.strictEqual(summary.kept, 0);
+  });
+
   // Every staff-write trace keeps the row, even with its key and changes in the reviewed ids file.
   const relinked = mirrored('207', {
     eagleId: 'eX', pins: ['staffpin'], pinsRead: ['staff'], projectCACPublished: false,
