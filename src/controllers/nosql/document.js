@@ -252,19 +252,16 @@ async function rankRecentUploads(access, limit) {
 
   const ranked = [];
 
-  for (const candidate of candidates) {
-    if (ranked.length >= limit) break;
-
-    const project = await projects.getById(access, candidate.projectId);
-    if (!project) continue;
-
-    // Fetched before the row builder drops a withheld project: one redaction site is worth a
-    // cheap single-partition query on a rare edge.
-    const rows = await documents.newestUploads(access, candidate.projectId);
-    if (rows.length === 0) continue;
-
-    const row = recentUploadRow(rows, project, access);
-    if (row) ranked.push(row);
+  // As many at once as rows are still missing: the same reads as one at a time, in the same order.
+  while (ranked.length < limit && candidates.length > 0) {
+    const batch = candidates.splice(0, limit - ranked.length);
+    const rows = await Promise.all(batch.map(async ({ projectId }) => {
+      const project = await projects.getById(access, projectId);
+      // Fetched before the row builder drops a withheld project: one redaction site is worth a
+      // cheap single-partition query on a rare edge.
+      return project && recentUploadRow(await documents.newestUploads(access, projectId), project, access);
+    }));
+    ranked.push(...rows.filter(Boolean));
   }
 
   return ranked;

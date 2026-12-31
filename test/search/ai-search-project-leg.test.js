@@ -85,6 +85,23 @@ test('leg two pages projects by id, so reshuffled relevance ties cannot drop one
   assert.deepStrictEqual([...scopedIds(calls)].sort(), PROJECT_IDS);
 });
 
+test('the project lookup starts while the direct document search is still out', async (t) => {
+  serve(t);
+  const events = [];
+  const answer = global.fetch;
+  // `serve` puts the real fetch back after the test.
+  global.fetch = async (url, init) => {
+    const index = /\/indexes\/(\w+)\//.exec(url)[1];
+    events.push(`start ${index}`);
+    await new Promise(resolve => setImmediate(resolve));
+    events.push(`end ${index}`);
+    return answer(url, init);
+  };
+  await search(ANON_PROJECTS);
+
+  assert.ok(events.indexOf('start projects') < events.indexOf('end documents'), events.join(', '));
+});
+
 test('staff, who see more projects, never get a smaller document total than anonymous',
   async (t) => {
     serve(t);

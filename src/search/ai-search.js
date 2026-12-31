@@ -970,51 +970,51 @@ async function searchDocuments(opts = {}) {
   // Resolved once: leg two's exclusion clause must repeat leg one's query exactly, `*` included.
   const prefix = opts.prefix !== false;
 
-  const direct = await runSearch(documentsIndex, {
-    ...opts,
-    top,
-    prefix,
-    searchFields: DOCUMENT_SEARCH_FIELDS,
-    select: countOnly ? 'id' : DOCUMENT_SELECT,
-    ...(countOnly ? {} : { highlight: 'displayName,description,displayNameTokens,descriptionTokens' })
-  });
+  // Leg two runs on every page, since eagle-public pages by a total that counts its rows. Never with
+  // no keyword: matching every project name would widen the document filter to the whole corpus.
+  const byName = opts.projectFilter !== undefined && !opts.matchAll;
+  const [direct, projects] = await Promise.all([
+    runSearch(documentsIndex, {
+      ...opts,
+      top,
+      prefix,
+      searchFields: DOCUMENT_SEARCH_FIELDS,
+      select: countOnly ? 'id' : DOCUMENT_SELECT,
+      ...(countOnly ? {} : { highlight: 'displayName,description,displayNameTokens,descriptionTokens' })
+    }),
+    byName ? matchingProjectIds(opts, prefix) : { ids: [] }
+  ]);
 
   const items = [...direct.value];
   let total = direct.count;
   // For the `degraded` mark: one page is one answer however many legs built it.
-  const legs = [direct];
+  const legs = [direct, projects];
 
-  // Leg two runs on every page, since eagle-public pages by a total that counts its rows. Never with
-  // no keyword: matching every project name would widen the document filter to the whole corpus.
-  if (opts.projectFilter !== undefined && !opts.matchAll) {
-    const projects = await matchingProjectIds(opts, prefix);
-    legs.push(projects);
-    if (projects.ids.length > 0) {
-      // The document ACL still applies. `not search.ismatch` with leg one's exact query and the fields
-      // it was sent with (less any the retry dropped) makes the legs disjoint, so paging has no repeats or gaps.
-      const directQuery = buildQuery(tokenize(opts.keywords), opts.fuzzy === true, prefix);
-      const scope = `${inClause('projectId', projects.ids)} and ` +
-        `not search.ismatch('${directQuery.replace(/'/g, "''")}', '${direct.searchFields}', 'full', 'any')`;
-      const byProject = await runSearch(documentsIndex, {
-        matchAll: true,
-        // Only the rows the page still lacks; one when full, as the request is then for the count.
-        top: Math.max(1, top - items.length),
-        select: countOnly ? 'id' : DOCUMENT_SELECT,
-        orderby: opts.orderby,
-        // Leg one owns positions 0..direct.count, so this offset is exact and stateless.
-        skip: Math.max(0, (Number(opts.skip) || 0) - (direct.count || 0)),
-        filter: opts.filter ? `(${opts.filter}) and ${scope}` : scope
-      });
-      legs.push(byProject);
+  if (projects.ids.length > 0) {
+    // The document ACL still applies. `not search.ismatch` with leg one's exact query and the fields
+    // it was sent with (less any the retry dropped) makes the legs disjoint, so paging has no repeats or gaps.
+    const directQuery = buildQuery(tokenize(opts.keywords), opts.fuzzy === true, prefix);
+    const scope = `${inClause('projectId', projects.ids)} and ` +
+      `not search.ismatch('${directQuery.replace(/'/g, "''")}', '${direct.searchFields}', 'full', 'any')`;
+    const byProject = await runSearch(documentsIndex, {
+      matchAll: true,
+      // Only the rows the page still lacks; one when full, as the request is then for the count.
+      top: Math.max(1, top - items.length),
+      select: countOnly ? 'id' : DOCUMENT_SELECT,
+      orderby: opts.orderby,
+      // Leg one owns positions 0..direct.count, so this offset is exact and stateless.
+      skip: Math.max(0, (Number(opts.skip) || 0) - (direct.count || 0)),
+      filter: opts.filter ? `(${opts.filter}) and ${scope}` : scope
+    });
+    legs.push(byProject);
 
-      for (const doc of byProject.value) {
-        if (items.length >= top) break;
-        items.push(doc);
-      }
-
-      // Disjoint legs, so the counts simply add.
-      total = direct.count + byProject.count;
+    for (const doc of byProject.value) {
+      if (items.length >= top) break;
+      items.push(doc);
     }
+
+    // Disjoint legs, so the counts simply add.
+    total = direct.count + byProject.count;
   }
 
   const degraded = mergeDegraded(legs);
