@@ -93,9 +93,6 @@ const config = {
   backupAccount:   process.env.BACKUP_ACCOUNT || '',
   backupContainer: process.env.BACKUP_CONTAINER || '',
 
-  doclingUrl:   process.env.DOCLING_URL      || 'http://eagle-demi:5000',
-  doclingKey:   secretFromEnv('DOCLING_API_KEY'),
-
   // Compared only in controllers/gate.js, so it never reaches a browser. Empty is valid and what
   // prod runs: no gate, and POST /gate 404s.
   accessGatePassword: secretFromEnv('ACCESS_GATE_PASSWORD'),
@@ -116,8 +113,6 @@ const config = {
   // A host that retries 5xx forever is stopped after this many failures inside the window.
   chunkIngestMaxFailures:     intFromEnv('CHUNK_INGEST_MAX_FAILURES', 3),
   chunkIngestFailureWindowMs: intFromEnv('CHUNK_INGEST_FAILURE_WINDOW_MS', 24 * 60 * 60 * 1000),
-
-  doclingTimeout: parseInt(process.env.DOCLING_TIMEOUT_MS || '300000', 10),
 
   // Largest answer ?inline=1 streams to a caller that is not anonymous and edge-stamped; bigger
   // ones get the 302. 0 = no streaming, 302 for all but an edge piece past byte 0 (503).
@@ -244,7 +239,6 @@ const config = {
 
   keycloakUrl:           process.env.KEYCLOAK_URL || 'https://dev.loginproxy.gov.bc.ca/auth',
   keycloakRealm:         process.env.KEYCLOAK_REALM || 'eao-epic',
-  keycloakClientId:      process.env.KEYCLOAK_CLIENT_ID || 'eagle-admin-console',
   keycloakEnabled:       process.env.KEYCLOAK_ENABLED !== 'false',
   // The realm URL a client-credentials token is minted at (services/keycloak-client-token.js).
   get keycloakIssuer() { return `${config.keycloakUrl.replace(/\/+$/, '')}/realms/${config.keycloakRealm}`; },

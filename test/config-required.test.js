@@ -191,7 +191,6 @@ test('an unresolved Key Vault reference reads as unset, never as the credential'
   const settings = {
     MINIO_ACCESS_KEY: 'minioAccess',
     MINIO_SECRET_KEY: 'minioSecret',
-    DOCLING_API_KEY: 'doclingKey',
     ACCESS_GATE_PASSWORD: 'accessGatePassword',
     NOTIFY_API_KEY: 'notifyApiKey',
     TRACK_CLIENT_SECRET: 'trackClientSecret',
