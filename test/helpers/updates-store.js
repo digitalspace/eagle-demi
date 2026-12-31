@@ -1,6 +1,6 @@
 'use strict';
 
-// An in-memory `updates` container, plus `evaluate` and `fakeWhereQuery` for other tests, that run the
+// An in-memory `updates` container, plus `evaluate` and two query fakes for other tests, that run the
 // SQL a repository sends: a dropped clause stops being enforced. `evaluate` throws on unknown terms.
 
 const cosmos = require('../../src/db/cosmos-nosql');
@@ -75,6 +75,50 @@ function compare(left, op, right) {
   return COMPARE[op](left, right);
 }
 
+const IS_TYPE = {
+  STRING: value => typeof value === 'string',
+  NUMBER: value => typeof value === 'number',
+  BOOL: value => typeof value === 'boolean',
+  DEFINED: value => value !== undefined,
+  ARRAY: value => Array.isArray(value),
+  NULL: value => value === null
+};
+
+/** The values of an `IN (...)` list. */
+const listOf = (tokens, params) => tokens.split(',').map(token => valueOf(token.trim(), params));
+
+/** Each term `evaluate` knows: its pattern, and what it answers for the match. */
+const TERMS = [
+  [/^(true|false)$/, ([, word]) => word === 'true'],
+  [new RegExp(`^IS_(STRING|NUMBER|BOOL|DEFINED|NULL|ARRAY)\\(${PATH}\\)$`),
+    ([, type, path], row) => IS_TYPE[type](pathOf(row, path))],
+  [/^STARTSWITH\(c\.([\w.]+), ('[^']*'|@\w+)\)$/, ([, path, prefix], row, params) => {
+    const value = pathOf(row, path);
+    return typeof value === 'string' && value.startsWith(valueOf(prefix, params));
+  }],
+  [/^ARRAY_LENGTH\(c\.([\w.]+)\) (=|!=|<=|>=|<|>) (\S+)$/, ([, path, op, right], row, params) => {
+    const value = pathOf(row, path);
+    return compare(Array.isArray(value) ? value.length : undefined, op, valueOf(right, params));
+  }],
+  [/^ARRAY_CONTAINS\(c\.([\w.]+), ('[^']*'|@\w+)\)$/, ([, path, wanted], row, params) => {
+    const array = pathOf(row, path);
+    return Array.isArray(array) && array.includes(valueOf(wanted, params));
+  }],
+  [/^EXISTS\(SELECT VALUE (\w+) FROM \1 IN c\.([\w.]+) WHERE \1\.(\w+) = (@\w+)\)$/, ([, , path, key, wanted], row, params) => {
+    const array = pathOf(row, path);
+    return Array.isArray(array) && array.some(item => item && item[key] === valueOf(wanted, params));
+  }],
+  [/^EXISTS\(SELECT VALUE (\w+) FROM \1 IN c\.([\w.]+) WHERE \1 IN \(([^)]*)\)\)$/, ([, , path, tokens], row, params) => {
+    const array = pathOf(row, path);
+    const wanted = listOf(tokens, params);
+    return Array.isArray(array) && array.some(item => wanted.includes(item));
+  }],
+  [new RegExp(`^${PATH} IN \\(([^)]*)\\)$`),
+    ([, path, tokens], row, params) => listOf(tokens, params).includes(pathOf(row, path))],
+  [new RegExp(`^${PATH} (=|!=|<=|>=|<|>) (\\S+)$`), ([, path, op, right], row, params) =>
+    compare(pathOf(row, path), op, right.startsWith('c.') ? pathOf(row, right.slice(2)) : valueOf(right, params))]
+];
+
 function evaluate(text, row, params) {
   const expr = text.trim();
   if (wrapped(expr)) return evaluate(expr.slice(1, -1), row, params);
@@ -84,46 +128,9 @@ function evaluate(text, row, params) {
   if (ands.length > 1) return ands.every(part => evaluate(part, row, params));
   if (expr.startsWith('NOT ')) return !evaluate(expr.slice(4), row, params);
 
-  let m = new RegExp(`^IS_(STRING|NUMBER|BOOL|DEFINED|NULL|ARRAY)\\(${PATH}\\)$`).exec(expr);
-  if (m) {
-    const value = pathOf(row, m[2]);
-    if (m[1] === 'STRING') return typeof value === 'string';
-    if (m[1] === 'NUMBER') return typeof value === 'number';
-    if (m[1] === 'BOOL') return typeof value === 'boolean';
-    if (m[1] === 'DEFINED') return value !== undefined;
-    if (m[1] === 'ARRAY') return Array.isArray(value);
-    return value === null;
-  }
-  m = /^STARTSWITH\(c\.([\w.]+), ('[^']*'|@\w+)\)$/.exec(expr);
-  if (m) {
-    const value = pathOf(row, m[1]);
-    return typeof value === 'string' && value.startsWith(valueOf(m[2], params));
-  }
-  m = /^ARRAY_LENGTH\(c\.([\w.]+)\) (=|!=|<=|>=|<|>) (\S+)$/.exec(expr);
-  if (m) {
-    const value = pathOf(row, m[1]);
-    return compare(Array.isArray(value) ? value.length : undefined, m[2], valueOf(m[3], params));
-  }
-  m = /^ARRAY_CONTAINS\(c\.([\w.]+), ('[^']*'|@\w+)\)$/.exec(expr);
-  if (m) {
-    const array = pathOf(row, m[1]);
-    return Array.isArray(array) && array.includes(valueOf(m[2], params));
-  }
-  m = /^EXISTS\(SELECT VALUE (\w+) FROM \1 IN c\.([\w.]+) WHERE \1\.(\w+) = (@\w+)\)$/.exec(expr);
-  if (m) {
-    const array = pathOf(row, m[2]);
-    return Array.isArray(array) && array.some(item => item && item[m[3]] === valueOf(m[4], params));
-  }
-  m = /^EXISTS\(SELECT VALUE (\w+) FROM \1 IN c\.([\w.]+) WHERE \1 IN \(([^)]*)\)\)$/.exec(expr);
-  if (m) {
-    const array = pathOf(row, m[2]);
-    const wanted = m[3].split(',').map(token => valueOf(token.trim(), params));
-    return Array.isArray(array) && array.some(item => wanted.includes(item));
-  }
-  m = new RegExp(`^${PATH} (=|!=|<=|>=|<|>) (\\S+)$`).exec(expr);
-  if (m) {
-    const right = m[3].startsWith('c.') ? pathOf(row, m[3].slice(2)) : valueOf(m[3], params);
-    return compare(pathOf(row, m[1]), m[2], right);
+  for (const [pattern, answers] of TERMS) {
+    const match = pattern.exec(expr);
+    if (match) return answers(match, row, params);
   }
   throw new Error(`updates-store: cannot evaluate "${expr}"`);
 }
@@ -156,6 +163,29 @@ function fakeWhereQuery(t, rows) {
     cosmos.assertQuerySpec(spec, container);
     return { items: answer(rows, spec) };
   });
+}
+
+/**
+ * Mock the Cosmos queries to answer from `rowsByContainer` by evaluating the SQL. Returns the filtered
+ * reads as `{container, spec, options}`; a query with no WHERE, the parent gate's, answers every row.
+ */
+function fakeAclReads(t, rowsByContainer) {
+  const calls = [];
+  const read = (container, spec, options = {}) => {
+    cosmos.assertQuerySpec(spec, container);
+    const rows = rowsByContainer[container] || [];
+    if (!spec.query.includes(' WHERE ')) return rows;
+    calls.push({ container, spec, options });
+    // `NOT ARRAY_CONTAINS(c.read, x)` is undefined, not true, on a row with no `read[]`: Cosmos drops it.
+    return answer(spec.query.includes('c.read') ? rows.filter(row => Array.isArray(row.read)) : rows, spec);
+  };
+  t.mock.method(cosmos, 'query', async (...args) => ({ items: read(...args) }));
+  t.mock.method(cosmos, 'queryFirst', async (...args) => read(...args)[0] ?? null);
+  t.mock.method(cosmos, 'queryValue', async (container, spec, options) => {
+    if (!spec.query.startsWith('SELECT VALUE COUNT(1) ')) throw new Error(`updates-store: not a count ${spec.query}`);
+    return read(container, spec, options).length;
+  });
+  return calls;
 }
 
 function apply(row, operations) {
@@ -230,4 +260,4 @@ function updatesStore(t, rows, { onQuery = null, pageSize = Infinity } = {}) {
   return { store, patches, queries, writes, row: (id) => store.get(String(id)) };
 }
 
-module.exports = { updatesStore, evaluate, fakeWhereQuery };
+module.exports = { updatesStore, evaluate, fakeWhereQuery, fakeAclReads };
