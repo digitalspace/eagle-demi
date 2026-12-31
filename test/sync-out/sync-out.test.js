@@ -777,7 +777,7 @@ test('sync-out', async (t) => {
       const post = calls.find(c => c.method === 'POST' && c.path === '/commentperiod');
       const afterSend = structuredClone(store.row);
 
-      tt.mock.method(projects, 'getByEagleId', async () =>
+      tt.mock.method(projects, 'readByEagleId', async () =>
         ({ id: 'p-207', eagleId: afterSend.eagleProjectId, read: PUBLIC_ACL }));
       tt.mock.method(notifications, 'readForWrite', async () => null);
       tt.mock.method(commentPeriods, 'readForWriteByEagleId', async (eagleId) =>

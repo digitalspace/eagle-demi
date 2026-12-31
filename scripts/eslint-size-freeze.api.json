@@ -62,7 +62,7 @@
   "test/azure/main-bicep-wiring.test.js": {"max-lines":[1746]},
   "test/controllers/document-download.test.js": {"max-lines":[991]},
   "test/controllers/nosql-controllers.test.js": {"max-lines":[2351]},
-  "test/controllers/nosql/eagle-push.test.js": {"max-lines":[1418]},
+  "test/controllers/nosql/eagle-push.test.js": {"max-lines":[1417]},
   "test/controllers/nosql/pdf-title.test.js": {"max-lines":[1022]},
   "test/controllers/nosql/public-read-push.test.js": {"max-lines":[1495]},
   "test/controllers/nosql/update-push.test.js": {"max-lines":[1363]},

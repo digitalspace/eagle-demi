@@ -32,7 +32,7 @@ const rowAt = (read, overrides = {}) =>
 function wire(t, stored) {
   const upserted = [];
   const messages = [];
-  t.mock.method(projects, 'getByEagleId', async () => storedProject());
+  t.mock.method(projects, 'readByEagleId', async () => storedProject());
   t.mock.method(documents, 'readForWrite', async () => stored);
   t.mock.method(documents, 'getById', async () => stored);
   t.mock.method(documents, 'upsert', async (item) => { upserted.push(item); return item; });

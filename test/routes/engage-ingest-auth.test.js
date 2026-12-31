@@ -116,8 +116,7 @@ test('the ENGAGE ingest admits ENGAGE and nobody else', async (t) => {
   await t.test('a new engagement through the dispatcher is stored, answered 201 and queued', async (t) => {
     const engage = gatewayCaller(t, 'engage', ['demi-service-write']);
     stubRegistry(t, [engage.row]);
-    t.mock.method(projects, 'getByEagleId', async () => storedProject());
-    t.mock.method(projects, 'readForWriteByEagleId', async () => null);
+    t.mock.method(projects, 'readByEagleId', async () => storedProject());
     t.mock.method(notifications, 'readForWrite', async () => null);
     t.mock.method(commentPeriods, 'readForWriteByEngagementId', async () => null);
     t.mock.method(commentPeriods, 'readForWrite', async () => null);

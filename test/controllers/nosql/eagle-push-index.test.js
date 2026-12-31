@@ -20,7 +20,7 @@ const { setExtractionEnv, fakeQueueAndStore } = require('../../extraction/fakes'
 /** One stored document row, read back and written as Cosmos would, plus the index rows sent. */
 function wire(t) {
   let stored = null;
-  t.mock.method(projects, 'getByEagleId', async () => storedEagleProject());
+  t.mock.method(projects, 'readByEagleId', async () => storedEagleProject());
   t.mock.method(documents, 'getById', async () => stored && structuredClone(stored));
   t.mock.method(documents, 'upsert', async (item) => { stored = item; return item; });
   documentReadForWriteFromGet(t);
