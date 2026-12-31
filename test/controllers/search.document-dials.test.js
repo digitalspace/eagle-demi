@@ -50,10 +50,7 @@ function cosmosStore(t) {
   t.mock.method(cosmos, 'queryPage', async () => []);
   t.mock.method(cosmos, 'query', async (container, spec) => {
     if (container !== 'documents') return { items: [] };
-    // `evaluate` has no scalar IN.
-    const where = /^SELECT .+? FROM c WHERE (.+)$/s.exec(spec.query)[1]
-      .replace(/c\.(\w+) IN \(([^)]*)\)/g, (_, field, names) =>
-        `(${names.split(', ').map(name => `c.${field} = ${name}`).join(' OR ')})`);
+    const where = /^SELECT .+? FROM c WHERE (.+)$/s.exec(spec.query)[1];
     const params = Object.fromEntries(spec.parameters.map(p => [p.name, p.value]));
     return { items: structuredClone(ROWS.filter(row => evaluate(where, row, params))) };
   });

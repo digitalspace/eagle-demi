@@ -30,11 +30,8 @@ const row = (id, vis) => ({
 function store(t, rows) {
   const method = (target, name, matched) => t.mock.method(target, name, async (container, spec) => {
     if (container !== 'updates') return { items: [] };
-    // `fakeWhereQuery` knows no IN on a plain field.
-    const query = spec.query.replace(/c\.id IN \(([^)]+)\)/,
-      (_, names) => `(${names.split(', ').map(param => `c.id = ${param}`).join(' OR ')})`);
-    const { items } = await matched(container, { ...spec, query });
-    return { items: query.startsWith('SELECT VALUE COUNT(1)') ? [items.length] : items };
+    const { items } = await matched(container, spec);
+    return { items: spec.query.startsWith('SELECT VALUE COUNT(1)') ? [items.length] : items };
   });
   fakeWhereQuery({ mock: { method } }, rows);
   t.mock.method(aiSearch, 'searchActivities', async () => ({ count: rows.length, items: rows.map(({ id }) => ({ id })) }));

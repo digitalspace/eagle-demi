@@ -10,6 +10,7 @@ const projects = require('../../src/repositories/projects');
 const documents = require('../../src/repositories/documents');
 const chunks = require('../../src/repositories/chunks');
 const { TIER, systemAccess } = require('../../src/helpers/access-sql');
+const { fakeAclReads } = require('../helpers/updates-store');
 
 const PUBLIC = { tier: TIER.PUBLIC, roles: ['public'], projectScope: null };
 const ADMIN = { tier: TIER.PRIVILEGED, roles: ['public', 'sysadmin'], projectScope: null };
@@ -45,19 +46,22 @@ function captureQuery(t) {
   return calls;
 }
 
+const idsOf = ({ items }) => items.map(row => row.id);
+
 test('projects repository', async (t) => {
   t.afterEach(() => t.mock.restoreAll());
 
-  await t.test('anonymous list applies the ACL predicate and never a bare SELECT', async () => {
-    const calls = captureQuery(t);
-    await projects.listVisible(PUBLIC, {});
+  const rows = [
+    { id: '207', name: 'a', read: ['staff', 'public'] },
+    { id: '208', name: 'b', read: ['staff', 'public'] },
+    { id: '209', name: 'c', read: ['staff'], isPublished: true },
+    { id: '210', name: 'd', read: ['public', 'compliance'] },
+    { id: '211', name: 'no read[]' }
+  ];
 
-    const { spec } = calls[0];
-    // A catalog projection, not `*` — PUBLIC carries no level, which is the anonymous one.
-    assert.match(spec.query,
-      /^SELECT VALUE \{ "(\w+)": c\["\1"\](, "(\w+)": c\["\3"\])* \} FROM c WHERE /);
-    assert.match(spec.query, /EXISTS\(SELECT VALUE r FROM r IN c\.read/);
-    assert.ok(spec.parameters.some(p => p.value === 'public'));
+  await t.test('anonymous list answers public rows only, whatever isPublished says', async () => {
+    fakeAclReads(t, { projects: rows });
+    assert.deepStrictEqual(idsOf(await projects.listVisible(PUBLIC, {})), ['207', '208']);
   });
 
   await t.test('listVisible projects through selectFor', async () => {
@@ -67,27 +71,24 @@ test('projects repository', async (t) => {
     await projects.listVisible({ ...PUBLIC, level: 4 }, {});
     await projects.listVisible(systemAccess(), {});
 
-    assert.match(calls[0].spec.query, /^SELECT VALUE \{ "/, 'an anonymous read projects named fields');
+    assert.match(calls[0].spec.query,
+      /^SELECT VALUE \{ "(\w+)": c\["\1"\](, "(\w+)": c\["\3"\])* \} FROM c WHERE /,
+      'an anonymous read projects named fields');
     assert.ok(!calls[0].spec.query.includes('c["_etag"]'),
       'the concurrency token has maxVis 2 and must not leave Cosmos for an anonymous caller');
     assert.match(calls[1].spec.query, /^SELECT \* FROM c WHERE /, 'level 0 reads the whole row');
   });
 
   await t.test('privileged list is unrestricted but for the sealed compartment', async () => {
-    const calls = captureQuery(t);
-    await projects.listVisible(ADMIN, {});
-    assert.match(calls[0].spec.query, /WHERE \(\(NOT ARRAY_CONTAINS\(c\.read, 'compliance'\)\)\)/);
-    assert.ok(!/EXISTS/.test(calls[0].spec.query), 'the role predicate is still lifted');
+    fakeAclReads(t, { projects: rows });
+    assert.deepStrictEqual(idsOf(await projects.listVisible(ADMIN, {})), ['207', '208', '209']);
   });
 
   await t.test('scoped list restricts to the caller partitions, keeping the ACL', async () => {
-    const calls = captureQuery(t);
-    await projects.listVisible(SCOPED, {});
-
-    const { spec } = calls[0];
-    assert.match(spec.query, /EXISTS/, 'role ACL must still apply');
-    assert.match(spec.query, /c\.id IN \(@scope0\)/, 'partition restriction must apply');
-    assert.ok(spec.parameters.some(p => p.value === '207'));
+    fakeAclReads(t, { projects: rows });
+    // 209 is in scope and staff-only, 208 is public and out of scope.
+    const access = { ...SCOPED, projectScope: ['207', '209'] };
+    assert.deepStrictEqual(idsOf(await projects.listVisible(access, {})), ['207']);
   });
 
   await t.test('list criteria carry no provenance predicate', async () => {
@@ -160,6 +161,15 @@ test('projects repository', async (t) => {
 test('documents repository', async (t) => {
   t.afterEach(() => t.mock.restoreAll());
 
+  const rows = [
+    { id: 'open', projectId: '207', read: ['staff', 'public'] },
+    { id: 'other', projectId: '208', read: ['staff', 'public'] },
+    { id: 'staff', projectId: '207', read: ['staff'] },
+    { id: 'sealed', projectId: '207', read: ['compliance'], sealedAt: '2026-01-01T00:00:00.000Z' },
+    // Sealed by an Eagle push: not a DEMI seal, so it has nothing to release.
+    { id: 'unstamped', projectId: '207', read: ['compliance'] }
+  ];
+
   await t.test('a project filter scopes the query to one partition', async () => {
     const calls = captureQuery(t);
     await documents.listVisible(PUBLIC, { projectId: '207' });
@@ -217,10 +227,10 @@ test('documents repository', async (t) => {
   });
 
   await t.test('without a project it stays cross-partition but still ACL-filtered', async () => {
-    const calls = captureQuery(t);
-    await documents.listVisible(PUBLIC, {});
+    const calls = fakeAclReads(t, { documents: rows });
+    assert.deepStrictEqual(idsOf(await documents.listVisible(PUBLIC, {})), ['open', 'other']);
+    assert.strictEqual(await documents.countVisible(PUBLIC, {}), 2, 'the count leaves out the same rows');
     assert.strictEqual(calls[0].options.partitionKey, undefined);
-    assert.match(calls[0].spec.query, /EXISTS/);
   });
 
   await t.test("projectId '' selects the unlinked partition here too", async () => {
@@ -277,76 +287,57 @@ test('documents repository', async (t) => {
   });
 
   await t.test('getById without a project id filters in the query, not after', async () => {
-    const calls = captureQuery(t);
-    await documents.getById(PUBLIC, 'doc1');
-    assert.match(calls[0].spec.query, /EXISTS/,
+    fakeAclReads(t, { documents: rows });
+    assert.strictEqual((await documents.getById(PUBLIC, 'open')).id, 'open');
+    assert.strictEqual(await documents.getById(PUBLIC, 'staff'), null,
       'an unreadable document must never reach this process');
   });
 
   // Controller tests mock `listSealed`, so only this catches a dropped criterion turning
   // GET /api/sealed into every document the caller can see.
   await t.test('listSealed narrows to level 0 ON TOP OF the visibility predicate', async () => {
-    const calls = captureQuery(t);
-    await documents.listSealed({ ...COMPLIANCE, compartment: true }, {});
-
-    const { spec } = calls[0];
-    assert.match(spec.query, /ARRAY_CONTAINS\(c\.read, 'compliance'\) AND IS_STRING\(c\.sealedAt\)/,
-      'level 0 AND stamped: a row an Eagle push sealed is not a DEMI seal and has nothing to release');
-    assert.match(spec.query, /EXISTS\(SELECT VALUE r FROM r IN c\.read/,
-      'the ACL predicate composes first — the criterion narrows, it never replaces');
-    assert.ok(spec.parameters.some(p => p.value === 'compliance'),
-      'the caller\'s own role is bound in, not assumed');
-    assert.ok(!spec.query.includes('NOT ARRAY_CONTAINS'),
-      'a compartment read is the one read that lifts the exclusion');
+    fakeAclReads(t, { documents: rows });
+    assert.deepStrictEqual(idsOf(await documents.listSealed({ ...COMPLIANCE, compartment: true }, {})), ['sealed']);
   });
 
   await t.test('listSealed answers a caller outside the compartment with nothing', async () => {
-    const calls = captureQuery(t);
-    // Both halves of the seal: the role without the compartment flag, and the flag without the
-    // role. Each keeps the exclusion, which contradicts the criterion — the query matches nothing.
-    await documents.listSealed(COMPLIANCE, {});
-    await documents.listSealed({ ...ADMIN, compartment: true }, {});
-
-    for (const { spec } of calls) {
-      assert.match(spec.query, /NOT ARRAY_CONTAINS\(c\.read, 'compliance'\)/);
-      assert.match(spec.query, /ARRAY_CONTAINS\(c\.read, 'compliance'\)/);
-    }
+    fakeAclReads(t, { documents: rows });
+    // Both halves of the seal: the role without the compartment flag, and the flag without the role.
+    assert.deepStrictEqual(idsOf(await documents.listSealed(COMPLIANCE, {})), []);
+    assert.deepStrictEqual(idsOf(await documents.listSealed({ ...ADMIN, compartment: true }, {})), []);
   });
 });
 
 test('chunks repository', async (t) => {
   t.afterEach(() => t.mock.restoreAll());
 
-  await t.test('anonymous list applies the ACL predicate', async () => {
-    const calls = captureQuery(t);
-    await chunks.listVisible(PUBLIC, {});
+  // `out` sits in a document whose id is the scoped caller's project id.
+  const rows = [
+    { id: 'in', documentId: 'd1', projectId: '207', read: ['staff', 'public'] },
+    { id: 'staff', documentId: 'd1', projectId: '207', read: ['staff'] },
+    { id: 'out', documentId: '207', projectId: '208', read: ['staff', 'public'] },
+    { id: 'sealed', documentId: 'd1', projectId: '207', read: ['public', 'compliance'] },
+    { id: 'no-read', documentId: 'd1', projectId: '207' }
+  ];
 
-    const { spec, container } = calls[0];
-    // One container for chunks. `chunks_fts` existed briefly for Cosmos full-text search and is
-    // gone; this constant addresses every chunk WRITE too, so a wrong value splits the corpus.
-    assert.strictEqual(container, 'chunks');
-    assert.match(spec.query, /^SELECT \* FROM c WHERE /);
-    assert.match(spec.query, /EXISTS\(SELECT VALUE r FROM r IN c\.read/);
+  await t.test('anonymous list applies the ACL predicate', async () => {
+    // The seeded name is the assertion on CONTAINER, which addresses every chunk WRITE too: a wrong
+    // value splits the corpus.
+    const calls = fakeAclReads(t, { chunks: rows });
+    assert.deepStrictEqual(idsOf(await chunks.listVisible(PUBLIC, {})), ['in', 'out']);
+    assert.match(calls[0].spec.query, /^SELECT \* FROM c WHERE /);
   });
 
   await t.test('privileged list is the whole-corpus read source, bar the sealed compartment', async () => {
-    const calls = captureQuery(t);
-    await chunks.listVisible(ADMIN, {});
-    assert.match(calls[0].spec.query, /WHERE \(\(NOT ARRAY_CONTAINS\(c\.read, 'compliance'\)\)\)/);
-    assert.ok(!/EXISTS/.test(calls[0].spec.query), 'the role predicate is still lifted');
+    fakeAclReads(t, { chunks: rows });
+    assert.deepStrictEqual(idsOf(await chunks.listVisible(ADMIN, {})), ['in', 'staff', 'out']);
   });
 
   // `chunks` is the one container partitioned off the project; visibilityFor() uses its argument as
   // the scope field, so 'documentId' would compare project ids to document ids and match nothing.
   await t.test('scoped callers are restricted on projectId, NEVER on documentId', async () => {
-    const calls = captureQuery(t);
-    await chunks.listVisible(SCOPED, {});
-
-    const { spec } = calls[0];
-    assert.match(spec.query, /c\.projectId IN \(/, 'scope must ride projectId');
-    assert.ok(!/c\.documentId IN \(/.test(spec.query),
-      'scope must NOT be applied to the partition key');
-    assert.ok(spec.parameters.some(p => p.value === '207'));
+    fakeAclReads(t, { chunks: rows });
+    assert.deepStrictEqual(idsOf(await chunks.listVisible(SCOPED, {})), ['in']);
   });
 
   await t.test('a documentId filter is bound and becomes a single-partition read', async () => {

@@ -50,11 +50,7 @@ function stubStore(t, { sources = ['wildfire', 'nrpti'] } = {}) {
     if (!ROWS[container]) return { items: [] };
     listedFor.push(params['@projectId']);
     const [, where] = /WHERE (.+) ORDER BY/.exec(spec.query);
-    // `evaluate` reads neither a field IN list nor a bare `false`, so both are spelled out.
-    const predicate = where.replace(/(c\.[\w.]+) IN \(([^)]*)\)/g,
-      (_, field, names) => `(${names.split(', ').map(name => `${field} = ${name}`).join(' OR ')})`)
-      .replace(/^false$/, 'IS_DEFINED(c.neverStored)');
-    return { items: ROWS[container].filter(row => evaluate(predicate, row, params)) };
+    return { items: ROWS[container].filter(row => evaluate(where, row, params)) };
   });
   return { listedFor };
 }

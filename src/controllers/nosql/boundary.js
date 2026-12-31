@@ -208,7 +208,7 @@ exports.deleteBoundary = async (req, res) => {
       detail: { type: existing.type, name: existing.name, isPublished: existing.isPublished }
     });
 
-    return res.json({ message: 'Boundary deleted successfully', deleted: existing });
+    return res.json({ message: 'Boundary deleted successfully', deleted: served(existing) });
   } catch (err) {
     return serverError(res, err, 'deleteBoundary failed');
   }
