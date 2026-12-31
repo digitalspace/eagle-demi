@@ -291,9 +291,11 @@ paths:
             `dateCompleted` or `dateAdded` in either direction, the first usable key only;
             `-dateStarted` when none is usable, and any key not used is reported under
             `meta[0].dropped.sort`. The `open` rail (see `and[status]`) always orders by
-            `dateCompleted` ascending. On List, Organization, Comment, ProjectNotification and
-            CommentPeriod (except the `open` rail), a row whose own dial hides the sort field (the
-            default one when no key is usable) from the caller is left out of the list and the count.
+            `dateCompleted` ascending. On List, Organization, Comment, ProjectNotification,
+            RecentActivity (without `keywords` or `top`) and CommentPeriod (except the `open` rail),
+            a row whose own dial hides the sort field (the default one when no key is usable) from
+            the caller is left out of the list and the count. For `-publishDate` on RecentActivity
+            that is the dial on the field it orders by.
           schema:
             type: string
       responses:
@@ -9678,7 +9680,10 @@ paths:
         - name: sort
           in: query
           required: false
-          description: Sort key, `-` prefix for descending. Default `-dateAdded`, or index rank with `q`.
+          description: >-
+            Sort key, `-` prefix for descending. Default `-dateAdded`, or index rank with `q`. Without
+            `q`, a row whose own dial hides the sort field from the caller is left out of the list and
+            the count.
           schema:
             type: string
             enum: [dateAdded, -dateAdded, dateUpdated, -dateUpdated, publishDate, -publishDate, headline,

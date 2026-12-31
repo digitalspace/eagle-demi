@@ -8,7 +8,7 @@
 const cosmos = require('../db/cosmos-nosql');
 const { pageSizeFor, MAX_PAGE_DEPTH } = require('./access-sql');
 const {
-  eq, inList, isDefinedAndNotNull, assertFilterable, selectWhere, selectFor, countWhere, readPage
+  eq, inList, isDefinedAndNotNull, assertFilterable, selectWhere, selectFor, countWhere, orderDials, readPage
 } = require('../repositories/_sql');
 const { levelOf } = require('../vis/level');
 const { spellingsOf } = require('./spellings');
@@ -337,9 +337,7 @@ function cosmosKind({ container, entity, partitionField, defaultOrder }) {
     access, partitionField, criteria, select: selectFor(entity, access, partitionField), orderBy
   });
   // A row's place in the default order shows its value there, so the row's dial on it applies as on `sort=`.
-  const orderFields = [...(defaultOrder || '').matchAll(/c\.([\w.]+)/g)].map(([, field]) => field);
-  const defaultCriteria = (access, criteria) =>
-    [...criteria, ...orderFields.map(field => ({ clause: dialAllows(field, levelOf(access)), params: [] }))];
+  const defaultCriteria = (access, criteria) => [...criteria, ...orderDials(access, defaultOrder)];
   return {
     async list(access, { criteria, orderBy, pageNum, pageSize, fetch }) {
       const where = orderBy ? criteria : defaultCriteria(access, criteria);

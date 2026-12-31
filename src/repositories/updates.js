@@ -13,12 +13,11 @@ const notifications = require('./notifications');
 const { hiddenParentIds, forgetParents } = require('./parent-gate');
 const { readParent } = require('../helpers/update-parent');
 const { presenceClause } = require('../helpers/native-query');
-const { dialAllows } = require('../helpers/dial');
 const config = require('../config');
 const { logger } = require('../utils/logger');
 const {
   eq, inList, selectWhere, selectFor, countWhere, pageOptions, orderByFrom,
-  readPage, fetchAll, readDemiRowByEagleId, listDemiSyncPending, RELEASABLE_PENDING
+  orderDials, readPage, fetchAll, readDemiRowByEagleId, listDemiSyncPending, RELEASABLE_PENDING
 } = require('./_sql');
 
 const CONTAINER = 'updates';
@@ -40,9 +39,11 @@ function publishOrderField() {
   return config.updatesPublishDateFallback ? 'dateAdded' : 'publishDate';
 }
 
-// A `publishDate` sort may run on `dateAdded`, so that field's dial gates the row too.
-const orderDial = (access, publishSorted) => (publishSorted && config.updatesPublishDateFallback
-  ? [{ clause: dialAllows('dateAdded', levelOf(access)), params: [] }] : []);
+const orderFor = sortBy =>
+  orderByFrom(sortBy, SORTABLE, DEFAULT_ORDER, { ...SORT_ALIASES, publishDate: publishOrderField() });
+
+/** The ORDER BY a native list runs for the one asked, so its dials are those of the field really ordered by. */
+const nativeOrder = (orderBy = DEFAULT_ORDER) => orderBy.replace(/^c\.publishDate\b/, `c.${publishOrderField()}`);
 
 /**
  * Older rows hold `pinned` as Eagle sent it, or not at all, and Cosmos drops a row lacking the
@@ -316,8 +317,7 @@ function criteriaFor(access, { projectId, keywords, types, hasDocument, dateAdde
  * @param {string}   [opts.dateAddedBefore]  EXCLUSIVE ISO upper bound — see dateCriteria
  */
 async function list(access, { pageNum, pageSize, sortBy, ...filters } = {}) {
-  const spec = listSpec(access, await inEagleIdSpace(access), filters, await parentCriteria(access),
-    orderByFrom(sortBy, SORTABLE, DEFAULT_ORDER, { ...SORT_ALIASES, publishDate: publishOrderField() }));
+  const spec = listSpec(access, await inEagleIdSpace(access), filters, await parentCriteria(access), orderFor(sortBy));
 
   return readPage(CONTAINER, spec, { pageNum, pageSize });
 }
@@ -327,7 +327,7 @@ function listSpec(access, scoped, filters, parents, orderBy) {
   return selectWhere({
     access: scoped,
     partitionField: SCOPE_FIELD,
-    criteria: [...criteriaFor(access, filters), ...parents],
+    criteria: [...criteriaFor(access, filters), ...orderDials(access, orderBy), ...parents],
     select: selectFor(CONTAINER, access, PARTITION_FIELD),
     orderBy
   });
@@ -361,15 +361,14 @@ async function listByIds(access, ids) {
   return items;
 }
 
-/** The same predicate as the read, so the total cannot describe rows the page may not carry. */
-async function count(access, {
-  projectId, keywords, types, hasDocument, dateAddedFrom, dateAddedBefore
-} = {}) {
+/** The same predicate as the read, `sortBy` included, so the total cannot describe rows the page may not carry. */
+async function count(access, { sortBy, ...filters } = {}) {
   const spec = countWhere({
     access: await inEagleIdSpace(access),
     partitionField: SCOPE_FIELD,
     criteria: [
-      ...criteriaFor(access, { projectId, keywords, types, hasDocument, dateAddedFrom, dateAddedBefore }),
+      ...criteriaFor(access, filters),
+      ...orderDials(access, orderFor(sortBy)),
       ...await parentCriteria(access)
     ]
   });
@@ -408,30 +407,29 @@ async function nativeSpec(access, criteria, orderBy) {
   return selectWhere({
     access: await inEagleIdSpace(access),
     partitionField: SCOPE_FIELD,
-    criteria: [...liveCriteria(access), ...criteria, ...orderDial(access, /^c\.publishDate /.test(orderBy || '')),
-      ...await parentCriteria(access)],
+    criteria: [...liveCriteria(access), ...criteria, ...orderDials(access, orderBy), ...await parentCriteria(access)],
     select: selectFor(CONTAINER, access, PARTITION_FIELD),
-    orderBy: orderBy && orderBy.replace(/^c\.publishDate /, `c.${publishOrderField()} `)
+    orderBy
   });
 }
 
 const nativeRepository = Object.freeze({
   async list(access, { criteria, orderBy, pageNum, pageSize }) {
-    return readPage(CONTAINER, await nativeSpec(access, criteria, orderBy || DEFAULT_ORDER), { pageNum, pageSize });
+    return readPage(CONTAINER, await nativeSpec(access, criteria, nativeOrder(orderBy)), { pageNum, pageSize });
   },
   async count(access, { criteria, parsed }) {
+    const orderBy = nativeOrder(parsed?.sort ? `c.${parsed.sort.field}` : undefined);
     const spec = countWhere({
       access: await inEagleIdSpace(access),
       partitionField: SCOPE_FIELD,
-      criteria: [...liveCriteria(access), ...criteria, ...orderDial(access, parsed?.sort?.field === 'publishDate'),
-        ...await parentCriteria(access)]
+      criteria: [...liveCriteria(access), ...criteria, ...orderDials(access, orderBy), ...await parentCriteria(access)]
     });
     const { items } = await cosmos.query(CONTAINER, spec, {});
     return items[0] || 0;
   },
   // Unsorted unless asked: the caller re-imposes the index's ranking.
   async readAll(access, { criteria, orderBy }) {
-    return fetchAll(CONTAINER, await nativeSpec(access, criteria, orderBy));
+    return fetchAll(CONTAINER, await nativeSpec(access, criteria, orderBy && nativeOrder(orderBy)));
   },
   // Mirrored: the DEMI id is the Eagle `_id`, so one point read answers both.
   getById
