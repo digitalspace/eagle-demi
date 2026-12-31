@@ -1032,10 +1032,10 @@ test('the bulk download worker', async (t) => {
     assert.deepStrictEqual(released, []);
   });
 
-  await t.test('a rejected upload fails the part instead of hanging on it', async (tt) => {
+  await t.test('a rejected upload fails the part instead of hanging on it', { timeout: 5000 }, async (tt) => {
     config.bulkFetchAhead = 3;
-    // More than one document, so the window is holding opens when the upload dies: the outage that
-    // fails the upload is the outage that makes those opens slow, and waiting them out is the hang.
+    // The outage that fails the upload also stalls the opens in the window; waiting on them hangs.
+    const heldOpens = [];
     const docs = [doc('d1'), doc('d2'), doc('d3'), doc('d4')];
     const { patches } = harness(tt, {
       row: job(docs),
@@ -1043,16 +1043,16 @@ test('the bulk download worker', async (t) => {
       getObjectStream: async key => {
         // Never ends, so the entry await only settles if the upload rejection reaches it.
         if (key === 'etl/d1.pdf') return new PassThrough();
-        await new Promise(resolve => setTimeout(resolve, 2000).unref());
+        await new Promise(resolve => { heldOpens.push(resolve); });
         return new PassThrough();
       },
       putObjectStream: async () => { throw new Error('403 from the object store'); }
     });
     tt.mock.method(logger, 'error', () => {});
 
-    const started = Date.now();
     await assert.rejects(worker.run('job-1'), /403 from the object store/);
-    assert.ok(Date.now() - started < 500, 'an upload nobody watches parks a Function instance for 30 minutes');
+    assert.ok(heldOpens.length > 0, 'the job has to reject while the window still holds opens');
+    heldOpens.forEach(finishOpen => finishOpen());
     assert.strictEqual(statusPatch(patches).status, 'failed');
   });
 

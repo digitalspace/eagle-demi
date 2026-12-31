@@ -17,7 +17,7 @@ const { writeRow, queued, actorOf, auditFor, notWritable, STAFF_READ, PUBLIC_REA
 const { UPDATE } = require('../sync-out/kinds');
 const images = require('./update-images');
 const { logger } = require('../utils/logger');
-const { withoutControlsOrNull } = require('../helpers/html-entities');
+const { withoutControls, withoutControlsOrNull } = require('../helpers/html-entities');
 
 /** updateRules.js:11. */
 const STATUSES = Object.freeze(['draft', 'published', 'archived']);
@@ -97,10 +97,10 @@ function imageErrors(image, label, { requireDocument }) {
     .map(([key, message]) => [key === 'body' ? label : `${label}.${key}`, message]));
   if (!isObject(image)) return errors;
   if (isBlank(image.document) && requireDocument) errors[`${label}.document`] = 'is required';
-  if (!isBlank(image.document) && isBlank(image.alt)) errors[`${label}.alt`] = 'is required with a document';
-  // Rendered on a public page, so markup is refused rather than stripped the way the mirror does.
+  if (!isBlank(image.document) && isBlank(withoutControls(image.alt))) errors[`${label}.alt`] = 'is required with a document';
+  // Public text, so markup is refused, not stripped as the mirror does; judged as stored, without controls.
   for (const key of ['alt', 'caption', 'credit']) {
-    if (typeof image[key] === 'string' && hasTag(image[key])) errors[`${label}.${key}`] = 'must be plain text, no HTML tags';
+    if (typeof image[key] === 'string' && hasTag(withoutControls(image[key]))) errors[`${label}.${key}`] = 'must be plain text, no HTML tags';
   }
   return errors;
 }

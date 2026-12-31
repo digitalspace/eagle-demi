@@ -82,10 +82,38 @@ function withoutControlsOrNull(text) {
 /** Tags that end a block of text: `<li>One</li><li>Two</li>` reads "One Two", not "OneTwo". */
 const BLOCK_TAG = /<\/?(?:br|p|div|li|ul|ol|h[1-6]|blockquote|tr|td|th|table|section|article)\b[^>]*>/gi;
 
-/** `pattern` replaced only up to the last `>`: no tag closes past it, and a scan there is quadratic. */
-function replaceTags(text, pattern, replacement) {
-  const end = text.lastIndexOf('>') + 1;
+/** `pattern` replaced only up to the last `close`: no match ends past it, and a scan there is quadratic. */
+function replaceTags(text, pattern, replacement, close = '>') {
+  const end = text.lastIndexOf(close) + close.length;
   return text.slice(0, end).replace(pattern, replacement) + text.slice(end);
+}
+
+/**
+ * Comments, then elements named in `names` with all they hold, each replaced by a space. One that
+ * never closes stays, and its name is not looked for again: a run of them would be quadratic.
+ */
+function withoutElements(html, names) {
+  const text = replaceTags(String(html), /<!--[\s\S]*?-->/g, ' ', '-->');
+  const opening = new RegExp(`<(${names.join('|')})\\b`, 'gi');
+  const closings = new Map(names.map(name => [name, new RegExp(`</${name}>`, 'gi')]));
+  let kept = '';
+  let from = 0;
+  for (let open = opening.exec(text); open; open = opening.exec(text)) {
+    const name = open[1].toLowerCase();
+    const closing = closings.get(name);
+    if (!closing) continue;
+    const tagEnd = text.indexOf('>', opening.lastIndex);
+    if (tagEnd === -1) break;
+    closing.lastIndex = tagEnd + 1;
+    if (closing.test(text)) {
+      kept += `${text.slice(from, open.index)} `;
+      from = closing.lastIndex;
+      opening.lastIndex = from;
+    } else {
+      closings.delete(name);
+    }
+  }
+  return kept + text.slice(from);
 }
 
 /** Tags removed until none is left, so a split tag (`<<b>script>`) cannot rejoin into one. */
@@ -111,4 +139,4 @@ function plainTextOf(html) {
     .trim();
 }
 
-module.exports = { decodeEntities, escapeHtml, plainTextOf, replaceTags, withoutControls, withoutControlsOrNull };
+module.exports = { decodeEntities, escapeHtml, plainTextOf, replaceTags, withoutControls, withoutControlsOrNull, withoutElements };

@@ -11,7 +11,7 @@ const os = require('node:os');
 const path = require('node:path');
 
 const { logger } = require('../utils/logger');
-const { decodeEntities, replaceTags, withoutControls } = require('../helpers/html-entities');
+const { decodeEntities, replaceTags, withoutControls, withoutElements } = require('../helpers/html-entities');
 
 /** The registry's origin. Every href on a document page is relative to it. */
 const REGISTRY_ORIGIN = 'https://iaac-aeic.gc.ca';
@@ -173,10 +173,11 @@ function parsePdfLink(html) {
  * The GC template around every document page. Its menu carries an `<h2>` ("Registry") ahead of the
  * document's own, so a read that kept it would take the menu for the title.
  */
-const FURNITURE = /<(script|style|form|nav|header|footer)\b[^>]*>[\s\S]*?<\/\1>/gi;
+const FURNITURE = ['script', 'style', 'form', 'nav', 'header', 'footer'];
 
 /** Where the document stops and the template resumes: the page-details block, or `</main>`. */
-const CONTENT_END = /<div\b[^>]*\bid=["']?def-preFooter\b|<\/main\b/i;
+// Attributes stop at `<` too: a run of `<div` that never closes would be quadratic.
+const CONTENT_END = /<div\b[^<>]*\bid=["']?def-preFooter\b|<\/main\b/i;
 
 /** Tags that end a paragraph. An inline tag — `<em>`, `<abbr>` — does not, so a sentence stays one. */
 const BLOCK_BREAK = /<\/(?:p|div|section|h[1-6]|li|ul|ol|tr|table|blockquote|dt|dd|dl)\s*>/gi;
@@ -194,19 +195,17 @@ const INLINE_MIN_CHARS = 500;
  * @returns {{text: string, title: string|null}|null} paragraphs, or null with no main content
  */
 function parseInlineContent(html) {
-  let markup = String(html).replace(/<!--[\s\S]*?-->/g, ' ').replace(FURNITURE, ' ');
+  let markup = withoutElements(html, FURNITURE);
   const end = CONTENT_END.exec(markup);
   if (end) markup = markup.slice(0, end.index);
 
   // The document's heading is where its content starts: everything above it belongs to the page.
-  const heading = /<h2\b[^>]*>/i.exec(markup);
-  if (!heading) return null;
-  const body = markup.slice(heading.index);
+  const heading = markup.search(/<h2\b/i);
+  if (heading === -1 || !markup.includes('>', heading)) return null;
+  const body = markup.slice(heading);
 
-  const paragraphs = body
-    .replace(/<br\s*\/?>/gi, '\n')
-    .replace(BLOCK_BREAK, '\n\n')
-    .replace(/<[^>]*>/g, ' ')
+  const paragraphs = replaceTags(
+    body.replace(/<br\s*\/?>/gi, '\n').replace(BLOCK_BREAK, '\n\n'), /<[^>]*>/g, ' ')
     .split(/\n{2,}/)
     .map(part => withoutControls(decodeEntities(part)).replace(/\s+/g, ' ').trim())
     .filter(Boolean);
@@ -214,7 +213,7 @@ function parseInlineContent(html) {
 
   return {
     text: paragraphs.join('\n\n'),
-    title: firstText(body, /<h2[^>]*>([\s\S]*?)<\/h2>/i)
+    title: firstText(body, /^<h2[^>]*>([\s\S]*?)<\/h2>/i)
   };
 }
 
