@@ -144,7 +144,8 @@ test('the chunk filter leaves out projects the caller cannot read', async (t) =>
   await t.test('the documents filter carries no project term', async (t) => {
     storeParents(t);
     const access = resolveAccess({});
-    assert.deepStrictEqual(await documentsAcl(access), filterFor(access, 'projectId', 'id'));
+    const acl = filterFor(access, 'projectId', 'id');
+    assert.deepStrictEqual(await documentsAcl(access), { ...acl, filter: `${acl.filter} and searchVis ge 4` });
   });
 });
 

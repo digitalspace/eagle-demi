@@ -455,11 +455,11 @@ test('documents list over the paged index', async (t) => {
     assert.strictEqual(queries.length, 1, 'list and count share one Cosmos re-read');
   });
 
-  await t.test('the filter is the ACL, the update-image and deleted clauses, searchVis, then the mapped filters', async (t) => {
+  await t.test('the filter is the ACL, the update-image and deleted clauses, then the mapped filters', async (t) => {
     const { searches } = fakeDocStores(t);
     await callDocs('q=report&legislation=2002&legislation=2018');
     assert.strictEqual(searches[0].filter, `(${(await documentsAcl(ANON)).filter}) and (documentSource ne 'UPDATE')` +
-      ' and (isDeleted ne true) and (searchVis ge 4) and ((legislation eq 2002 or legislation eq 2018))');
+      ' and (isDeleted ne true) and ((legislation eq 2002 or legislation eq 2018))');
   });
 
   await t.test('fuzzy=true reaches the paged index search; without it the search is exact', async (t) => {
@@ -500,18 +500,13 @@ test('documents list over the paged index', async (t) => {
     assert.ok(plain.body.every(row => !Object.hasOwn(row, 'highlighted')));
   });
 
-  await t.test('searchVis clause only with q', async (t) => {
+  await t.test('the searchVis clause is sent once, with or without q, at the caller level', async (t) => {
     const { searches } = fakeDocStores(t);
     await callDocs('q=report');
     await callDocs('typeId=t1');
-    assert.match(searches[0].filter, /\(searchVis ge 4\)/);
-    assert.doesNotMatch(searches[1].filter, /searchVis/);
-  });
-
-  await t.test('searchVis takes the caller level', async (t) => {
-    const { searches } = fakeDocStores(t);
-    await callDocs('q=report&pageSize=10', { user: STAFF_USER });
-    assert.match(searches[0].filter, /\(searchVis ge 2\)/);
+    await callDocs('typeId=t1&pageSize=10', { user: STAFF_USER });
+    assert.deepStrictEqual(searches.map(s => s.filter.match(/searchVis ge \d/g)),
+      [['searchVis ge 4'], ['searchVis ge 4'], ['searchVis ge 2']]);
   });
 
   await t.test('unmapped filter on index path 400', async (t) => {
