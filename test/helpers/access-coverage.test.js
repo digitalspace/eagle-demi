@@ -176,6 +176,100 @@ const gatedRoutes = [
   { method: 'put', path: '/me/workplans-view', gate: null }
 ];
 
+/**
+ * Answers outside project.js and document.js that name a row whole. `projected`: the value holds picked or
+ * built fields. `raw`: the stored row goes out, and the reason says who can reach it.
+ */
+const ROW_ANSWERS = [
+  { file: 'admin-reads.js', kind: 'projected',
+    site: '{ success: true, hours: q.hours, total: byAction.reduce((sum, row) => sum + (row.c || 0), 0), byAction: byAction.map((row) => ({ action: row.Action, count: row.c })), rows }',
+    reason: 'Log Analytics rows; the KQL projects each column.' },
+  { file: 'centre-access-log.js', kind: 'projected', site: '{ scope, rows, nextCursor }',
+    reason: 'Log Analytics rows, each built by viewOf.' },
+  { file: 'centre-search.js', kind: 'projected', site: 'await searchPrefs.getView(req.user.sub)',
+    reason: 'getView picks columns and defaultSearch.' },
+  { file: 'map/admin-deliveries.js', kind: 'projected', site: 'created',
+    reason: 'deliveries.createDelivery answers loadId, uploadUrl and expiresAt.' },
+  { file: 'map/admin-deliveries.js', kind: 'projected', site: 'result',
+    reason: 'deliveries.rebuild answers loadId and rebuildOf.' },
+  { file: 'map/admin-loads.js', kind: 'projected', site: 'page',
+    reason: 'listLoads selects the LOAD_SUMMARY fields.' },
+  { file: 'map/admin-loads.js', kind: 'raw', site: 'load',
+    reason: 'Map admins only, through mapAdminOnly. A load record is operator data with no read[]; id, type and _etag are dropped first.' },
+  { file: 'map/catalogue.js', kind: 'projected', site: '{ results }',
+    reason: 'BC Geographic Warehouse features, each beside its layer name and status; nothing stored here.' },
+  { file: 'map/imports.js', kind: 'projected', site: '{ imports: await imports.listImports(owner) }',
+    reason: 'listImports builds each entry with present().' },
+  { file: 'map/imports.js', kind: 'projected', site: 'created',
+    reason: 'createImport answers id, uploadUrl and expiresAt.' },
+  { file: 'map/imports.js', kind: 'projected', site: 'updated',
+    reason: 'updateImport builds the entry with present().' },
+  { file: 'map/layers.js', kind: 'projected', site: 'feature',
+    reason: "The value is redactForAccess('mapFeatures', row, access)." },
+  { file: 'native/counts.js', kind: 'projected', site: 'await promise',
+    reason: 'One number per record kind.' },
+  { file: 'native/suggest.js', kind: 'projected', site: '{ items: answer.items }',
+    reason: 'suggestKind redacts the rows, then picks the fields of the kind.' },
+  { file: 'nosql/api-key.js', kind: 'projected', site: 'await apiKeys.listRedacted()',
+    reason: 'listRedacted runs redact() over each key row.' },
+  { file: 'nosql/credentials.js', kind: 'raw', site: 'saved || record',
+    reason: 'Sysadmin-only route over a container with no read[] and no field dials, so nothing in the row is hidden from this caller; the extras are Cosmos system fields.' },
+  { file: 'nosql/credentials.js', kind: 'raw', site: 'items',
+    reason: 'Sysadmin-only route over a container with no read[] and no field dials, so nothing in the row is hidden from this caller; the extra is _etag.' },
+  { file: 'nosql/pdf-title.js', kind: 'projected', site: '{ items, continuation: page.continuationToken || null }',
+    reason: 'workOf picks id, projectId, mode and title.' },
+  { file: 'nosql/works-staff.js', kind: 'projected', site: '{ projectId: project.id, ...(await sheetWorksOf(project)) }',
+    reason: 'sheetWorksOf answers works in public shape, built by publicWorksOf.' },
+  { file: 'nosql/works-staff.js', kind: 'projected', site: '{ projects: await sheetWorksSummaryOf(rows) }',
+    reason: 'A project id and counts for each project.' },
+  { file: 'nosql/works-staff.js', kind: 'projected', site: '{ works: await workplansOf(decided, pacificDay(new Date().toISOString())) }',
+    reason: 'workplansOf builds each entry with workplanOf and teamOf.' },
+  { file: 'project-summary.js', kind: 'raw', site: 'record',
+    reason: 'Authenticated callers who can read the project and every document the record names. No read[] and no field dials; the extra is _etag.' },
+  { file: 'project-summary.js', kind: 'projected', site: '{ items: projection, count: rows.length, page, pageSize }',
+    reason: '`page` is the page number; the chunk rows are projected field by field.' },
+  { file: 'project-summary.js', kind: 'raw', site: 'saved',
+    reason: 'Write roles only, answering the record the caller just sent. No read[] and no field dials; the extras are Cosmos system fields.' },
+  { file: 'wildfire.js', kind: 'projected', site: '{ success: true, result }',
+    reason: 'Counts from the sync run.' }
+];
+
+// The names controllers give a repository result. `(?!...\.)` below leaves `(await list()).map(view)` alone.
+const ROW_NAMES = 'boundary|cert|created|current|descriptor|doc|docs|existing|feature|found|group|held|item|items|' +
+  'job|link|live|load|now|old|page|parent|period|previous|project|record|records|request|result|results|row|rows|' +
+  'saved|settled|stored|updated|user|written';
+const WHOLE_ROW = new RegExp(
+  String.raw`(?:^|[{[,(?:|&]|\.\.\.)\s*(?:(?:\w+\.)?(?:items|rows)|${ROW_NAMES}|await\s[\w.]+(?!\s*\)\s*\.))` +
+  String.raw`(?:\[\w+\]|\.(?:filter|slice|sort)\b)*\s*(?=$|[}\],):]|\|\||\?\?)`);
+// Read on the full text: a `.map` callback that spreads its row answers the whole row too.
+const SPREAD_ROW = new RegExp(String.raw`\.\.\.(?:${ROW_NAMES})\b(?!\s*[.(])`);
+
+/** `arg` without string contents, call arguments and object keys, so `served(saved)` reads as `served`. */
+function outline(arg) {
+  let out = '';
+  let depth = 0;
+  for (const ch of arg.replace(/'(?:[^'\\]|\\.)*'|`[^`]*`/g, "''")) {
+    if (ch === '(' && (depth || /[\w$\])]$/.test(out))) depth++;
+    if (!depth) out += ch;
+    if (ch === ')' && depth) depth--;
+  }
+  return out.replace(/([{,]\s*)\w+\s*:/g, '$1');
+}
+
+/** Every answer in a controller other than project.js and document.js that names a row whole. */
+function rowAnswers() {
+  return fs.readdirSync(CONTROLLER_DIR, { recursive: true })
+    .filter(file => file.endsWith('.js') && !['nosql/project.js', 'nosql/document.js'].includes(file))
+    .flatMap(file => balancedArgs(fs.readFileSync(path.join(CONTROLLER_DIR, file), 'utf8'),
+      // Any chain before the send: `res.status(code)`, `res.set(...)`.
+      /\bres(?:\s*\.\w+\((?:[^()]|\([^()]*\))*\))*\s*\.(?:json|send)\(/g)
+      .map(arg => arg.replace(/\s+/g, ' '))
+      .filter(site => WHOLE_ROW.test(outline(site)) || SPREAD_ROW.test(site))
+      .map(site => ({ file, site })));
+}
+
+const sameSite = a => b => a.file === b.file && a.site === b.site;
+
 /** @returns {{name: string, source: string}[]} every repository module, allowlisted or not. */
 function repositories() {
   return fs.readdirSync(REPO_DIR)
@@ -415,6 +509,23 @@ test('access gate coverage', async (t) => {
       "[403, 'Only sysadmin may pull a record back from level 4. See /demi/runbooks/takedown/ on the docs site.']",
       "[400, 'Pulling a document back from level 4 requires a non-empty reason.']"
     ], 'takedownRefusal answers with something other than its two error strings');
+  });
+
+  await t.test('no other controller answers a stored row unlisted', () => {
+    const answers = rowAnswers();
+    // A `raw` entry excuses one site: a second site with the same text may sit on a wider route.
+    const unlisted = answers.filter((answer, i) => {
+      const entry = ROW_ANSWERS.find(sameSite(answer));
+      return !entry || (entry.kind === 'raw' && answers.findIndex(sameSite(answer)) !== i);
+    });
+    assert.deepStrictEqual(unlisted, [],
+      'these answers name a row whole. Send picked fields or redactForAccess, or list the site in ROW_ANSWERS with its reason');
+  });
+
+  await t.test('every listed row answer still matches a site', () => {
+    const answers = rowAnswers();
+    assert.deepStrictEqual(ROW_ANSWERS.filter(entry => !answers.some(sameSite(entry))), [],
+      'these ROW_ANSWERS entries match no answer; delete them');
   });
 
   await t.test('every /me route in the router is on the list above', () => {

@@ -103,6 +103,13 @@ test('boundary answers carry no ACL and no Cosmos system fields', async (t) => {
     assertServed(updated.body, 'update');
   });
 
+  await t.test('delete answers the removed row without them', async (t) => {
+    t.mock.method(boundaries, 'deleteById', async () => {});
+    const removed = await send('DELETE', `/boundaries/${STORED.id}`, ['staff']);
+    assert.strictEqual(removed.status, 200);
+    assertServed(removed.body.deleted, 'delete');
+  });
+
   await t.test('update refuses an unknown body key and stores nothing', async () => {
     const res = await send('PUT', `/boundaries/${STORED.id}`, ['staff'], { name: 'Skeena', zzExtra: 'x' });
     assert.strictEqual(res.status, 400);
