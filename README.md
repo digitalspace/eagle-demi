@@ -1175,8 +1175,8 @@ defaults to `apim:engage`. Set but empty, it refuses everyone. eagle-api's princ
 there, and ENGAGE's gets 403 on the Eagle mirror.
 
 **Never hardcode a key literal** — this repository is public, so a literal there is a world-readable
-credential. (`DOCLING_API_KEY` was exactly that until it was split out; it is now outbound-only and
-401s inbound.)
+credential. The deploy sets `DOCLING_API_KEY`, but no code sends it, and a request that presents it
+gets 401.
 
 **Authorization — the `read[]` ACL.** Records carry a `read[]` array of role *types*. A record is
 visible when `read[]` intersects the caller's roles. `read[]` is authoritative; `isPublished` is a
@@ -1525,7 +1525,7 @@ changed since the last foundation run and deploys the foundation.
 | `admin-api-key` | break-glass sysadmin credential | every environment | renew |
 | `track-client-secret` | Keycloak client secret of the Track service account | every environment | renew |
 | `role-sync-client-secret` | Keycloak client secret the team sync grants roles with | every environment | renew |
-| `docling-api-key` | outbound key DEMI presents to docling-serve as `X-Api-Key` | every environment | renew; reissue by hand, date in `rotatorIssuerExpiry` |
+| `docling-api-key` | docling-serve key behind the `DOCLING_API_KEY` setting; no code sends it | every environment | renew; reissue by hand, date in `rotatorIssuerExpiry` |
 | `minio-access-key` | object-store access key for the NRS store the corpus lives in | every environment | renew; reissue by hand, date in `rotatorIssuerExpiry` |
 | `minio-secret-key` | object-store secret key paired with it | every environment | renew; reissue by hand, date in `rotatorIssuerExpiry` |
 | `analytics-shared-header` | header APIM stamps on every analytics call, which that app demands | every environment | rotate |
@@ -2327,12 +2327,16 @@ cd frontend
 yarn dev                  # dev server on :4200, proxies /api and /notify-api (vite.config.ts)
 yarn lint && yarn test && yarn build
 yarn preview --host 127.0.0.1 &
-node scripts/e2e-smoke.mjs   # every screen and old URL against the build, Keycloak off
+node scripts/e2e-smoke.mjs   # every screen and old URL against the build, plus one signed-in form
 ```
 
 The smoke script needs Playwright 1.45 or newer where Node can find it, or `PLAYWRIGHT_MODULE` set
-to its `index.mjs`. It is not a dependency of the app. It swaps in a Keycloak-off `env.js` and serves
+to its `index.mjs`. It is not a dependency of the app. It rewrites `env.js` in flight and serves
 every API call from `parity/fixtures/`, so nothing on disk changes and no API is called.
+
+Keycloak is off for every check but the last. That one signs in through a stand-in realm the script
+serves under `/smoke-auth/`, then opens the short URL form on a project page. It needs no account and
+saves nothing.
 
 - **Interactive map explorer** over project coordinates and administrative overlays.
 - **Static boundary GeoJSON** — `regional_districts.geojson`, `municipalities.geojson`,
