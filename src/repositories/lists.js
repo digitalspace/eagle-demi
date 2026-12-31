@@ -6,10 +6,12 @@
 const cosmos = require('../db/cosmos-nosql');
 const { canRead } = require('../helpers/access-sql');
 const {
-  eq, inList, selectWhere, selectFor, countWhere, orderByFrom, readPage, upsertItem, fetchAll, oneRowOf,
-  EAGLE_SYNC_PENDING
+  eq, inList, selectWhere, selectFor, countWhere, orderByFrom, orderDials, readPage, upsertItem, fetchAll,
+  oneRowOf, EAGLE_SYNC_PENDING
 } = require('./_sql');
 const { firstByIdAcross } = require('./_first-by-id');
+const { dialAllows } = require('../helpers/dial');
+const { levelOf } = require('../vis/level');
 
 const CONTAINER = 'lists';
 const PARTITION_FIELD = 'kind';
@@ -109,17 +111,20 @@ async function selectByIds(access, ids, kind, select) {
   return items;
 }
 
-function criteriaFor(kind, opts) {
+/** The kind and the caller's filters; a row whose own dial hides a filtered field never matches. */
+function criteriaFor(kind, access, opts) {
   const criteria = [eq(PARTITION_FIELD, String(kind), '@kind')];
   for (const [key, field] of Object.entries(FILTERS)) {
     // Presence, not truthiness: '' is a real stored value on every Organization that has no
     // companyType, and a falsy test would widen "the unclassified ones" to "all of them".
     if (opts[key] !== undefined && opts[key] !== null) {
-      criteria.push(eq(field, String(opts[key]), `@${key}`));
+      criteria.push(eq(field, String(opts[key]), `@${key}`), { clause: dialAllows(field, levelOf(access)), params: [] });
     }
   }
   return criteria;
 }
+
+const orderFor = (kind, sortBy) => orderByFrom(sortBy, SORTABLE[kind] || [], DEFAULT_ORDER);
 
 /**
  * Every row of one kind this caller may see.
@@ -128,7 +133,8 @@ function criteriaFor(kind, opts) {
  * @param {object} [opts]  filter keys from FILTERS, plus `pageNum` / `pageSize` / `sortBy`
  */
 async function listByKind(kind, access, opts = {}) {
-  const spec = byKindSpec(access, criteriaFor(kind, opts), orderByFrom(opts.sortBy, SORTABLE[kind] || [], DEFAULT_ORDER));
+  const orderBy = orderFor(kind, opts.sortBy);
+  const spec = byKindSpec(access, [...criteriaFor(kind, access, opts), ...orderDials(access, orderBy)], orderBy);
 
   return readPage(CONTAINER, spec,
     { pageNum: opts.pageNum, pageSize: opts.pageSize, partitionKey: String(kind) });
@@ -146,11 +152,13 @@ function byKindSpec(access, criteria, orderBy) {
 
 /** Every row of one kind, past `listByKind`'s MAX_PAGE_SIZE cap — for the reconcile only. */
 async function listEveryOfKind(kind, access) {
-  return fetchAll(CONTAINER, byKindSpec(access, criteriaFor(kind, {})), { partitionKey: String(kind) });
+  return fetchAll(CONTAINER, byKindSpec(access, criteriaFor(kind, access, {})), { partitionKey: String(kind) });
 }
 
+/** `opts` as `listByKind` takes them, `sortBy` too: the order decides which rows the list leaves out. */
 async function countByKind(kind, access, opts = {}) {
-  const spec = countWhere({ access, partitionField: SCOPE_FIELD, criteria: criteriaFor(kind, opts) });
+  const criteria = [...criteriaFor(kind, access, opts), ...orderDials(access, orderFor(kind, opts.sortBy))];
+  const spec = countWhere({ access, partitionField: SCOPE_FIELD, criteria });
   const { items } = await cosmos.query(CONTAINER, spec, { partitionKey: String(kind) });
   return items[0] || 0;
 }
@@ -160,15 +168,17 @@ async function countByKind(kind, access, opts = {}) {
  * pinned to its partition, so `/lists/:id` cannot answer an Organization row or the reverse.
  */
 function nativeKind(kind) {
-  const pinned = criteria => [eq(PARTITION_FIELD, String(kind), '@kind'), ...criteria];
+  // `criteria` holds the dial of a sort the caller named; the default order needs its own.
+  const pinned = (access, criteria, sorted) =>
+    [eq(PARTITION_FIELD, String(kind), '@kind'), ...criteria, ...(sorted ? [] : orderDials(access, DEFAULT_ORDER))];
   const partition = { partitionKey: String(kind) };
   return {
     async list(access, { criteria, orderBy, pageNum, pageSize }) {
-      return readPage(CONTAINER, byKindSpec(access, pinned(criteria), orderBy || DEFAULT_ORDER),
+      return readPage(CONTAINER, byKindSpec(access, pinned(access, criteria, orderBy), orderBy || DEFAULT_ORDER),
         { pageNum, pageSize, ...partition });
     },
-    async count(access, { criteria }) {
-      const spec = countWhere({ access, partitionField: SCOPE_FIELD, criteria: pinned(criteria) });
+    async count(access, { criteria, parsed }) {
+      const spec = countWhere({ access, partitionField: SCOPE_FIELD, criteria: pinned(access, criteria, parsed && parsed.sort) });
       const { items } = await cosmos.query(CONTAINER, spec, partition);
       return items[0] || 0;
     },
