@@ -10,15 +10,13 @@ const sources = require('../seed/sources');
 const transform = require('../seed/transform');
 const documentWrite = require('../seed/document-write');
 const { notificationParents } = require('../seed/notification-parent');
+const { carryStoredProject } = require('../seed/project-carry');
 const { settleStamped } = require('./backfill-document-list-ids');
 const {
-  buildRegistry, buildProjectIndex, carryEagleOnlyFields, carryDemiOnlyFields, notificationShadowedProjects,
-  eagleOnlyProjectId, isEagleOnlyProjectId, heldRead, markDeleted, carryDelete, deletedBy, hasValue,
-  isDemiOwnedProject
+  buildRegistry, buildProjectIndex, carryDemiOnlyFields, notificationShadowedProjects,
+  eagleOnlyProjectId, isEagleOnlyProjectId, heldRead, markDeleted, deletedBy, isDemiOwnedProject
 } = require('../merge/project');
-const {
-  TWIN_CARRY_FIELDS, EAGLE_REFERENCE_FIELDS, LEGISLATION_INDEX_FIELDS, LEGISLATION_KEY, CAC_FIELDS
-} = require('../ownership/project');
+const { TWIN_CARRY_FIELDS } = require('../ownership/project');
 const { systemAccess } = require('../helpers/access-sql');
 // The parent rule, shared with the push mirrors: which of the two containers claims a child.
 const { pickParent } = require('../helpers/parent-admit');
@@ -530,7 +528,8 @@ async function runSeed(args, deps, summary) {
   // Parent ACLs by canonical id: documents are narrowed against these; the pre-write gate checks the same invariant.
   const projectRead = new Map(projects.map(p => [String(p.id), p.read]));
   summary.stages.projects = {
-    built: projects.length - nativeIds.size, report, written: 0, visCarried: 0, shortLinks: 0, nativeKept: nativeIds.size
+    built: projects.length - nativeIds.size, report, written: 0, visCarried: 0,
+    blocksCarried: 0, blocksSkipped: 0, shortLinks: 0, nativeKept: nativeIds.size
   };
 
   const projectFailures = verifyProjects(projects);
@@ -550,20 +549,7 @@ async function runSeed(args, deps, summary) {
           }
           // Minted codes are printable: a re-seed never mints a second one nor drops legacy codes that still resolve.
           carryShortLink(project, existing);
-          project.sources = { ...existing.sources, ...project.sources };
-          // A row that lost its Eagle id drops that project's Eagle data and its CAC, whose members sit
-          // under the old id in eagle-notify; it keeps the other DEMI-only fields, Eagle-seeded ones included.
-          const unlinked = !project.eagleId && hasValue(existing.eagleId);
-          if (unlinked) delete project.sources.eagle;
-          // The public search lacks applicableRegulation, featuredDocuments and the push bookkeeping; carried
-          // over so a re-seed neither blanks them nor lets an applied push land again.
-          if (!unlinked) carryEagleOnlyFields(project, existing);
-          const oldBlocks = unlinked ? Object.keys(existing).filter(key => LEGISLATION_KEY.test(key)) : [];
-          carryDemiOnlyFields(project, existing, undefined,
-            unlinked ? { drop: [...EAGLE_REFERENCE_FIELDS, ...LEGISLATION_INDEX_FIELDS, ...oldBlocks] } : {});
-          if (unlinked) for (const field of CAC_FIELDS) delete project[field];
-          // The public feed never says a project was deleted, so a rebuilt row would republish it.
-          carryDelete(project, existing);
+          carryStoredProject(project, existing, summary.stages.projects);
         } else if (project.eagleId && !isEagleOnlyProjectId(project.id)) {
           // A first-built Track row takes its `eagle-<id>` twin's tags, as the relink does; not its never-sent sync-out state.
           const twinId = eagleOnlyProjectId(String(project.eagleId));
