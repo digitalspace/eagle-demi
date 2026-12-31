@@ -285,6 +285,43 @@ test('GET /documents/recent-uploads', async (t) => {
       'an unreadable project costs a point read, never a document read');
   });
 
+  await t.test('reads the projects it needs at once, and a slow one keeps its place', async (t2) => {
+    setup(t2);
+    stubCosmos(t2, [
+      doc('d1', '101', '2026-09-10T10:00:00.000Z'),
+      doc('d2', '202', '2026-09-09T10:00:00.000Z')
+    ], {});
+    const events = [];
+    t2.mock.method(cosmos, 'readItem', async (_container, id) => {
+      events.push(`start ${id}`);
+      if (id === '101') await new Promise(resolve => setImmediate(resolve));
+      events.push(`end ${id}`);
+      return project(id);
+    });
+
+    await withServer(async (call) => {
+      const body = await (await call('/documents/recent-uploads?limit=2')).json();
+      assert.deepStrictEqual(body.items.map(i => i.projectId), ['101', '202']);
+    });
+    assert.ok(events.indexOf('start 202') < events.indexOf('end 101'), events.join(', '));
+  });
+
+  await t.test('an unreadable project is replaced by the next one, and no project past the limit is read', async (t2) => {
+    setup(t2);
+    const { reads } = stubCosmos(t2, [
+      doc('d1', '101', '2026-09-10T10:00:00.000Z'),
+      doc('d2', '202', '2026-09-09T10:00:00.000Z'),
+      doc('d3', '303', '2026-09-08T10:00:00.000Z'),
+      doc('d4', '404', '2026-09-07T10:00:00.000Z')
+    ], { 101: null, 202: project('202'), 303: project('303'), 404: project('404') });
+
+    await withServer(async (call) => {
+      const body = await (await call('/documents/recent-uploads?limit=2')).json();
+      assert.deepStrictEqual(body.items.map(i => i.projectId), ['202', '303']);
+    });
+    assert.deepStrictEqual(reads, ['projects:101', 'projects:202', 'projects:303']);
+  });
+
   await t.test('ignores documents with no dateUploaded', async (t2) => {
     setup(t2);
     stubCosmos(t2, [
