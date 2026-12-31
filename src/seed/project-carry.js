@@ -26,25 +26,28 @@ function currentBlock(eagle, stored) {
   for (const field of gaps) {
     if (hasValue(stored[field])) block[field] = stored[field];
   }
+  // The feed sends the whole organization; the catalog publishes this key as a bare id, as a push stores it.
+  block.proponent = block.proponentId ?? null;
   return block;
 }
 
 /**
  * The feed's Eagle record with the stored copy's other years beside it, in the shape a push sends.
- * Null when nothing carries; a feed with no registry year is logged and counted in `blocksSkipped`.
+ * Null when nothing carries; blocks lost for a gap in the feed are logged and counted in `blocksSkipped`.
  */
 function eagleWithStoredBlocks(project, existing, counts) {
   const eagle = project.sources.eagle;
   const stored = existing.sources && existing.sources.eagle;
-  if (!eagle || !stored || !hasValue(stored._id) || String(eagle._id) !== String(stored._id)) return null;
+  const eagleId = eagle ? eagle._id : project.eagleId;
+  if (!stored || !hasValue(stored._id) || String(eagleId) !== String(stored._id)) return null;
   const blockKeys = blockKeysOf(stored);
   if (!blockKeys.length && !LEGISLATION_INDEX_FIELDS.some(field => hasValue(stored[field]))) return null;
 
-  const year = Number(eagle.legislationYear);
+  const year = Number(eagle && eagle.legislationYear);
   if (!isRegistryYear(year)) {
     counts.blocksSkipped++;
-    logger.warn('[seed] the Eagle feed names no known legislation year; stored blocks not carried',
-      { projectId: project.id, legislationYear: eagle.legislationYear ?? null });
+    logger.warn(`[seed] stored legislation blocks not carried: the Eagle feed ${
+      eagle ? 'names no known legislation year' : 'has no record of the project'}`, { projectId: project.id });
     return null;
   }
 

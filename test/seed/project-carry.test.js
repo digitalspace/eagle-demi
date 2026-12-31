@@ -6,6 +6,7 @@ const test = require('node:test');
 const assert = require('node:assert');
 
 const { seed } = require('../../src/scripts/seed-nosql');
+const { redactForAccess } = require('../../src/vis/redact');
 const { logger } = require('../../src/utils/logger');
 const { NOW, eagleProject, matchedGuid, stubSources, makeRepos } = require('../helpers/seed-fixtures');
 
@@ -30,14 +31,16 @@ const storedEagle = (blocks = {}, extra = {}) => ({
 
 const storedRow = (eagle, extra = {}) => ({ id: '207', eagleId: matchedGuid, sources: { eagle }, ...extra });
 
-/** Re-seed one stored row against one flat feed record, and return the row written for it. */
+/** Re-seed one stored row against one flat feed record, or an empty feed for null; return the row written for it. */
 async function reseed(stored, feed, nativeRows = []) {
   const { written, repos } = makeRepos();
   repos.projects.listNative = async () => nativeRows;
   repos.projects.getById = async (_access, id) => (id === stored.id ? stored : null);
   const sources = {
     ...stubSources,
-    fetchEagleProjects: async () => [{ ...eagleProject(matchedGuid, 'Nicomen Wind (Eagle)'), legislationYear: 2018, ...feed }]
+    fetchEagleProjects: async () => (feed
+      ? [{ ...eagleProject(matchedGuid, 'Nicomen Wind (Eagle)'), legislationYear: 2018, ...feed }]
+      : [])
   };
   const summary = await seed(['--live', '--only', 'projects'], { sources, repos, now: NOW, cosmosReady: true });
   return { row: written.projects.find(p => p.id === stored.id), counts: summary.stages.projects };
@@ -86,8 +89,19 @@ test('a re-seed keeps the legislation blocks the flat feed lacks', async (t) => 
     assert.strictEqual(row.proponentId, 'org-2');
     for (const holder of [row.legislation_2018, row.sources.eagle, row.sources.eagle.legislation_2018]) {
       assert.deepStrictEqual(pairOf(holder), ['org-2', 'Feed Org']);
+      assert.strictEqual(holder.proponent, 'org-2');
     }
     assert.deepStrictEqual(pairOf(row.legislation_2002), ['org-1', 'Stored Org']);
+  });
+
+  await t.test('a hidden proponent name stays hidden from the public in every block', async () => {
+    const eagle = storedEagle({ legislation_2018: block(2018, { proponent: 'org-1', proponentId: 'org-1', proponentName: 'Feed Org' }) });
+    const { row } = await reseed(storedRow(eagle, { vis: { proponentName: 2 } }),
+      { proponent: { _id: 'org-1', name: 'Feed Org', address1: '1 Main St', read: ['public'] } });
+
+    const body = redactForAccess('projects', row, null);
+    assert.strictEqual(body.legislation_2018.proponent, 'org-1');
+    assert.doesNotMatch(JSON.stringify(body), /Feed Org/);
   });
 
   await t.test('a feed proponent with no name never takes the stored organization\'s', async () => {
@@ -132,6 +146,15 @@ test('a re-seed keeps the legislation blocks the flat feed lacks', async (t) => 
     const { row, counts } = await reseed(storedRow(storedEagle()), { legislationYear: null });
 
     assert.deepStrictEqual([row.legislation_1996, row.legislationYearList], [undefined, undefined]);
+    assert.deepStrictEqual([counts.blocksCarried, counts.blocksSkipped], [0, 1]);
+    assert.deepStrictEqual(warned.map(meta => meta.projectId), ['207']);
+  });
+
+  await t.test('a project missing from the feed is counted and logged once', async (tt) => {
+    const warned = [];
+    tt.mock.method(logger, 'warn', (message, meta) => warned.push(meta));
+    const { counts } = await reseed(storedRow(storedEagle()), null);
+
     assert.deepStrictEqual([counts.blocksCarried, counts.blocksSkipped], [0, 1]);
     assert.deepStrictEqual(warned.map(meta => meta.projectId), ['207']);
   });
