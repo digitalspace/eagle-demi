@@ -686,14 +686,37 @@ test('a DST admin cannot revoke their own EPIC.centre access', async (t) => {
   assert.ok(warnings.includes(`[demi-api] centre revoke refused sub=${DST_ADMIN} reason=self-revoke-centre`));
 });
 
-test('a DST admin may grant themselves access, EPIC.centre included', async (t) => {
+test('a DST admin may grant themselves access, their own DST admin level included', async (t) => {
   const { held } = setup(t);
 
   const track = await grant(DST_ADMIN, DST_ADMIN, { appName: 'epic_track', groupName: 'VIEWER' });
-  const centreLevel = await grant(DST_ADMIN, DST_ADMIN, { appName: 'epic_centre', groupName: 'USER' });
+  const centreLevel = await grant(DST_ADMIN, DST_ADMIN, { appName: 'epic_centre', groupName: 'SUPER_USER' });
 
   assert.deepStrictEqual([track.statusCode, centreLevel.statusCode], [204, 204]);
-  assert.deepStrictEqual(held(DST_ADMIN), ['/CENTRE/USER', '/TRACK/VIEWER']);
+  assert.deepStrictEqual(held(DST_ADMIN), ['/CENTRE/SUPER_USER', '/TRACK/VIEWER']);
+});
+
+// The grant route removes the app's other subgroups first, so this is the self-revoke revokeAccess refuses.
+test('a DST admin cannot grant themselves a lower EPIC.centre level', async (t) => {
+  const { writes, audits, warnings, held } = setup(t);
+
+  const res = await grant(DST_ADMIN.toUpperCase(), DST_ADMIN.toUpperCase(), { appName: 'epic_centre', groupName: 'USER' });
+
+  assert.strictEqual(res.statusCode, 403);
+  assert.deepStrictEqual(res.body, { success: false, error: 'You cannot lower your own EPIC.centre access.' });
+  assert.deepStrictEqual([writes, audits], [[], []]);
+  assert.deepStrictEqual(held(DST_ADMIN), ['/CENTRE/SUPER_USER']);
+  assert.ok(warnings.includes(`[demi-api] centre grant refused sub=${DST_ADMIN} reason=self-demote-centre`));
+});
+
+// Only a DST admin can lose DST admin this way; an app admin granting themselves a level is untouched.
+test('an app admin may still grant themselves a lower level of their own app', async (t) => {
+  const { held } = setup(t);
+
+  const res = await grant(TRACK_ADMIN, TRACK_ADMIN, { appName: 'epic_track', groupName: 'VIEWER' });
+
+  assert.strictEqual(res.statusCode, 204);
+  assert.ok(held(TRACK_ADMIN).includes('/TRACK/VIEWER'));
 });
 
 test('a DST admin still changes another DST admin\'s access that keeps them DST admin', async (t) => {
