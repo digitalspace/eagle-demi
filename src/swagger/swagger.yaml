@@ -26,6 +26,8 @@ paths:
         dataset, or any query parameter not listed here, is a 400. Document reads and counts leave
         out images uploaded through the Update form (`documentSource` `UPDATE`) unless the request
         filters on `and[documentSource]`. Documents deleted in Eagle are left out for every caller.
+        A document whose own dial hides its `displayName`, `documentFileName` or `description` from
+        the caller is left out of Document reads and counts, whatever the sort or filter.
         A project is left out when the request sorts, filters or
         searches on a field the caller may not see for that project, and `count` drops with it; a
         Document keyword search does not match documents through such a project's name. When the
@@ -289,9 +291,9 @@ paths:
             `dateCompleted` or `dateAdded` in either direction, the first usable key only;
             `-dateStarted` when none is usable, and any key not used is reported under
             `meta[0].dropped.sort`. The `open` rail (see `and[status]`) always orders by
-            `dateCompleted` ascending. On List, Organization, Comment, CommentPeriod and
-            ProjectNotification, a row whose own dial hides the sort field (the default one when no
-            key is usable) from the caller is left out of the list and the count.
+            `dateCompleted` ascending. On List, Organization, Comment, ProjectNotification and
+            CommentPeriod (except the `open` rail), a row whose own dial hides the sort field (the
+            default one when no key is usable) from the caller is left out of the list and the count.
           schema:
             type: string
       responses:
@@ -393,6 +395,8 @@ paths:
         No `Cache-Control` is sent: the counts are ACL-scoped and must not be held by a shared cache.
         The Document count leaves out images uploaded through the Update form (`documentSource`
         `UPDATE`), as the Document list does. Documents deleted in Eagle are left out for every caller.
+        The Document count also leaves out a document whose own dial hides its `displayName`,
+        `documentFileName` or `description` from the caller, with or without keywords.
 
 
         TAKES NO FILTERS. The four parameters below are the whole list: filters belong to one
@@ -4467,7 +4471,9 @@ paths:
         `ids` read that the database serves, which returns them as `GET /api/documents/{id}` does. One project's
         plain list and an `ids` read come from the database; every other list, `q`, `sort` and the
         typed filters included, is paged in the documents search index, which serves at most 500
-        rows per page. Each row also carries `projectName` and `projectEagleId` when the caller may
+        rows per page. An index-paged list and its count leave out a document whose own dial hides
+        its `displayName`, `documentFileName` or `description` from the caller, whatever the sort or
+        filter. Each row also carries `projectName` and `projectEagleId` when the caller may
         read the project. Any parameter not listed here is a 400, `continuationToken` included
         (token paging is `GET /api/documents/scan`). A parameter given twice is a 400, except the
         id filters and `legislation`. A rejected Bearer token answers 401; a signed-in read is
