@@ -734,6 +734,38 @@ test('the project push finds the row whatever its ACL', async (t) => {
       { read: [SEALED_TOKEN], isPublished: false });
   });
 
+  await t.test('a twin that loses every race answers 500, with the Track row written', async () => {
+    const store = mirrorStore(t, [twin({ read: [...PUBLIC_ACL], isPublished: true }), track('351')]);
+    quiet();
+    const land = projects.upsert;
+    let tries = 0;
+    t.mock.method(projects, 'upsert', async (item, options) => {
+      if (item.id !== TWIN) return land(item, options);
+      tries += 1;
+      throw lostRace();
+    });
+
+    const res = await push(eagleProject({ read: [...PRIVATE_ACL] }));
+
+    assert.strictEqual(res.statusCode, 500);
+    assert.match(res.body.error, /could not be narrowed/);
+    assert.strictEqual(tries, 3);
+    const byId = Object.fromEntries(store.rows('projects').map(r => [r.id, r]));
+    assert.deepStrictEqual([byId['351'].isPublished, byId[TWIN].isPublished], [false, true]);
+  });
+
+  await t.test('a twin whose cascade fails answers 500 and is the row that owes it', async () => {
+    const store = mirrorStore(t, [twin({ read: [...PUBLIC_ACL], isPublished: true }), track('351')]);
+    quiet();
+    t.mock.method(documents, 'setAclForProject', async (_access, projectId) =>
+      ({ succeeded: 0, failed: projectId === TWIN ? 1 : 0, rows: [] }));
+
+    const res = await push(eagleProject({ read: [...PRIVATE_ACL] }));
+
+    assert.strictEqual(res.statusCode, 500);
+    assert.deepStrictEqual(store.rows('projects').filter(r => r.cascadePendingAt).map(r => r.id), [TWIN]);
+  });
+
   await t.test('two Track rows holding one Eagle id are refused with 409 and no write', async () => {
     const store = mirrorStore(t, [track('351'), track('352')]);
     quiet();

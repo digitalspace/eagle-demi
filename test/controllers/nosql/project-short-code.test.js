@@ -57,11 +57,16 @@ function setup(t, { project = stored(), ids = {}, owners = {}, upsert, moved = n
   t.mock.method(links, 'create', async (record) => {
     if (linkRows.has(record.id)) throw conflict();
     created.push(record);
-    linkRows.set(record.id, record);
-    return record;
+    const saved = { ...record, _etag: `"${record.id}-1"` };
+    linkRows.set(record.id, saved);
+    return saved;
   });
   t.mock.method(links, 'getById', async (id) => linkRows.get(id) || null);
-  t.mock.method(links, 'remove', async () => { throw new Error('a printed code is never deleted'); });
+  t.mock.method(links, 'remove', async (code, { etag } = {}) => {
+    if (!created.some(record => record.id === code)) throw new Error('a printed code is never deleted');
+    if (linkRows.get(code)._etag !== etag) throw lostRace();
+    return linkRows.delete(code);
+  });
   t.mock.method(links, 'repoint', async (code, url, { claimedBy } = {}) => {
     if (moved.has(code)) throw lostRace();
     if (!linkRows.has(code)) return null;
@@ -72,12 +77,12 @@ function setup(t, { project = stored(), ids = {}, owners = {}, upsert, moved = n
   return { created, upserts, state, linkRows };
 }
 
-const setShortLink = async (body) => {
+const setShortLink = async (body, user = STAFF) => {
   const res = mockRes();
-  await projectController.setShortCode({ params: { id: '207' }, query: {}, user: STAFF, body }, res);
+  await projectController.setShortCode({ params: { id: '207' }, query: {}, user, body }, res);
   return res;
 };
-const setCode = (shortCode) => setShortLink({ shortCode });
+const setCode = (shortCode, user) => setShortLink({ shortCode }, user);
 const setUrl = (url) => setShortLink({ url });
 
 /** A project with a current and a legacy code, both records on the public page. */
@@ -228,11 +233,12 @@ test('PUT /projects/:id/short-code', async (t) => {
     assert.deepStrictEqual(upserts[0].legacyShortCodes, ['abcd2345', 'nicomen-wind-energy']);
   });
 
-  await t.test('a write that ends 503 leaves a record the retry adopts', async (t) => {
+  await t.test('a write that throws leaves a record the retry adopts', async (t) => {
     let failing = true;
     const { created, upserts, linkRows } = setup(t, {
       upsert: async (row) => {
-        if (failing) throw lostRace();
+        // A timeout: the row may have landed, so the record behind it must stay.
+        if (failing) throw Object.assign(new Error('Request timeout'), { code: 408 });
         upserts.push(row);
         return row;
       }
@@ -242,11 +248,70 @@ test('PUT /projects/:id/short-code', async (t) => {
     failing = false;
     const retry = await setCode('site-c');
 
-    assert.strictEqual(first.statusCode, 503);
+    assert.strictEqual(first.statusCode, 500);
     assert.ok(linkRows.has('site-c'), 'the premise: the link landed before the write failed');
     assert.strictEqual(retry.statusCode, 200, 'its own leftover is not "already in use"');
     assert.strictEqual(upserts[0].shortCode, 'site-c');
     assert.strictEqual(created.length, 1);
+  });
+
+  await t.test('a write that ends 503 releases the code, so another user can set it', async (t) => {
+    let failing = true;
+    const { linkRows } = setup(t, {
+      upsert: async (row) => {
+        if (failing) throw lostRace();
+        return row;
+      }
+    });
+
+    const first = await setCode('site-c');
+    const left = linkRows.has('site-c');
+    failing = false;
+    const other = await setCode('site-c', { ...STAFF, sub: 'kc-sub-2', preferred_username: 'second' });
+
+    assert.strictEqual(first.statusCode, 503);
+    assert.strictEqual(left, false, 'the record no project holds is gone');
+    assert.strictEqual(other.statusCode, 200);
+  });
+
+  await t.test('a project gone by the write is a 404 and releases the code', async (t) => {
+    const { linkRows } = setup(t, {
+      upsert: async (_row, _opts, state) => {
+        state.row = null;
+        throw lostRace();
+      }
+    });
+
+    const res = await setCode('site-c');
+
+    assert.strictEqual(res.statusCode, 404);
+    assert.strictEqual(linkRows.has('site-c'), false);
+  });
+
+  await t.test('a record adopted for a write that ends 503 is kept', async (t) => {
+    const { linkRows } = setup(t, {
+      ids: { 'site-c': { id: 'site-c', url: PAGE, createdBy: 'push', _etag: '"s1"' } },
+      upsert: async () => { throw lostRace(); }
+    });
+
+    const res = await setCode('site-c');
+
+    assert.strictEqual(res.statusCode, 503);
+    assert.ok(linkRows.has('site-c'));
+    assert.strictEqual(links.remove.mock.callCount(), 0, 'only a record this call wrote is its to remove');
+  });
+
+  await t.test('a release that fails is logged and still a 503', async (t) => {
+    setup(t, { upsert: async () => { throw lostRace(); } });
+    links.remove.mock.mockImplementation(async () => { throw new Error('Cosmos is down'); });
+    const error = t.mock.method(logger, 'error', () => {});
+
+    const res = await setCode('site-c');
+
+    assert.strictEqual(res.statusCode, 503);
+    assert.deepStrictEqual(
+      error.mock.calls.map(c => [c.arguments[1].projectId, c.arguments[1].code, c.arguments[1].error]),
+      [['207', 'site-c', 'Cosmos is down']]);
   });
 
   await t.test('a url repoints the current and every legacy record, and is stored', async (t) => {

@@ -2821,8 +2821,9 @@ paths:
             `responsibleEPDPhone`, and `staffAssignments`, go only to level 3 and above (any IDIR
             login, staff and service keys), at the top level and in each `legislation_<year>`
             block; no field visibility setting can publish them. `externalIds`,
-            `capitalInvestments` and `staffNotes` go only to level 2 and above (staff and service
-            keys). The project list follows the same rules.
+            `capitalInvestments`, `staffNotes` and `staffEditedAt` go only to level 2 and above
+            (staff and service keys). `staffEditedAt` maps a field name to the ISO time staff last
+            saved that field. The project list follows the same rules.
         '401':
           description: A Bearer token was presented and rejected. No token gets the public view.
         '404':
@@ -2915,7 +2916,9 @@ paths:
             changes `eagleId` on a project mirrored from Eagle or taken over from it. Or a staff
             list in the body appends to an older copy of the stored list, which has gained entries
             since the caller read it, or another write changed it while this request ran; read the
-            project again. Or an appended external id is held by another project; the answer is one
+            project again. Or the row is an `eagle-<eagleId>` copy folded into its Track project
+            and a staff list in the body differs from the stored one; edit the lists on the Track
+            project. Or an appended external id is held by another project; the answer is one
             fixed message that names neither the id nor the project. Nothing is written.
         '500':
           description: >-
@@ -2931,7 +2934,9 @@ paths:
         from Eagle over, so an Eagle push does not undo or change it; Eagle's own copy stays live.
         Not an `eagle-<eagleId>` copy beside its Track project, nor a project with no stored Eagle
         record: those stay Eagle's. A delete that leaves the project below Eagle's level holds
-        that level (`levelHeldAt`), so a restore keeps it. Undo it with
+        that level (`levelHeldAt`), so a restore keeps it. Updates under the Eagle id follow the
+        Track project, so deleting an `eagle-<eagleId>` copy beside it leaves them alone. Deleting
+        the Track project narrows that copy too, audited as `project.narrowTwin`. Undo it with
         `PUT /api/projects/{id}/restore`.
       security:
         - ApiKeyAuth: []
@@ -2958,7 +2963,9 @@ paths:
             The row was flagged, but its documents, engagement or updates were not narrowed. The
             row keeps `cascadePendingAt`. When the project has an Eagle record, the next Eagle push
             or `seed-nosql --live --reconcile` run retries the cascade; otherwise send the DELETE
-            again.
+            again. For an `eagle-<eagleId>` copy beside a Track project, that push or run retries
+            the documents and engagement only, then clears `cascadePendingAt`; updates filed under
+            the copy's own DEMI id are retried only by sending the DELETE again before then.
         '503':
           description: The row kept changing under the write; send the request again.
 
@@ -2975,7 +2982,8 @@ paths:
         one created in DEMI. When DEMI deleted a Track project, its `eagle-<eagleId>` copy loses
         the delete DEMI gave it too. A project Eagle deleted is taken over, so an Eagle push that
         still carries its delete does not delete it again; not an `eagle-<eagleId>` copy beside
-        its Track project, nor a project with no stored Eagle record. Audited as
+        its Track project, nor a project with no stored Eagle record. Restoring such a copy leaves
+        the updates under the Eagle id alone: they follow the Track project. Audited as
         `project.restore`. Restore itself sends nothing to Eagle; the next
         change to a project created in DEMI or taken over is what sync-out sends.
       security:
@@ -3001,8 +3009,11 @@ paths:
         '500':
           description: >-
             The project was restored, but its documents, engagement or updates did not take the
-            new level. The row keeps `cascadePendingAt`; the next Eagle push or
-            `seed-nosql --live --reconcile` run retries the cascade.
+            new level. The row keeps `cascadePendingAt`. When the project has an Eagle record, the
+            next Eagle push retries the cascade; a `seed-nosql --live --reconcile` run does not, as
+            it retries only deleted projects. For an `eagle-<eagleId>` copy beside a Track project,
+            that push retries the documents and engagement only; updates filed under the copy's own
+            DEMI id are not retried.
         '503':
           description: >-
             The project or its `eagle-<eagleId>` copy kept changing under the write; send the
@@ -3877,8 +3888,9 @@ paths:
         Move a project on the row plane (docs site page /demi/access/access-checks-and-credentials/,
         "Change a record's level").
         Nothing else raises a record's level — no job, no push, no merge. Every move is audited as
-        `record.widen` or `record.narrow`, and the change cascades to the project's documents.
-        Pulling a project back from level 4 needs the `sysadmin` role and is audited as
+        `record.widen` or `record.narrow`, and the change cascades to the project's documents,
+        engagement and updates. Updates under an Eagle id follow the Track project that holds it, so
+        a move on the `eagle-<eagleId>` copy beside it leaves them alone. Pulling a project back from level 4 needs the `sysadmin` role and is audited as
         `record.takedown`; narrowing the row alone does not finish a takedown, see docs site page
         `/demi/runbooks/takedown/`. A narrow is held across Eagle pushes and re-seeds
         (`levelHeldAt`) until a widen here reaches level 4 or Eagle's level. A move on a project
@@ -3943,6 +3955,15 @@ paths:
             the project has no Eagle record to rebuild that year from.
             Also `Project is deleted` for a project flagged `isDeleted`, at any level. Nothing is
             written.
+        '500':
+          description: >-
+            The level moved, but the documents, engagement or updates did not all follow. The row
+            keeps `cascadePendingAt`. When the project has an Eagle record, the next Eagle push
+            retries them. For an `eagle-<eagleId>` copy beside a Track project, that push retries
+            the documents and engagement only; updates filed under the copy's own DEMI id are not
+            retried.
+        '503':
+          description: The row kept changing under the write; send the request again.
 
   /api/projects/{id}/short-code:
     put:
@@ -6857,6 +6878,11 @@ paths:
           description: >-
             The id is stored in more than one DEMI row, so nothing was written. Not retried: a
             retry finds the same rows.
+        '500':
+          description: >-
+            The project was mirrored, but its documents, engagement or updates did not all follow,
+            or the `eagle-<eagleId>` copy beside its Track project could not be narrowed. The caller
+            sends the push again.
         '503':
           description: >-
             The project changed repeatedly while the push was retried. The caller retries.

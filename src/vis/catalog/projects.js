@@ -189,6 +189,8 @@ const catalog = {
   eaglePushedAt: { defaultVis: 2, maxVis: 2 },
   // Same, for the Track push clock.
   trackPushedAt: { defaultVis: 2, maxVis: 2 },
+  // Tells staff which fields the Track and Eagle feeds leave alone.
+  staffEditedAt: { defaultVis: 2, maxVis: 2 },
   // Same: the marker saying this project still owes a visibility cascade, which the next push
   // looks for. Bookkeeping, not content.
   cascadePendingAt: { defaultVis: 2, maxVis: 2 },
