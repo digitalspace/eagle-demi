@@ -119,7 +119,6 @@ const INDEX_MAPS = Object.freeze({
     // The same gate on the Cosmos reads, `cosmosServes` lists and every page re-read.
     criteria: notificationCriteria,
     always: [NOT_UPDATE_IMAGE, NOT_DELETED_DOCUMENT],
-    searchVis: 'searchVis',
     columns: {
       projectId: 'projectId',
       typeId: 'typeId',
@@ -238,7 +237,6 @@ function indexFilter(map, parsed, access, acl = filterFor(access, map.partitionF
   if (acl.empty) return { filter: null, empty: true };
 
   const clauses = [acl.filter, ...(map.always || [])];
-  if (map.searchVis && parsed.q) clauses.push(`${map.searchVis} ge ${levelOf(access)}`);
   for (const [field, values] of Object.entries(parsed.filters || {})) {
     const column = map.columns[field];
     if (!column) continue;

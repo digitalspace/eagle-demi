@@ -12,6 +12,7 @@ const { logger } = require('../utils/logger');
 const { catalogFor } = require('../vis/catalog');
 const { visible } = require('../vis/redact');
 const { duplicateIdError } = require('../helpers/duplicate-id');
+const { dialAllows } = require('../helpers/dial');
 const { ANONYMOUS_LEVEL, LEVELS, levelOf } = require('../vis/level');
 const { markedCopy } = require('./_moved');
 
@@ -202,6 +203,16 @@ function orderByFrom(sortBy, allowed, fallback, aliases = {}) {
 }
 
 /**
+ * One criterion per field an ORDER BY fragment names: a row's place in that order shows its value, so
+ * its own dial on the field must allow the caller. Give the count the list's `orderBy`, or the two differ.
+ */
+function orderDials(access, orderBy) {
+  const level = levelOf(access);
+  return [...(orderBy || '').matchAll(/c\.([\w.]+)/g)]
+    .map(([, field]) => ({ clause: dialAllows(field, level), params: [] }));
+}
+
+/**
  * Etag-guarded `replace` while the row keeps its partition, so a concurrent push gets 412. A changed
  * partition key would 404 on replace, so it upserts; the caller deletes the old-partition row.
  */
@@ -358,6 +369,7 @@ module.exports = {
   inList,
   assertFilterable,
   orderByFrom,
+  orderDials,
   pageSlice,
   readPage,
   upsertItem,

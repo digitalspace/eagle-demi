@@ -6,8 +6,8 @@
 const cosmos = require('../db/cosmos-nosql');
 const { canRead } = require('../helpers/access-sql');
 const {
-  eq, inList, isDefinedAndNotNull, selectWhere, selectFor, countWhere, orderByFrom, readPage, upsertItem, fetchAll,
-  readDemiRowByEagleId, listDemiSyncPending
+  eq, inList, isDefinedAndNotNull, selectWhere, selectFor, countWhere, orderByFrom, orderDials, readPage, upsertItem,
+  fetchAll, readDemiRowByEagleId, listDemiSyncPending
 } = require('./_sql');
 
 const CONTAINER = 'notifications';
@@ -54,8 +54,10 @@ const readForWriteByEagleId = (eagleId) => readDemiRowByEagleId(CONTAINER, eagle
 /** The sync-out pending hook's list. */
 const listSyncPending = () => listDemiSyncPending(CONTAINER);
 
+const orderFor = sortBy => orderByFrom(sortBy, SORTABLE, DEFAULT_ORDER, SORT_ALIASES);
+
 async function list(access, { pageNum, pageSize, sortBy, ...filters } = {}) {
-  const spec = listSpec(access, filters, orderByFrom(sortBy, SORTABLE, DEFAULT_ORDER, SORT_ALIASES));
+  const spec = listSpec(access, filters, orderFor(sortBy));
 
   return readPage(CONTAINER, spec, { pageNum, pageSize });
 }
@@ -64,7 +66,7 @@ function listSpec(access, filters, orderBy) {
   return selectWhere({
     access,
     partitionField: SCOPE_FIELD,
-    criteria: criteriaFor(filters),
+    criteria: [...criteriaFor(filters), ...orderDials(access, orderBy)],
     select: selectFor(CONTAINER, access, PARTITION_FIELD),
     orderBy
   });
@@ -114,9 +116,9 @@ async function listDecisions(access, { limit, now }) {
     .slice(0, limit);
 }
 
-async function count(access, filters = {}) {
-  const { items } = await cosmos.query(CONTAINER,
-    countWhere({ access, partitionField: SCOPE_FIELD, criteria: criteriaFor(filters) }), {});
+async function count(access, { sortBy, ...filters } = {}) {
+  const criteria = [...criteriaFor(filters), ...orderDials(access, orderFor(sortBy))];
+  const { items } = await cosmos.query(CONTAINER, countWhere({ access, partitionField: SCOPE_FIELD, criteria }), {});
   return items[0] || 0;
 }
 
@@ -127,12 +129,19 @@ function nativeSpec(access, criteria, orderBy) {
   });
 }
 
+/** `criteria` holds the dial of a sort the caller named; the default order needs its own. */
+const defaultOrdered = (access, criteria) => [...criteria, ...orderDials(access, DEFAULT_ORDER)];
+
 /** The read `GET /notifications` goes through. `readAll` is a keyword list's read-back (`search/native-index.js`). */
 const nativeRepository = Object.freeze({
   list: (access, { criteria, orderBy, pageNum, pageSize }) =>
-    readPage(CONTAINER, nativeSpec(access, criteria, orderBy || DEFAULT_ORDER), { pageNum, pageSize }),
-  async count(access, { criteria }) {
-    const { items } = await cosmos.query(CONTAINER, countWhere({ access, partitionField: SCOPE_FIELD, criteria }), {});
+    readPage(CONTAINER,
+      nativeSpec(access, orderBy ? criteria : defaultOrdered(access, criteria), orderBy || DEFAULT_ORDER),
+      { pageNum, pageSize }),
+  async count(access, { criteria, parsed }) {
+    const where = parsed && parsed.sort ? criteria : defaultOrdered(access, criteria);
+    const { items } = await cosmos.query(CONTAINER,
+      countWhere({ access, partitionField: SCOPE_FIELD, criteria: where }), {});
     return items[0] || 0;
   },
   readAll: (access, { criteria, orderBy }) => fetchAll(CONTAINER, nativeSpec(access, criteria, orderBy)),

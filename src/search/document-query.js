@@ -8,6 +8,7 @@ const { filterFor, quote } = require('../helpers/access-odata');
 const documents = require('../repositories/documents');
 const { notificationFilter, chunkProjectFilter } = require('../repositories/parent-gate');
 const aiSearch = require('./ai-search');
+const { levelOf } = require('../vis/level');
 const { logger } = require('../utils/logger');
 
 const { UPDATE_SOURCE, isScanCleared } = documents;
@@ -26,11 +27,15 @@ async function gatedAcl(access, documentField, ...gates) {
 }
 
 /**
- * The visibility clauses for the `documents` and `chunks` indexes: a document-scoped credential's ids
- * live in `id` on documents and in `documentId` on chunks, so the two never share one clause. Chunks
- * gate on projects too: a project cascade reaches a document's `read` long before its chunks'.
+ * A document credential's ids are in `id` on documents, `documentId` on chunks. Only documents have `searchVis`; only
+ * chunks gate on projects, since a project cascade reaches a document's `read` long before its chunks'.
  */
-const documentsAcl = access => gatedAcl(access, 'id');
+async function documentsAcl(access) {
+  const acl = await gatedAcl(access, 'id');
+  if (acl.empty) return acl;
+  // Without keywords too: the default order and the count also give away a name the row's own dial hides.
+  return { ...acl, filter: [acl.filter, `searchVis ge ${levelOf(access)}`].filter(Boolean).join(' and ') };
+}
 const chunksAcl = access => gatedAcl(access, 'documentId', chunkProjectFilter);
 
 /**
