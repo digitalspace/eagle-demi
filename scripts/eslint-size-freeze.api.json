@@ -31,7 +31,7 @@
   "src/repositories/comment-periods.js": {"max-lines":[507]},
   "src/repositories/documents.js": {"max-lines":[839]},
   "src/repositories/projects.js": {"max-lines":[516]},
-  "src/repositories/updates.js": {"max-lines":[655]},
+  "src/repositories/updates.js": {"max-lines":[653]},
   "src/scripts/apply-search-definitions.js": {"complexity":[37]},
   "src/scripts/backfill-chunk-parent-fields.js": {"complexity":[30,25,25],"max-lines":[499],"max-lines-per-function":[289]},
   "src/scripts/backfill-document-list-ids.js": {"complexity":[31],"max-lines-per-function":[213]},
