@@ -666,7 +666,7 @@ async function runSeed(args, deps, summary) {
           // Only the project's own rows sit where the upsert lands, so only their `_etag` can guard it.
           rows.unshift(...(partition === projectId ? read : read.map(({ _etag, ...row }) => row)));
         }
-        // The project's own rows: read first, so a write during the other reads trips the guard; put last, so they win.
+        // Own rows: read first, so a later write to one trips its `_etag`; last here, so they win. A later arrival trips the Create.
         existingByProject.set(projectId, new Map(rows.map(r => [String(r.id), r])));
       }
       return existingByProject.get(projectId);

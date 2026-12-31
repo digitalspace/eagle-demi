@@ -385,7 +385,7 @@ function operationId(op) {
 
 /**
  * bulk() does not throw on partial failure, so this checks each status and retries failures (mostly
- * 429). A 412 is never retried and lands in `skippedIds`; `requestCharge` sums every attempt.
+ * 429). A 412, or a Create's 409, is never retried and lands in `skippedIds`; `requestCharge` sums every attempt.
  *
  * @returns {{succeeded: number, failed: number, statusCounts: object, requestCharge: number, failedIds: string[], skippedIds: string[]}}
  */
@@ -432,7 +432,7 @@ async function bulkVerified(containerName, operations, opts = {}) {
       // on the retry below.
       requestCharge += (r && Number(r.requestCharge)) || 0;
       if (code >= 200 && code < 300) succeeded++;
-      else if (code === PRECONDITION_FAILED) skipped.push(op);
+      else if (code === PRECONDITION_FAILED || (code === 409 && op.operationType === 'Create')) skipped.push(op);
       else {
         retry.push(op);
         // The longest hint in the batch, because the wait has to clear the slowest of them.

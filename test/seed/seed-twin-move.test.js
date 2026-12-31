@@ -9,6 +9,8 @@ const assert = require('node:assert');
 
 const { seed, FLUSH_THRESHOLD } = require('../../src/scripts/seed-nosql');
 const documentsRepo = require('../../src/repositories/documents');
+const cosmos = require('../../src/db/cosmos-nosql');
+const { mirrorStore } = require('../helpers/mirror-store');
 const { NOW, stubSources, makeRepos, matchedGuid, eagleDoc } = require('../helpers/seed-fixtures');
 
 const TWIN = `eagle-${matchedGuid}`;
@@ -72,4 +74,33 @@ test('a project written in several batches has each of its partitions read once,
 
   assert.strictEqual(batches, 2);
   assert.deepStrictEqual(partitionsRead, [TRACK_ROW, TWIN]);
+});
+
+test('a document an Eagle push moves to the Track row between the two partition reads keeps its stored state', async (t) => {
+  const stored = { ...storedDoc(TWIN, 'Twin title'), read: ['public'] };
+  const store = mirrorStore(t, [{ container: 'documents', ...stored }]);
+  const { repos } = makeRepos();
+  const moves = [async () => {
+    await cosmos.upsert('documents', { ...stored, projectId: TRACK_ROW });
+    await cosmos.remove('documents', 'doc1', TWIN);
+  }];
+  repos.documents = {
+    ...documentsRepo,
+    // Its patch condition is beyond the mirror; the clear is not what this test checks.
+    setParentFieldsPending: async () => ({ status: 'cleared', pendingAt: null }),
+    extractionRowsForProject: async (access, projectId) => {
+      const rows = await documentsRepo.extractionRowsForProject(access, projectId);
+      for (const move of moves.splice(0)) await move();
+      return rows;
+    }
+  };
+
+  const summary = await seed(['--live', '--only', 'projects,documents'],
+    { sources: stubSources, repos, now: NOW, cosmosReady: true });
+
+  assert.deepStrictEqual(summary.failures, []);
+  const [doc1, ...others] = store.rows('documents').filter(row => row.id === 'doc1');
+  assert.deepStrictEqual(others, []);
+  assert.deepStrictEqual([doc1.projectId, doc1.contentExtracted, doc1.pdfTitle], [TRACK_ROW, true, { title: 'Twin title' }]);
+  assert.strictEqual(doc1.sourceSystem, 'eagle', 'the seeded row landed on the retry');
 });
