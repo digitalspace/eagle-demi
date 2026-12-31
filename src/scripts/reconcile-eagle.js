@@ -21,6 +21,7 @@ const { surplusOf, truncatedReads, documentAdmission } = require('./seed-nosql')
 const { eagleBaseAcl, eagleReadUnder } = require('../seed/transform');
 const { readUnder } = require('../helpers/update-parent');
 const { eachCommentPage } = require('./seed-public-reads');
+const { demiCopies, copyLines, eagleIdOf, isPublicUpdate } = require('./reconcile-demi-copies');
 const { systemAccess, sameAccess } = require('../helpers/access-sql');
 const { eagleRef } = require('../helpers/parent-admit');
 const cache = require('../repositories/cache');
@@ -193,12 +194,12 @@ function aclMismatch(rows, keyOf, eagleRead, parentReadOf = () => null, derive =
  * `diff` for rows keyed by their own id. A row created in DEMI is not the push's to keep in step; once
  * sync-out creates it in Eagle, its `eagleId` names that copy, so the copy is not eagleOnly either.
  */
-function diffById(rows, eagleIds, parentPublished) {
+function diffById(rows, eagleIds, parentPublished, shown) {
   const created = row => row.sourceSystem === 'demi';
   const copies = new Set(rows.filter(row => created(row) && row.eagleId).map(row => String(row.eagleId)));
   const result = diff(rows.filter(row => !created(row)), row => String(row.id), eagleIds, undefined, parentPublished);
   const notCopy = id => !copies.has(id);
-  return { ...result, eagleOnly: result.eagleOnly.filter(notCopy),
+  return { ...result, ...demiCopies(rows, eagleIds, shown), eagleOnly: result.eagleOnly.filter(notCopy),
     unresolvedParent: result.unresolvedParent.filter(notCopy) };
 }
 
@@ -582,7 +583,7 @@ async function reconcile(argv = [], deps = {}) {
   for (const row of notificationRows) updateParentRead.set(String(row.id), row.read);
   summary.updates = {
     inDemi: updateRows.length, inEagle: eagleUpdateIds.size,
-    ...diffById(updateRows, eagleUpdateIds),
+    ...diffById(updateRows, eagleUpdateIds, undefined, isPublicUpdate),
     // A taken-over row keeps its Eagle id but DEMI owns its read now, so it is not drift.
     aclMismatch: aclMismatch(updateRows.filter(row => row.sourceSystem !== 'demi'), row => String(row.id), eagleRead,
       row => updateParentRead.get(String(row.projectId)) || null, updateRead)
@@ -603,7 +604,7 @@ async function reconcile(argv = [], deps = {}) {
 
   // The parent a drifted child names, as the push would find it (states: parity-map `classify`).
   const demiParentIds = new Set(periodParents.map(row => String(row.id)));
-  const demiEagleIds = new Set(periodParents.map(row => String(row.eagleId || row.id)));
+  const demiEagleIds = new Set(periodParents.map(eagleIdOf));
   const parentOfRef = (ref) => {
     const id = eagleRef(ref);
     if (!id) return 'missing-in-eagle';
@@ -653,7 +654,7 @@ async function reconcile(argv = [], deps = {}) {
         periodReadOf.set(String(row.id), period.read);
       }
       commentCount += await commentsRepo.countByPeriod(period.id, access);
-      await eachCommentPage(period.id, { sources: src }, (items) => {
+      await eachCommentPage(eagleIdOf(period),{ sources: src }, (items) => {
         for (const row of items) {
           eagleCommentIds.add(String(row._id));
           noteRead(row);
@@ -683,16 +684,16 @@ async function reconcile(argv = [], deps = {}) {
   return summary;
 }
 
+/** A count and its first 20 ids: a real drift can carry thousands, and --json is where the full set lives. */
+const tally = ids => `${ids.length}${ids.length ? ` — ${ids.slice(0, 20).join(', ')}` : ''}${ids.length > 20 ? ', …' : ''}`;
+
 function report(summary, { json } = {}) {
   const lines = [`[reconcile] eagle=${summary.eagle}`];
   for (const label of LABELS) {
     const s = summary[label];
     // `comments` is only there when the run swept it — see `--comments`.
     if (!s) continue;
-    // Capped: a real drift can carry thousands of ids and --json is where the full set lives.
-    const preview = ids => ids.slice(0, 20).join(', ') + (ids.length > 20 ? ', …' : '');
-    const line = (text, ids) =>
-      lines.push(`  ${text}: ${ids.length}${ids.length ? ` — ${preview(ids)}` : ''}`);
+    const line = (text, ids) => lines.push(`  ${text}: ${tally(ids)}`);
 
     lines.push(`${label}: ${s.inDemi} mirrored in DEMI, ${s.inEagle} published in Eagle`);
     if (s.engageOwned) {
@@ -732,6 +733,7 @@ function report(summary, { json } = {}) {
       line('retired (deleted in DEMI, or under a deleted project, and gone from Eagle; not counted as drift)',
         s.retired);
     }
+    for (const [text, ids] of copyLines(s)) line(text, ids);
     if (s.trackOnly.length) {
       lines.push(`  ${s.trackOnly.length} Track-only project(s) are gone from Eagle's public search ` +
         'but are still in DEMI; the push never unpublishes or deletes them');
@@ -746,23 +748,21 @@ function report(summary, { json } = {}) {
       ['aclMismatch (read[] is not what the mirror would write from its own Eagle read and parent)', s.aclMismatch],
       ['missingParent (the parent row it is capped by is not in DEMI)', s.missingParent]
     ]) {
-      if (ids.length) lines.push(`  ${text}: ${ids.length} — ${ids.slice(0, 20).join(', ')}${ids.length > 20 ? ', …' : ''}`);
+      if (ids.length) lines.push(`  ${text}: ${tally(ids)}`);
     }
   }
   const orphans = summary.engageOrphans;
   if (orphans) {
-    const preview = ids => ids.slice(0, 20).join(', ') + (ids.length > 20 ? ', …' : '');
     lines.push(`engageOrphans: ${orphans.checked} isMet period(s) resolved against ENGAGE`);
     lines.push(`  dead (ENGAGE no longer holds the slug)${orphans.dropped.length ? '' : ', NOT dropped'}: ` +
-      `${orphans.dead.length}${orphans.dead.length ? ` — ${preview(orphans.dead)}` : ''}`);
+      tally(orphans.dead));
     if (orphans.dropped.length) {
-      lines.push(`  dropped from the mirror: ${orphans.dropped.length} — ${preview(orphans.dropped)}`);
+      lines.push(`  dropped from the mirror: ${tally(orphans.dropped)}`);
     }
     if (orphans.unknown.length) {
       // NEVER a delete list. These are the periods ENGAGE did not answer for — an unreachable host,
       // a 401, a metURL with no slug in it — and "could not check" is not "gone".
-      lines.push(`  unknown (ENGAGE gave no usable answer, left alone): ${orphans.unknown.length} — ` +
-        preview(orphans.unknown));
+      lines.push(`  unknown (ENGAGE gave no usable answer, left alone): ${tally(orphans.unknown)}`);
       // A slow ENGAGE and an unreachable one both land here, but not for the same reason — count
       // them apart so the alert says which one to go chase.
       const reasons = Object.values(orphans.unknownReasons || {});
@@ -777,7 +777,7 @@ function report(summary, { json } = {}) {
   if (json) {
     const ids = s => ({
       unpublishedOrDeleted: s.unpublishedOrDeleted.map(r => r.id), eagleOnly: s.eagleOnly,
-      unresolvedParent: s.unresolvedParent, aclMismatch: s.aclMismatch || []
+      unresolvedParent: s.unresolvedParent, aclMismatch: s.aclMismatch || [], copyNotPublic: s.copyNotPublic, copyStillPublic: s.copyStillPublic
     });
     const full = {};
     for (const label of LABELS) if (summary[label]) full[label] = ids(summary[label]);

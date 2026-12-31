@@ -104,7 +104,7 @@ async function upsertLatest(repos, projectId, docs, etags) {
 }
 
 /**
- * Upserts `batch`. A row written since the read (412, `skippedIds`) is re-read and sent once more, unless it was
+ * Upserts `batch`. A row written since the read (412, or 409 when read as absent: `skippedIds`) is re-read and sent once more, unless it was
  * taken over or sealed meanwhile (`ownedIds`, `sealedIds`); lost again, it counts failed. `reStamp` and `retried` cover both passes.
  */
 async function writeBatch(batch, { projectId, rawDocs, existingRows, transformOne, repos, access }) {

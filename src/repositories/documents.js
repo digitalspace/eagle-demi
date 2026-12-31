@@ -687,14 +687,14 @@ async function upsert(document, { etag, create = false } = {}) {
 }
 
 /**
- * Seeder bulk write; every doc in `projectId`'s partition. `etags` (id -> `_etag` read off the row) makes
- * those upserts conditional: a row written since comes back in `skippedIds`, not overwritten.
+ * Seeder bulk write; every doc in `projectId`'s partition. `etags`: id -> `_etag` read off the row there; an id
+ * without one was read as absent, so it is only created. A row written since comes back in `skippedIds`, not overwritten.
  */
 async function bulkUpsertForProject(projectId, docs, etags = new Map()) {
-  const operations = docs.map(resourceBody => ({
-    operationType: 'Upsert', partitionKey: String(projectId), resourceBody,
-    ...(etags.has(String(resourceBody.id)) && { ifMatch: etags.get(String(resourceBody.id)) })
-  }));
+  const operations = docs.map(resourceBody => {
+    const ifMatch = etags.get(String(resourceBody.id));
+    return { operationType: ifMatch ? 'Upsert' : 'Create', partitionKey: String(projectId), resourceBody, ...(ifMatch && { ifMatch }) };
+  });
   return cosmos.bulkVerified(CONTAINER, operations);
 }
 

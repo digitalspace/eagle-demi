@@ -101,13 +101,14 @@ function mirrorStore(t, rows) {
     const row = inContainer(container).find(predicateOf(container, spec));
     return row ? { ...row } : null;
   });
-  t.mock.method(cosmos, 'create', async (container, item) => {
+  const createOne = (container, item) => {
     writes.push({ op: 'create', container, item });
     if (find(container, item)) throw failure(409, 'conflict');
     const row = stamp(item);
     stored.push({ container, row });
     return { ...row };
-  });
+  };
+  t.mock.method(cosmos, 'create', async (container, item) => createOne(container, item));
   // The etag is tested against a row at the item's own key only: a partition move upserts into a
   // key that holds nothing yet, carrying the old row's etag, and the move path relies on it landing.
   const upsertOne = (container, item, etag) => {
@@ -152,22 +153,24 @@ function mirrorStore(t, rows) {
   });
   const bulkOne = (container, op) => {
     if (op.operationType === 'Upsert') return upsertOne(container, op.resourceBody, op.ifMatch);
+    if (op.operationType === 'Create') return createOne(container, op.resourceBody);
     if (op.operationType !== 'Patch') throw new Error(`mirror-store: unknown bulk op ${op.operationType}`);
     writes.push({ op: 'patch', container, id: op.id, pk: op.partitionKey, operations: op.resourceBody.operations });
     return patchOne(container, op.id, op.partitionKey, op.resourceBody.operations, op.ifMatch);
   };
-  // An operation losing its `ifMatch` lands in `skippedIds`, as the real bulkVerified files a 412.
+  // A lost `ifMatch` or a Create of a held id lands in `skippedIds`, as the real bulkVerified files a 412 and a 409.
   t.mock.method(cosmos, 'bulkVerified', async (container, operations) => {
     const skippedIds = [];
+    const statusCounts = {};
     for (const op of operations) {
       try {
         bulkOne(container, op);
       } catch (err) {
-        if (err.code !== 412) throw err;
+        if (err.code !== 412 && !(err.code === 409 && op.operationType === 'Create')) throw err;
         skippedIds.push(op.id ?? op.resourceBody.id);
+        statusCounts[err.code] = (statusCounts[err.code] || 0) + 1;
       }
     }
-    const statusCounts = skippedIds.length ? { 412: skippedIds.length } : {};
     return {
       succeeded: operations.length - skippedIds.length, failed: 0, statusCounts, requestCharge: 0, failedIds: [], skippedIds
     };

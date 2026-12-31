@@ -7,10 +7,8 @@
 # identity, and that identity only holds Search Index Data Contributor — definitions need a
 # temporary Search Service Contributor grant, which can only be made from OUTSIDE the VM because a
 # user-assigned identity cannot assign a role to itself. So the operation is always three machines
-# deep: workstation grants, ARM run-command carries the command, devbox runs it. Three index
-# changes have each assembled that by hand from `azure/search/README.md`, and on 2026-09-08 a prod
-# `documents` index that was never widened took public Document search down for 65 minutes because
-# nothing was running the check that would have caught it.
+# deep: workstation grants, ARM run-command carries the command, devbox runs it. A prod
+# index that is never widened takes public search down, and `drift` is the check that catches it.
 #
 #   scripts/demi-devbox.sh drift --env prod
 #   scripts/demi-devbox.sh apply --env prod --only documents
@@ -31,7 +29,7 @@
 #   3. Reset and run each of those data sources' indexers, because the `_ts` high-water mark means a
 #      schema-only change re-pulls nothing. The reset is refused while an execution is in progress:
 #      a `PT5M` tick that was already running writes its old high-water mark back when it finishes
-#      and silently undoes the clear (hit 2026-09-07).
+#      and silently undoes the clear.
 #
 # Each phase is ONE run command, and each one costs 20-45 s of ARM and agent round trips. That is
 # why the per-index steps are a loop inside one payload and why the indexer wait runs on the VM
@@ -77,9 +75,7 @@ WITH_SEARCH_ADMIN="${WITH_SEARCH_ADMIN:-${SCRIPT_DIR}/with-search-admin.sh}"
 # An external wrapper is used only when the operator names one. A path baked in here would be a
 # path on one person's machine, and this repo is public.
 DEVBOX_RUNNER="${DEVBOX_RUNNER:-}"
-# `/opt/eagle-demi` is a shallow git clone made at first boot, not a deploy — so the committed
-# definitions, including `azure/search/datasources/`, are already there. That is why the deploy
-# package does not have to carry them.
+# A shallow git clone made at first boot, not a deploy, so it holds the committed search definitions.
 DEVBOX_CHECKOUT="${DEVBOX_CHECKOUT:-/opt/eagle-demi}"
 DEVBOX_RUN_MODE="${DEVBOX_RUN_MODE:-invoke}"
 DEVBOX_READY_TIMEOUT="${DEVBOX_READY_TIMEOUT:-1200}"
@@ -189,10 +185,8 @@ resolve_env() {
   echo "demi-devbox: env=${ENV_NAME} rg=${RG} service=${SERVICE} vm=${VM} (rg ${VM_RG})" >&2
 }
 
-# The grant is `az role assignment create`, which is a Graph-scoped call. An `az` session whose
-# Graph refresh token has expired does not fail there: the create returns nothing useful,
-# with-search-admin.sh prints "grant not readable after 20 tries", runs the command anyway, and the
-# devbox answers 403 — an hour of looking at the wrong layer. One read first settles it.
+# With an expired Graph token the role grant fails without an error and the devbox then answers 403,
+# which points at the wrong layer. One read first settles it.
 preflight_rbac() {
   local err
   if err="$("$AZ" role assignment list --subscription "$SUBSCRIPTION" --scope "$SCOPE" \
@@ -209,23 +203,29 @@ preflight_rbac() {
 # ---------------------------------------------------------------------------------------------
 # Running a command on the devbox
 
-# run-command drops the remote exit code — `value[].message` is stdout and stderr, nothing else —
-# so every command carries its own status back in a line the caller greps for. The newlines keep a
-# trailing `&` or a `#` comment in the command from swallowing the closing brace.
+# run-command drops the remote exit code and all but the last 4 KB, so the output carries its own exit
+# and start lines. The newlines keep a trailing `&` or `#` comment from swallowing the closing brace.
 remote_script() {
-  printf 'cd %s && {\n%s\n}; echo DEMI_EXIT=$?' "$DEVBOX_CHECKOUT" "$1"
+  printf 'echo DEMI_START; cd %s && {\n%s\n}; echo DEMI_EXIT=$?' "$DEVBOX_CHECKOUT" "$1"
 }
 
-# The LAST DEMI_EXIT code on stdin, from ONE call's output. Never hand this the output of several
-# calls joined together: every exit line lands in the same text, so a grep for DEMI_EXIT=0 lets a
-# clean step hide a failing one.
-#
-# Within one call a multi-step payload keeps its own `rc` across the loop and ends on
-# `[ $rc -eq 0 ]`, so this single line is already every step's code and-ed together: a `--only a,b`
-# run whose second index is clean cannot pass for the first. The DEMI_STEP lines are for the
-# operator reading the output, not for the verdict.
+# The last DEMI_EXIT code on stdin. Hand it ONE call's output: in several joined together, a clean
+# call would hide a failing one. A multi-step payload already folds its steps into its one exit line.
 remote_exit() { grep -o 'DEMI_EXIT=[0-9][0-9]*' | tail -1 | cut -d= -f2 || true; }
 remote_ok() { [[ "$(remote_exit <<<"$1")" == '0' ]]; }
+
+CUT_NOTE="the start of the output was cut, since run-command returns the last 4 KB; DEVBOX_RUN_MODE=managed${DEVBOX_RUNNER:+ with DEVBOX_RUNNER unset} returns all of it"
+# Output on stdin that ends but does not start. With no exit line it is lost, which callers handle.
+# LC_ALL=C: the cut can fall inside a multi-byte character.
+output_cut() { LC_ALL=C awk '/DEMI_START$/ { s = 1 } /DEMI_EXIT=[0-9]/ { e = 1 } END { exit !(e && !s) }'; }
+warn_cut() { if output_cut; then echo "demi-devbox: lines may be missing above: ${CUT_NOTE}" >&2; fi; }
+# The end of a failure message, when the reason may not be in the output shown.
+cut_hint() { if output_cut <<<"$1"; then printf '; the reason may be in the cut part: %s' "$CUT_NOTE"; fi; }
+# For a check whose verdict is in its lines: a lost `DIFFERS` line would read as a clean result.
+check_ok() {
+  if output_cut <<<"$1"; then echo "demi-devbox: this check proves nothing: ${CUT_NOTE}" >&2; return 1; fi
+  remote_ok "$1"
+}
 
 # Instance view to `power|agent|busy|failed|agent message`. Extensions and handlers both count.
 # Failed and NotReady ones are reported, never waited on: a stuck handler does not settle.
@@ -243,8 +243,7 @@ def code: (. // "") | ascii_downcase;
     ($iv.vmAgent.statuses[0].message // "")
   ] | join("|")'
 
-# Run-command is one more agent goal state, so it queues behind any extension the agent is still
-# working through. Called before the first remote call of each stretch with no prompt in it.
+# A run-command queues behind any extension the agent is still working through, so wait for those.
 # `$1`: what a give-up message says has already happened.
 devbox_ready() {
   [[ -z "$DEVBOX_RUNNER" ]] || return 0
@@ -563,12 +562,15 @@ only_labels() {
   printf '%s' "$out"
 }
 
+# Without `--no-stat` a big pull lists every file it brought, which alone fills the 4 KB.
+DEVBOX_PULL='git pull --ff-only --no-stat'
+
 # One payload for every `--only` name. A call per index used to be most of an apply's wall time:
 # each `az vm run-command invoke` is a 20-45 s ARM long poll whatever it carries.
 multi_only_cmd() {
   local flag="$1"
-  printf 'git pull --ff-only && { rc=0; for n in %s; do if [ "$n" = all ]; then o=""; else o="--only $n"; fi; node src/scripts/apply-search-definitions.js %s$o; s=$?; echo "DEMI_STEP $n $s"; [ $s -eq 0 ] || rc=$s; done; [ $rc -eq 0 ]; }' \
-    "$(only_labels)" "${flag:+${flag} }"
+  printf '%s && { rc=0; for n in %s; do if [ "$n" = all ]; then o=""; else o="--only $n"; fi; node src/scripts/apply-search-definitions.js %s$o; s=$?; echo "DEMI_STEP $n $s"; [ $s -eq 0 ] || rc=$s; done; [ $rc -eq 0 ]; }' \
+    "$DEVBOX_PULL" "$(only_labels)" "${flag:+${flag} }"
 }
 
 # The indexers that read the named data sources, one per name, in the order given.
@@ -608,7 +610,7 @@ internal_drift_run() {
   local out rc=0
   out="$(devbox_run "$(multi_only_cmd --check)")" || rc=1
   printf '%s\n' "$out"
-  remote_ok "$out" || rc=1
+  check_ok "$out" || rc=1
   return "$rc"
 }
 
@@ -728,6 +730,7 @@ do_run() {
   devbox_run "$RUN_CMD" >"$out" || true
   cat "$out"
   code="$(remote_exit <"$out")"
+  warn_cut <"$out"
   rm -f "$out"
   if [[ -z "$code" ]]; then
     # Any other failure (timeout, transport error, lost output) may come after the command ran, so
@@ -742,7 +745,7 @@ internal_dry_run() {
   local out rc=0
   out="$(devbox_run "$(multi_only_cmd '')")" || rc=1
   printf '%s\n' "$out"
-  remote_ok "$out" || rc=1
+  check_ok "$out" || rc=1
   return "$rc"
 }
 
@@ -788,9 +791,10 @@ put_datasources() {
   resolve_datasource_env
   # `git pull` here as well as in the apply: the pre-create step runs BEFORE the dry run, and a
   # data source added in this commit is not in the devbox checkout until something pulls it.
-  out="$(devbox_run "git pull --ff-only && $(datasource_cmd "$1")")" || true
+  out="$(devbox_run "${DEVBOX_PULL} && $(datasource_cmd "$1")")" || true
   printf '%s\n' "$out"
-  remote_ok "$out" || die "the data source PUT failed — the indexes are widened but the columns are not projected"
+  remote_ok "$out" || die "the data source PUT failed — the indexes are widened but the columns are not projected$(cut_hint "$out")"
+  ! output_cut <<<"$out" || die "the data source PUT exited 0, but ${CUT_NOTE}"
 }
 
 field_of() { grep -o "$2=[^ ]*" <<<"$1" | tail -1 | cut -d= -f2-; }
@@ -801,7 +805,7 @@ field_of() { grep -o "$2=[^ ]*" <<<"$1" | tail -1 | cut -d= -f2-; }
 run_indexers_remote() {
   local list="$1" mode="${2:-reset}" out line timeout="$INDEXER_TIMEOUT" busy
   if has_long_indexer "$list"; then timeout="$INDEXER_TIMEOUT_LONG"; fi
-  out="$(devbox_run "git pull --ff-only && \
+  out="$(devbox_run "${DEVBOX_PULL} && \
 DEMI_MODE='${mode}' DEMI_POLL_SLEEP='${INDEXER_POLL_SLEEP}' DEMI_TIMEOUT='${timeout}' \
 DEMI_NO_WAIT='${NO_WAIT}' node src/scripts/reset-and-run-indexers.js ${list//,/ }")" || true
   printf '%s\n' "$out"
@@ -814,8 +818,9 @@ DEMI_NO_WAIT='${NO_WAIT}' node src/scripts/reset-and-run-indexers.js ${list//,/ 
     if grep -q 'DEMI_RESET_NOT_APPLIED' <<<"$out"; then
       die "the reset did not take — the execution kept its old high-water mark, so nothing was re-pulled"
     fi
-    die "reset and run of ${list} failed — see the output above"
+    die "reset and run of ${list} failed — see the output above$(cut_hint "$out")"
   fi
+  warn_cut <<<"$out"
 
   while read -r line; do
     echo "demi-devbox: $(field_of "$line" name) finished, $(field_of "$line" items) processed"
@@ -848,7 +853,9 @@ internal_apply_run() {
   fi
   out="$(devbox_run "$cmd")" || true
   printf '%s\n' "$out"
-  remote_ok "$out" || die "the write failed — see the output above"
+  remote_ok "$out" || die "the write failed — see the output above$(cut_hint "$out")"
+  # Not a failure: the write is done, and stopping here would skip the reset that fills it.
+  warn_cut <<<"$out"
 
   [[ -n "$DATASOURCES" ]] || { echo "demi-devbox: no data source to write, no indexer to reset"; return 0; }
 

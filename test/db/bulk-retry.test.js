@@ -115,6 +115,23 @@ test('bulkVerified retries a THROWN bulk failure', async (t) => {
   });
 });
 
+test('bulkVerified skips a Create of a held id and still reports a conflicting Upsert as failed', async () => {
+  const mixed = ['Create', 'Upsert'].map(operationType => ({ operationType, partitionKey: 'p', resourceBody: { id: operationType } }));
+  const sent = [];
+
+  const res = await bulkVerified('documents', mixed, {
+    maxAttempts: 2,
+    sleepFn: async () => {},
+    bulkFn: async (pending) => {
+      sent.push(pending.map(op => op.operationType));
+      return pending.map(() => ({ statusCode: 409 }));
+    }
+  });
+
+  assert.deepStrictEqual([res.skippedIds, res.failedIds], [['Create'], ['Upsert']]);
+  assert.deepStrictEqual(sent, [['Create', 'Upsert'], ['Upsert']], 'a held id is not sent again');
+});
+
 // The SDK never reconciles its bulk result array with the operations sent, so a short or empty
 // response can happen; with `continueOnError: false` a rejected batch produces one.
 test('bulkVerified treats an unanswered operation as failed, not as written', async (t) => {
