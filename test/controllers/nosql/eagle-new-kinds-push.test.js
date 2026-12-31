@@ -178,7 +178,6 @@ test('group mirror', async (t) => {
   });
 
   await t.test('no stored project: 404, nothing written', async () => {
-    t.mock.method(require('../../../src/repositories/projects'), 'readForWriteByEagleId', async () => null);
     t.mock.method(require('../../../src/repositories/notifications'), 'readForWrite', async () => null);
     const { res, row } = await captureMirror(t, 'groups', null, { project: null });
     assert.strictEqual(res.statusCode, 404);

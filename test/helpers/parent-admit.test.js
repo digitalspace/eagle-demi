@@ -14,8 +14,9 @@ const projects = require('../../src/repositories/projects');
 const notifications = require('../../src/repositories/notifications');
 const { logger } = require('../../src/utils/logger');
 const {
-  admitParent, pickParent, refusalCode, MALFORMED_REF, NO_REF, CLASSIFY_TIMEOUT_MS
+  admitParent, pickParent, refusalCode, classify, MALFORMED_REF, NO_REF, CLASSIFY_TIMEOUT_MS
 } = require('../../src/helpers/parent-admit');
+const { mirrorStore } = require('./mirror-store');
 
 // Track 353's epic_guid on test: a ProjectNotification _id in a project's guid field.
 const SHADOWED_NOTIFICATION_ID = '5f04b1f83a147c00223ce1b3';
@@ -57,7 +58,7 @@ test('admitParent — both containers are read for every ref', async (t) => {
   t.afterEach(() => t.mock.restoreAll());
 
   await t.test('a Track project holding a notification id does not claim its children', async () => {
-    t.mock.method(projects, 'getByEagleId', async () => shadowProject());
+    t.mock.method(projects, 'readByEagleId', async () => shadowProject());
     t.mock.method(notifications, 'readForWrite', async () => notificationRow());
 
     assert.deepStrictEqual(await admitParent(SHADOWED_NOTIFICATION_ID),
@@ -68,7 +69,7 @@ test('admitParent — both containers are read for every ref', async (t) => {
     // The lookup that project-first skipped. Asserted on the call, not only on the result: a
     // short-circuit reads as correct on every ref the two containers do not both answer for.
     const notificationReads = [];
-    t.mock.method(projects, 'getByEagleId', async () => shadowProject());
+    t.mock.method(projects, 'readByEagleId', async () => shadowProject());
     t.mock.method(notifications, 'readForWrite', async (id) => {
       notificationReads.push(String(id));
       return notificationRow();
@@ -80,7 +81,7 @@ test('admitParent — both containers are read for every ref', async (t) => {
   });
 
   await t.test('an ordinary project parent still resolves to the project', async () => {
-    t.mock.method(projects, 'getByEagleId', async () =>
+    t.mock.method(projects, 'readByEagleId', async () =>
       ({ id: '207', eagleId: PROJECT_EAGLE_ID, read: PUBLIC_ACL }));
     t.mock.method(notifications, 'readForWrite', async () => null);
 
@@ -90,7 +91,7 @@ test('admitParent — both containers are read for every ref', async (t) => {
 
   await t.test('a populated {_id} ref resolves as the bare id does', async () => {
     const asked = [];
-    t.mock.method(projects, 'getByEagleId', async (_access, id) => { asked.push(id); return null; });
+    t.mock.method(projects, 'readByEagleId', async (id) => { asked.push(id); return null; });
     t.mock.method(notifications, 'readForWrite', async () => notificationRow());
 
     const parent = await admitParent({ _id: SHADOWED_NOTIFICATION_ID, name: 'Sunny Ridge Quarry' });
@@ -101,7 +102,7 @@ test('admitParent — both containers are read for every ref', async (t) => {
 
   await t.test('an empty ref reads neither container and logs no-ref once per call', async () => {
     let reads = 0;
-    t.mock.method(projects, 'getByEagleId', async () => { reads++; return null; });
+    t.mock.method(projects, 'readByEagleId', async () => { reads++; return null; });
     t.mock.method(notifications, 'readForWrite', async () => { reads++; return null; });
     const warned = [];
     t.mock.method(logger, 'warn', (message, meta) => { warned.push(meta); });
@@ -126,26 +127,24 @@ test('refusalCode — a malformed or absent ref is PARENT_REF_INVALID', () => {
 });
 
 /**
- * Stub both admission reads and the two made on a miss; return what was warned and the ids the miss reads
- * asked for. `native` is the DEMI-created notification holding the ref as its `eagleId`.
+ * Stub every read; return what was warned and the ids asked for after the first two reads. `project` is
+ * the stored row, `visible` what the gated fallback answers, `native` a DEMI-created notification.
  */
-function stubParents(t, { project = null, notification = null, native = null, stored = null } = {}) {
+function stubParents(t, { project = null, visible = null, notification = null, native = null } = {}) {
   const warned = [];
-  const errored = [];
-  const missReads = [];
-  t.mock.method(projects, 'getByEagleId', async () => project);
+  const laterReads = [];
+  t.mock.method(projects, 'readByEagleId', async () => project);
   t.mock.method(notifications, 'readForWrite', async () => notification);
   t.mock.method(notifications, 'readForWriteByEagleId', async (id) => {
-    missReads.push(id);
+    laterReads.push(id);
     return native;
   });
-  t.mock.method(projects, 'readForWriteByEagleId', async (id) => {
-    missReads.push(id);
-    return stored;
+  t.mock.method(projects, 'getByEagleId', async (_access, id) => {
+    laterReads.push(id);
+    return visible;
   });
   t.mock.method(logger, 'warn', (message, meta) => { warned.push({ message, meta }); });
-  t.mock.method(logger, 'error', (message, meta) => { errored.push({ message, meta }); });
-  return { warned, errored, missReads };
+  return { warned, laterReads };
 }
 
 // The refused child, a document, whose id the warn carries for a targeted repush.
@@ -168,7 +167,7 @@ test('admitParent — a refusal logs why, an admission reads nothing extra', asy
   });
 
   await t.test('a project row with no read[] logs hidden, not missing', async () => {
-    const { warned } = stubParents(t, { stored: { id: '207', eagleId: PROJECT_EAGLE_ID } });
+    const { warned } = stubParents(t, { project: { id: '207', eagleId: PROJECT_EAGLE_ID } });
 
     assert.strictEqual(await admitParent(PROJECT_EAGLE_ID, CHILD), null);
     assert.deepStrictEqual(warned, [refused('hidden', 'missing')]);
@@ -176,7 +175,7 @@ test('admitParent — a refusal logs why, an admission reads nothing extra', asy
 
   await t.test('a sealed project row logs hidden', async () => {
     const { warned } = stubParents(t, {
-      stored: { id: '207', eagleId: PROJECT_EAGLE_ID, read: ['compliance', 'sysadmin'], sealedAt: SEALED_AT }
+      project: { id: '207', eagleId: PROJECT_EAGLE_ID, read: ['compliance', 'sysadmin'], sealedAt: SEALED_AT }
     });
 
     assert.strictEqual(await admitParent(PROJECT_EAGLE_ID, CHILD), null);
@@ -196,7 +195,7 @@ test('admitParent — a refusal logs why, an admission reads nothing extra', asy
   // parent at its Eagle read minus compliance, not a hidden one.
   await t.test('a project an Eagle push sealed is admitted at its Eagle read', async () => {
     const { warned } = stubParents(t, {
-      stored: {
+      project: {
         id: '207', eagleId: PROJECT_EAGLE_ID, read: ['compliance'],
         sources: { eagle: { read: ['compliance', 'public'] } }
       }
@@ -209,7 +208,7 @@ test('admitParent — a refusal logs why, an admission reads nothing extra', asy
   });
 
   await t.test('a project an Eagle push sealed with no Eagle read left is admitted at staff', async () => {
-    stubParents(t, { stored: { id: '207', eagleId: PROJECT_EAGLE_ID, read: ['compliance'] } });
+    stubParents(t, { project: { id: '207', eagleId: PROJECT_EAGLE_ID, read: ['compliance'] } });
 
     assert.deepStrictEqual(await admitParent(PROJECT_EAGLE_ID, CHILD),
       { id: '207', read: ['staff'], kind: 'project' });
@@ -232,13 +231,13 @@ test('admitParent — a refusal logs why, an admission reads nothing extra', asy
   });
 
   await t.test('a DEMI-created notification is admitted by its Eagle id, as its own row id', async () => {
-    const { warned, missReads } = stubParents(t, {
+    const { warned, laterReads } = stubParents(t, {
       native: { id: 'n-1', eagleId: PROJECT_EAGLE_ID, sourceSystem: 'demi', read: PUBLIC_ACL }
     });
 
     assert.deepStrictEqual(await admitParent(PROJECT_EAGLE_ID, CHILD),
       { id: 'n-1', read: PUBLIC_ACL, kind: 'notification' });
-    assert.deepStrictEqual({ warned, missReads }, { warned: [], missReads: [PROJECT_EAGLE_ID] });
+    assert.deepStrictEqual({ warned, laterReads }, { warned: [], laterReads: [PROJECT_EAGLE_ID] });
   });
 
   await t.test('a sealed DEMI-created notification refuses its child and logs hidden', async () => {
@@ -257,75 +256,33 @@ test('admitParent — a refusal logs why, an admission reads nothing extra', asy
     assert.deepStrictEqual(warned, [refused('missing', 'hidden')]);
   });
 
-  await t.test('a project row that lands after the admission read logs visible', async () => {
-    const { warned } = stubParents(t,
-      { stored: { id: '207', eagleId: PROJECT_EAGLE_ID, read: PUBLIC_ACL } });
-
-    assert.strictEqual(await admitParent(PROJECT_EAGLE_ID, CHILD), null);
-    assert.deepStrictEqual(warned, [refused('visible', 'missing')]);
-  });
-
-  await t.test('a failed classify read still refuses, logs the failure at error and unknown',
-    async () => {
-      const { warned, errored } = stubParents(t);
-      t.mock.method(projects, 'readForWriteByEagleId', async () => { throw new Error('503'); });
-
-      assert.strictEqual(await admitParent(PROJECT_EAGLE_ID, CHILD), null);
-      assert.deepStrictEqual(errored.map(e => ({ ...e.meta, stack: undefined })),
-        [{ eagleId: PROJECT_EAGLE_ID, container: 'projects', error: '503', stack: undefined }]);
-      assert.deepStrictEqual(warned, [refused('unknown', 'missing')]);
-    });
-
-  await t.test('a classify read that outlasts the bound refuses and logs unknown',
-    { timeout: 5000 }, async (st) => {
-      st.mock.timers.enable({ apis: ['setTimeout'] });
-      const { warned } = stubParents(t);
-      let reached;
-      const readStarted = new Promise((resolve) => { reached = resolve; });
-      t.mock.method(projects, 'readForWriteByEagleId', () => {
-        reached();
-        return new Promise(() => {});
-      });
-
-      const admitted = admitParent(PROJECT_EAGLE_ID, CHILD);
-      await readStarted;
-      st.mock.timers.tick(CLASSIFY_TIMEOUT_MS);
-
-      assert.strictEqual(await admitted, null);
-      assert.deepStrictEqual(warned.map(w => w.meta), [
-        { eagleId: PROJECT_EAGLE_ID, container: 'projects',
-          error: `timed out after ${CLASSIFY_TIMEOUT_MS} ms` },
-        refused('unknown', 'missing').meta
-      ]);
-    });
-
   await t.test('an admitted project makes no further read and logs nothing', async () => {
-    const { warned, missReads } = stubParents(t, {
+    const { warned, laterReads } = stubParents(t, {
       project: { id: '207', eagleId: PROJECT_EAGLE_ID, read: PUBLIC_ACL }
     });
 
     await admitParent(PROJECT_EAGLE_ID, CHILD);
 
-    assert.deepStrictEqual({ warned, missReads }, { warned: [], missReads: [] });
+    assert.deepStrictEqual({ warned, laterReads }, { warned: [], laterReads: [] });
   });
 
   await t.test('an admitted notification makes no further read and logs nothing', async () => {
-    const { warned, missReads } = stubParents(t, { notification: notificationRow() });
+    const { warned, laterReads } = stubParents(t, { notification: notificationRow() });
 
     await admitParent(SHADOWED_NOTIFICATION_ID);
 
-    assert.deepStrictEqual({ warned, missReads }, { warned: [], missReads: [] });
+    assert.deepStrictEqual({ warned, laterReads }, { warned: [], laterReads: [] });
   });
 
   await t.test('a hidden notification that falls through to a same-id project is logged',
     async () => {
-      const { warned, missReads } = stubParents(t, {
+      const { warned, laterReads } = stubParents(t, {
         project: shadowProject(),
         notification: { id: SHADOWED_NOTIFICATION_ID }
       });
 
       assert.strictEqual((await admitParent(SHADOWED_NOTIFICATION_ID, CHILD)).id, '353');
-      assert.deepStrictEqual(missReads, []);
+      assert.deepStrictEqual(laterReads, []);
       assert.deepStrictEqual(warned, [{
         message: '[parent-admit] hidden notification passed its children to a same-id project',
         meta: { eagleId: SHADOWED_NOTIFICATION_ID, childId: CHILD_ID, projectId: '353' }
@@ -336,7 +293,7 @@ test('admitParent — a refusal logs why, an admission reads nothing extra', asy
     async () => {
       const { warned } = stubParents(t, {
         notification: { id: PROJECT_EAGLE_ID, read: ['compliance', 'sysadmin'], sealedAt: SEALED_AT },
-        stored: { id: '207', eagleId: PROJECT_EAGLE_ID, read: ['compliance'] }
+        project: { id: '207', eagleId: PROJECT_EAGLE_ID, read: ['compliance'] }
       });
 
       assert.strictEqual((await admitParent(PROJECT_EAGLE_ID, CHILD)).id, '207');
@@ -354,9 +311,10 @@ test('admitParent — a refusal logs why, an admission reads nothing extra', asy
 
   await t.test('a ref that is not a 24-hex ObjectId reads nothing and logs malformed-ref',
     async () => {
-      const { warned } = stubParents(t);
+      const warned = [];
       let reads = 0;
-      t.mock.method(projects, 'getByEagleId', async () => { reads++; return null; });
+      t.mock.method(projects, 'readByEagleId', async () => { reads++; return null; });
+      t.mock.method(logger, 'warn', (message, meta) => { warned.push({ message, meta }); });
 
       assert.strictEqual(await admitParent('207\n[parent-admit] forged', CHILD), null);
       assert.deepStrictEqual({ reads, warned }, { reads: 0, warned: [malformed] });
@@ -367,5 +325,94 @@ test('admitParent — a refusal logs why, an admission reads nothing extra', asy
 
     assert.strictEqual(await admitParent({ _id: 'not-an-id', name: 'Quarry' }, CHILD), null);
     assert.deepStrictEqual(warned, [malformed]);
+  });
+});
+
+const TWIN_ID = `eagle-${PROJECT_EAGLE_ID}`;
+const READLESS = { id: '207', eagleId: PROJECT_EAGLE_ID };
+const EAGLE_SEALED = {
+  ...READLESS, read: ['compliance'], sources: { eagle: { read: ['compliance', 'public'] } }
+};
+
+test('admitParent — a hidden Track row beside its visible twin', async (t) => {
+  t.afterEach(() => t.mock.restoreAll());
+
+  /** Store `track` beside the twin; answers what is warned. */
+  const storePair = (track) => {
+    const warned = [];
+    t.mock.method(logger, 'warn', (message, meta) => { warned.push({ message, meta }); });
+    mirrorStore(t, [
+      { container: 'projects', id: TWIN_ID, eagleId: PROJECT_EAGLE_ID, read: PUBLIC_ACL },
+      { container: 'projects', ...track }
+    ]);
+    return warned;
+  };
+
+  await t.test('sealed by an Eagle push: the child goes to the Track row', async () => {
+    storePair(EAGLE_SEALED);
+
+    assert.deepStrictEqual(await admitParent(PROJECT_EAGLE_ID, CHILD),
+      { id: '207', read: ['public'], kind: 'project' });
+  });
+
+  for (const [name, track] of [
+    ['no read[]', READLESS],
+    ['sealed in DEMI', { ...READLESS, read: ['compliance'], sealedAt: SEALED_AT }]
+  ]) {
+    await t.test(`${name}: the twin takes the child, and it is logged`, async () => {
+      const warned = storePair(track);
+
+      assert.deepStrictEqual(await admitParent(PROJECT_EAGLE_ID, CHILD),
+        { id: TWIN_ID, read: PUBLIC_ACL, kind: 'project' });
+      assert.deepStrictEqual(warned, [{
+        message: '[parent-admit] hidden project passed its children to its twin',
+        meta: { eagleId: PROJECT_EAGLE_ID, childId: CHILD_ID, hiddenProjectId: '207', projectId: TWIN_ID }
+      }]);
+    });
+  }
+});
+
+test('admitParent — a hidden project row does not suppress a DEMI-created notification', async (t) => {
+  t.afterEach(() => t.mock.restoreAll());
+
+  for (const [name, project] of [['no read[]', READLESS], ['sealed by an Eagle push', EAGLE_SEALED]]) {
+    await t.test(name, async () => {
+      mirrorStore(t, [
+        { container: 'projects', ...project },
+        { container: 'notifications', id: 'n-1', eagleId: PROJECT_EAGLE_ID, sourceSystem: 'demi', read: PUBLIC_ACL }
+      ]);
+
+      assert.deepStrictEqual(await admitParent(PROJECT_EAGLE_ID, CHILD),
+        { id: 'n-1', read: PUBLIC_ACL, kind: 'notification' });
+    });
+  }
+});
+
+// The comment path names why a period is missing through this, before its 404.
+test('classify — a read that gives no answer is unknown, and logged', async (t) => {
+  const target = { eagleId: PROJECT_EAGLE_ID, container: 'commentPeriods', partitionField: 'projectId' };
+  t.afterEach(() => t.mock.restoreAll());
+
+  await t.test('a failed read is logged at error', async () => {
+    const errored = [];
+    t.mock.method(logger, 'error', (_message, meta) => { errored.push(meta); });
+
+    assert.strictEqual(await classify(async () => { throw new Error('503'); }, target), 'unknown');
+    assert.deepStrictEqual(errored.map(meta => ({ ...meta, stack: undefined })),
+      [{ eagleId: PROJECT_EAGLE_ID, container: 'commentPeriods', error: '503', stack: undefined }]);
+  });
+
+  await t.test('a read that outlasts the bound is logged at warn', { timeout: 5000 }, async (st) => {
+    st.mock.timers.enable({ apis: ['setTimeout'] });
+    const warned = [];
+    t.mock.method(logger, 'warn', (_message, meta) => { warned.push(meta); });
+
+    const reason = classify(() => new Promise(() => {}), target);
+    st.mock.timers.tick(CLASSIFY_TIMEOUT_MS);
+
+    assert.strictEqual(await reason, 'unknown');
+    assert.deepStrictEqual(warned, [{
+      eagleId: PROJECT_EAGLE_ID, container: 'commentPeriods', error: `timed out after ${CLASSIFY_TIMEOUT_MS} ms`
+    }]);
   });
 });

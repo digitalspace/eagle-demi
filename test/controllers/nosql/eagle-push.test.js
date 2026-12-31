@@ -489,7 +489,7 @@ test('PUT /eagle/documents/:eagleId', async (t) => {
   await t.test('extraction state is carried off the stored row, never off the push', async () => {
     // Losing these orphans the chunks and re-queues the document through the GPU. Eagle's own
     // `contentExtracted` is true on records with no chunks, so it is not a fallback.
-    t.mock.method(projects, 'getByEagleId', async () => storedProject());
+    t.mock.method(projects, 'readByEagleId', async () => storedProject());
     t.mock.method(documents, 'getById', async () => ({
       id: DOC_EAGLE_ID, projectId: '207', isPublished: true, read: ['public', 'sysadmin'],
       contentExtracted: true, contentExtractedAt: '2026-08-01T00:00:00.000Z',
@@ -512,7 +512,7 @@ test('PUT /eagle/documents/:eagleId', async (t) => {
 
   await t.test('isFeatured is taken from the push, past the featured cap', async () => {
     // Eagle stays the writer until the flip, so DEMI's cap (domain/document-feature.js) is not applied.
-    t.mock.method(projects, 'getByEagleId', async () => storedProject());
+    t.mock.method(projects, 'readByEagleId', async () => storedProject());
     t.mock.method(documents, 'getById', async () => ({
       id: DOC_EAGLE_ID, projectId: '207', isPublished: true, read: ['public', 'sysadmin'], isFeatured: false
     }));
@@ -539,7 +539,7 @@ test('PUT /eagle/documents/:eagleId', async (t) => {
       chunkIngestFailures: 2,
       chunkIngestFailedAt: '2026-10-01T00:00:00.000Z'
     };
-    t.mock.method(projects, 'getByEagleId', async () => storedProject());
+    t.mock.method(projects, 'readByEagleId', async () => storedProject());
     t.mock.method(documents, 'getById', async () => ({
       id: DOC_EAGLE_ID, projectId: '207', isPublished: true, read: ['public', 'sysadmin'], ...stored
     }));
@@ -564,7 +564,7 @@ test('PUT /eagle/documents/:eagleId', async (t) => {
   });
 
   await t.test('the PDF title record is carried off the stored row through a push', async () => {
-    t.mock.method(projects, 'getByEagleId', async () => storedProject());
+    t.mock.method(projects, 'readByEagleId', async () => storedProject());
     t.mock.method(documents, 'getById', async () => ({
       id: DOC_EAGLE_ID, projectId: '207', isPublished: true, read: ['public', 'sysadmin'],
       pdfTitle: PDF_TITLE
@@ -582,7 +582,7 @@ test('PUT /eagle/documents/:eagleId', async (t) => {
   });
 
   await t.test('a delete push keeps the PDF title record', async () => {
-    t.mock.method(projects, 'getByEagleId', async () => storedProject());
+    t.mock.method(projects, 'readByEagleId', async () => storedProject());
     t.mock.method(documents, 'getById', async () => ({
       id: DOC_EAGLE_ID, projectId: '207', isPublished: true, read: ['public', 'sysadmin'],
       pdfTitle: PDF_TITLE
@@ -600,7 +600,7 @@ test('PUT /eagle/documents/:eagleId', async (t) => {
   });
 
   await t.test('a push never takes a PDF title record from the Eagle document', async () => {
-    t.mock.method(projects, 'getByEagleId', async () => storedProject());
+    t.mock.method(projects, 'readByEagleId', async () => storedProject());
     t.mock.method(documents, 'getById', async () => null);
     let written;
     t.mock.method(documents, 'upsert', async (item) => { written = item; return item; });
@@ -615,7 +615,7 @@ test('PUT /eagle/documents/:eagleId', async (t) => {
   });
 
   await t.test('read[] is the lower of the document\'s level and its project\'s', async () => {
-    t.mock.method(projects, 'getByEagleId', async () => storedProject({
+    t.mock.method(projects, 'readByEagleId', async () => storedProject({
       read: ['public', 'sysadmin', 'staff']
     }));
     t.mock.method(documents, 'getById', async () => null);
@@ -632,7 +632,7 @@ test('PUT /eagle/documents/:eagleId', async (t) => {
     assert.strictEqual(written.isPublished, true);
 
     // And the ceiling holds: a private project cannot host a public document.
-    projects.getByEagleId.mock.mockImplementation(async () => storedProject({
+    projects.readByEagleId.mock.mockImplementation(async () => storedProject({
       isPublished: false, read: ['sysadmin', 'staff']
     }));
     await documentController.upsertFromEagle({
@@ -649,7 +649,7 @@ test('PUT /eagle/documents/:eagleId', async (t) => {
   await t.test('an unpublished Eagle document still lands at level 2, not level 1', async () => {
     // The level-1 admission default is for DEMI-NATIVE creates only; applied to a push it would
     // narrow the corpus to the team arm and hide it from staff.
-    t.mock.method(projects, 'getByEagleId', async () => storedProject({
+    t.mock.method(projects, 'readByEagleId', async () => storedProject({
       isPublished: false, read: ['sysadmin', 'staff', 'demi-admin']
     }));
     t.mock.method(documents, 'getById', async () => null);
@@ -666,7 +666,7 @@ test('PUT /eagle/documents/:eagleId', async (t) => {
   });
 
   await t.test('a document Eagle marks compliance-only lands privileged-only, not sealed', async () => {
-    t.mock.method(projects, 'getByEagleId', async () => storedProject());
+    t.mock.method(projects, 'readByEagleId', async () => storedProject());
     t.mock.method(documents, 'getById', async () => null);
     let written;
     t.mock.method(documents, 'upsert', async (item) => { written = item; return item; });
@@ -682,7 +682,7 @@ test('PUT /eagle/documents/:eagleId', async (t) => {
 
   /** The read a document push stores under a project whose stored read is `projectRead`. */
   async function pushedUnder(projectRead, eagleRead) {
-    t.mock.method(projects, 'getByEagleId', async () => storedProject({ read: projectRead, isPublished: false }));
+    t.mock.method(projects, 'readByEagleId', async () => storedProject({ read: projectRead, isPublished: false }));
     t.mock.method(documents, 'getById', async () => null);
     let written;
     t.mock.method(documents, 'upsert', async (item) => { written = item; return item; });
@@ -714,7 +714,7 @@ test('PUT /eagle/documents/:eagleId', async (t) => {
   });
 
   await t.test('a document that moved project leaves no row in the old partition', async () => {
-    t.mock.method(projects, 'getByEagleId', async () => storedProject({ id: 'NEWPROJ' }));
+    t.mock.method(projects, 'readByEagleId', async () => storedProject({ id: 'NEWPROJ' }));
     t.mock.method(documents, 'getById', async () => ({
       id: DOC_EAGLE_ID, projectId: 'OLDPROJ', isPublished: true, read: ['public', 'sysadmin']
     }));
@@ -746,7 +746,7 @@ test('PUT /eagle/documents/:eagleId', async (t) => {
   });
 
   await t.test('the pushed labels resolve the List ObjectIds, and both are stored', async () => {
-    t.mock.method(projects, 'getByEagleId', async () => storedProject());
+    t.mock.method(projects, 'readByEagleId', async () => storedProject());
     t.mock.method(documents, 'getById', async () => null);
     let written;
     t.mock.method(documents, 'upsert', async (item) => { written = item; return item; });
@@ -776,7 +776,7 @@ test('PUT /eagle/documents/:eagleId', async (t) => {
   async function refusedDocument(t, stored, { notification = null, doc = eagleDocument() } = {}) {
     t.mock.method(projects, 'getByEagleId', async () => null);
     for (const read of ['readForWrite', 'readForWriteByEagleId']) t.mock.method(notifications, read, async () => notification);
-    t.mock.method(projects, 'readForWriteByEagleId', async () => stored);
+    t.mock.method(projects, 'readByEagleId', async () => stored);
     const warned = [];
     t.mock.method(logger, 'warn', (message, meta) => { warned.push(meta); });
     let upserts = 0;
@@ -845,7 +845,7 @@ test('PUT /eagle/documents/:eagleId', async (t) => {
       // Legacy row: stored ['compliance'] with no `sealedAt`.
       t.mock.method(projects, 'getByEagleId', async () => null);
       t.mock.method(notifications, 'readForWrite', async () => null);
-      t.mock.method(projects, 'readForWriteByEagleId', async () => ({
+      t.mock.method(projects, 'readByEagleId', async () => ({
         id: '207', eagleId: PROJECT_EAGLE_ID, read: ['compliance'],
         sources: { eagle: { _id: PROJECT_EAGLE_ID, read: ['compliance', 'public'] } }
       }));
@@ -867,7 +867,7 @@ test('PUT /eagle/documents/:eagleId', async (t) => {
   // Eagle's `project` reference holds either id, so resolving through `projects` alone would
   // drop every document published under a notification.
   await t.test('a document under a ProjectNotification is stored under it, ACL verbatim', async () => {
-    t.mock.method(projects, 'getByEagleId', async () => null);
+    t.mock.method(projects, 'readByEagleId', async () => null);
     t.mock.method(notifications, 'readForWrite', async () => ({
       id: NOTIFICATION_EAGLE_ID, read: ['sysadmin', 'staff']
     }));
@@ -894,7 +894,7 @@ test('PUT /eagle/documents/:eagleId', async (t) => {
   // A Track `epic_guid` that is really a notification _id lands on a project row's `eagleId`, so
   // the project answers the notification's id and its documents get the wrong partition and ACL.
   await t.test('a project row carrying the notification id does not claim the document', async () => {
-    t.mock.method(projects, 'getByEagleId', async () =>
+    t.mock.method(projects, 'readByEagleId', async () =>
       storedProject({ id: '353', eagleId: NOTIFICATION_EAGLE_ID, read: ['staff'] }));
     t.mock.method(notifications, 'readForWrite', async () =>
       ({ id: NOTIFICATION_EAGLE_ID, read: ['public', 'staff', 'sysadmin'] }));
@@ -925,8 +925,8 @@ test('PUT /eagle/documents/:eagleId', async (t) => {
   });
 
   await t.test('a push that moves an index field writes the row; a repeat of it does not', async () => {
-    t.mock.method(projects, 'getByEagleId', async () => storedProject());
-    let stored = { id: DOC_EAGLE_ID, projectId: '207', isPublished: true, read: ['public', 'sysadmin'] };
+    t.mock.method(projects, 'readByEagleId', async () => storedProject());
+    let stored ={ id: DOC_EAGLE_ID, projectId: '207', isPublished: true, read: ['public', 'sysadmin'] };
     t.mock.method(documents, 'getById', async () => structuredClone(stored));
     t.mock.method(documents, 'upsert', async (item) => { stored = item; return item; });
     const indexWrites = [];
@@ -949,7 +949,7 @@ test('PUT /eagle/documents/:eagleId', async (t) => {
   });
 
   await t.test('a body whose doc._id disagrees with the path is a 400 and no write', async () => {
-    t.mock.method(projects, 'getByEagleId', async () => { throw new Error('must not be read'); });
+    t.mock.method(projects, 'readByEagleId', async () => { throw new Error('must not be read'); });
     let upserts = 0;
     t.mock.method(documents, 'upsert', async () => { upserts++; });
 
@@ -973,7 +973,7 @@ test('PUT /eagle/documents/:eagleId — a deleted document', async (t) => {
   t.afterEach(() => t.mock.restoreAll());
 
   await t.test('the row is kept, flagged, and narrowed out of the public\'s reach', async () => {
-    t.mock.method(projects, 'getByEagleId', async () => storedProject());
+    t.mock.method(projects, 'readByEagleId', async () => storedProject());
     let written;
     t.mock.method(documents, 'getById', async () => written || {
       id: DOC_EAGLE_ID, projectId: '207', isPublished: true, read: ['staff', 'idir', 'public']
@@ -1010,7 +1010,7 @@ test('PUT /eagle/documents/:eagleId — a deleted document', async (t) => {
   await t.test('a delete of a document only idir could see still reaches the index', async () => {
     // Level 3 -> 2 moves no `isPublished` flag, and the index would otherwise keep answering idir
     // callers with a document Eagle has deleted.
-    t.mock.method(projects, 'getByEagleId', async () => storedProject());
+    t.mock.method(projects, 'readByEagleId', async () => storedProject());
     let written;
     t.mock.method(documents, 'getById', async () => written || {
       id: DOC_EAGLE_ID, projectId: '207', isPublished: false, read: ['staff', 'idir']
@@ -1035,7 +1035,7 @@ test('PUT /eagle/documents/:eagleId — a deleted document', async (t) => {
   });
 
   await t.test('an ordinary push stores the flag false and leaves read[] alone', async () => {
-    t.mock.method(projects, 'getByEagleId', async () => storedProject());
+    t.mock.method(projects, 'readByEagleId', async () => storedProject());
     t.mock.method(documents, 'getById', async () => null);
     let written;
     t.mock.method(documents, 'upsert', async (item) => { written = item; return item; });
@@ -1053,7 +1053,7 @@ test('PUT /eagle/documents/:eagleId — a deleted document', async (t) => {
   await t.test('only eagle-api sending the record again brings it back', async () => {
     // Nothing inside DEMI clears the flag. Mongo does not reuse an ObjectId, so a push under this
     // id is Eagle holding the record again — the one thing that should republish it.
-    t.mock.method(projects, 'getByEagleId', async () => storedProject());
+    t.mock.method(projects, 'readByEagleId', async () => storedProject());
     t.mock.method(documents, 'getById', async () => ({
       id: DOC_EAGLE_ID, projectId: '207', isPublished: false, read: ['staff'], isDeleted: true
     }));
@@ -1198,7 +1198,7 @@ test('an Eagle push onto a row DEMI took down or narrowed', async (t) => {
   /** Push one document under a public project onto `stored`; returns the written row. */
   async function pushDocument(stored, doc) {
     documentReadForWriteFromGet(t);
-    t.mock.method(projects, 'getByEagleId', async () => storedProject());
+    t.mock.method(projects, 'readByEagleId', async () => storedProject());
     t.mock.method(documents, 'getById', async () => structuredClone(stored));
     let written;
     t.mock.method(documents, 'upsert', async (item) => { written = item; return item; });
@@ -1376,7 +1376,6 @@ test('the mirrors through their real existence reads', async (t) => {
 test('the group and inspection mirrors say why they refused a parent', async (t) => {
   const { captureMirror, eagleGroup, eagleInspection } = require('../../helpers/eagle-mirror-fixtures');
   t.beforeEach(() => {
-    t.mock.method(projects, 'readForWriteByEagleId', async () => null);
     t.mock.method(notifications, 'readForWrite', async () => null);
     t.mock.method(logger, 'warn', () => {});
   });

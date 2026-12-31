@@ -41,7 +41,7 @@ function failFirstRemove(t) {
 test('test 11: a move whose old-copy delete fails answers 500, and the next push leaves one row', async (t) => {
   t.beforeEach(() => {
     for (const level of ['info', 'warn', 'error']) t.mock.method(logger, level, () => {});
-    t.mock.method(projects, 'getByEagleId', async () => storedProject());
+    t.mock.method(projects, 'readByEagleId', async () => storedProject());
   });
   t.afterEach(() => t.mock.restoreAll());
 

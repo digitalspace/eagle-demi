@@ -142,7 +142,7 @@ function push(doc, pushedAt = Date.now()) {
 function wireParent(t, eagleId = PROJECT_EAGLE_ID, read = PUBLIC_ACL) {
   const parent = { id: PROJECT_ID, eagleId, read };
   t.mock.method(projects, 'readForWrite', async (id) => (String(id) === PROJECT_ID ? { ...parent } : null));
-  t.mock.method(projects, 'getByEagleId', async (_access, id) => (id === eagleId ? { ...parent } : null));
+  t.mock.method(projects, 'readByEagleId', async (id) => (id === eagleId ? { ...parent } : null));
   t.mock.method(notifications, 'readForWrite', async () => null);
 }
 

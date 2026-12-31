@@ -163,7 +163,7 @@ test('an eagle push rebuilds onto the row that landed', async (t) => {
   // Same failure on the busier path: extraction state and the pending flag are carried off the
   // stored row, so a push built from a stale read writes both of them back as they were.
   t.afterEach(() => t.mock.restoreAll());
-  t.mock.method(projects, 'getByEagleId', async () => ({ ...storedProjectRow(), isPublished: true }));
+  t.mock.method(projects, 'readByEagleId', async () => ({ ...storedProjectRow(), isPublished: true }));
 
   const upserted = raceWith(t, [
     storedDocument({ _etag: ETAG_READ, parentFieldsPending: true, parentFieldsPendingAt: TOKEN }),
@@ -185,7 +185,7 @@ test('the raise a retried push leaves is minted off the row that landed', async 
   // The token must beat what is stored, known only after the re-read, so it is minted per try;
   // a shared token would let one writer's clear take down the other's flag.
   t.afterEach(() => t.mock.restoreAll());
-  t.mock.method(projects, 'getByEagleId', async () => ({ ...storedProjectRow(), isPublished: true }));
+  t.mock.method(projects, 'readByEagleId', async () => ({ ...storedProjectRow(), isPublished: true }));
 
   // Another raise landed while this push was in flight, with a token this one has to beat.
   const alreadyRaisedAt = new Date(Date.now() + 60000).toISOString();
@@ -211,7 +211,7 @@ test('an eagle push that keeps losing asks to be sent again', async (t) => {
   // eagle-api's push client (api/helpers/pushClient.js) retries only 5xx, so a 409 here would
   // drop the push silently.
   t.afterEach(() => t.mock.restoreAll());
-  t.mock.method(projects, 'getByEagleId', async () => ({ ...storedProjectRow(), isPublished: true }));
+  t.mock.method(projects, 'readByEagleId', async () => ({ ...storedProjectRow(), isPublished: true }));
 
   const upserted = raceWith(t, [storedDocument({ _etag: ETAG_READ })], Infinity);
 
@@ -226,7 +226,7 @@ test('a document push older than the one already stored is ignored', async (t) =
   // The etag does not order two pods, so the stale half of a pair can read the winner's row and
   // legitimately replace it — here, re-typing a document Eagle has already re-typed again.
   t.afterEach(() => t.mock.restoreAll());
-  t.mock.method(projects, 'getByEagleId', async () => ({ ...storedProjectRow(), isPublished: true }));
+  t.mock.method(projects, 'readByEagleId', async () => ({ ...storedProjectRow(), isPublished: true }));
   t.mock.method(logger, 'info', () => {});
 
   const indexed = [];
@@ -263,7 +263,7 @@ test('a staff PUT cannot set the push stamp', async (t) => {
 
 test('a document push one millisecond older than the stored stamp is ignored', async (t) => {
   t.afterEach(() => t.mock.restoreAll());
-  t.mock.method(projects, 'getByEagleId', async () => ({ ...storedProjectRow(), isPublished: true }));
+  t.mock.method(projects, 'readByEagleId', async () => ({ ...storedProjectRow(), isPublished: true }));
 
   const upserted = raceWith(t, [storedDocument({ _etag: ETAG_READ, eaglePushedAt: NEWER })], 0);
 
@@ -276,7 +276,7 @@ test('a document push one millisecond older than the stored stamp is ignored', a
 
 test('a document push equal to the stored stamp writes', async (t) => {
   t.afterEach(() => t.mock.restoreAll());
-  t.mock.method(projects, 'getByEagleId', async () => ({ ...storedProjectRow(), isPublished: true }));
+  t.mock.method(projects, 'readByEagleId', async () => ({ ...storedProjectRow(), isPublished: true }));
 
   const upserted = raceWith(t, [storedDocument({ _etag: ETAG_READ, eaglePushedAt: NEWER })], 0);
 
@@ -288,7 +288,7 @@ test('a document push equal to the stored stamp writes', async (t) => {
 
 test('a newer document push writes, and stores the stamp it was ordered by', async (t) => {
   t.afterEach(() => t.mock.restoreAll());
-  t.mock.method(projects, 'getByEagleId', async () => ({ ...storedProjectRow(), isPublished: true }));
+  t.mock.method(projects, 'readByEagleId', async () => ({ ...storedProjectRow(), isPublished: true }));
 
   const upserted = raceWith(t, [storedDocument({ _etag: ETAG_READ, eaglePushedAt: OLDER })], 0);
 
@@ -420,7 +420,7 @@ test('the document push finds the row whatever its ACL', async (t) => {
 
 test('a push that loses to a seal is answered as sealed, and nothing lands', async (t) => {
   t.afterEach(() => t.mock.restoreAll());
-  t.mock.method(projects, 'getByEagleId', async () => ({ ...storedProjectRow(), isPublished: true }));
+  t.mock.method(projects, 'readByEagleId', async () => ({ ...storedProjectRow(), isPublished: true }));
   const upserted = raceWith(t, [
     storedDocument({ _etag: ETAG_READ }),
     storedDocument({ _etag: ETAG_LANDED, read: [SEALED_TOKEN], isPublished: false, sealedAt: SEALED_AT })
