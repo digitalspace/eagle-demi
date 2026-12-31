@@ -11,6 +11,7 @@ const querystring = require('node:querystring');
 
 const searchController = require('../../src/controllers/search');
 const { getUpdates } = require('../../src/controllers/native/updates');
+const aiSearch = require('../../src/search/ai-search');
 const config = require('../../src/config');
 const { makeRes } = require('../../src/http/router');
 const { fakeWhereQuery } = require('../helpers/updates-store');
@@ -22,14 +23,21 @@ const row = (id, vis) => ({
   dateAdded: '2026-01-01T00:00:00.000Z', publishDate: '2026-01-02T00:00:00.000Z', ...(vis ? { vis } : {})
 });
 
-/** Cosmos holding `rows` in `updates` and nothing else; a COUNT is the number of rows its WHERE matched. */
+/**
+ * Cosmos holding `rows` in `updates` and nothing else; a COUNT is the number of rows its WHERE matched.
+ * The keyword index ranks every row.
+ */
 function store(t, rows) {
   const method = (target, name, matched) => t.mock.method(target, name, async (container, spec) => {
     if (container !== 'updates') return { items: [] };
-    const { items } = await matched(container, spec);
-    return { items: spec.query.startsWith('SELECT VALUE COUNT(1)') ? [items.length] : items };
+    // `fakeWhereQuery` knows no IN on a plain field.
+    const query = spec.query.replace(/c\.id IN \(([^)]+)\)/,
+      (_, names) => `(${names.split(', ').map(param => `c.id = ${param}`).join(' OR ')})`);
+    const { items } = await matched(container, { ...spec, query });
+    return { items: query.startsWith('SELECT VALUE COUNT(1)') ? [items.length] : items };
   });
   fakeWhereQuery({ mock: { method } }, rows);
+  t.mock.method(aiSearch, 'searchActivities', async () => ({ count: rows.length, items: rows.map(({ id }) => ({ id })) }));
 }
 
 async function call(handler, qs, user) {
@@ -67,7 +75,8 @@ const CASES = [
   { name: '/search by another field', read: legacy, qs: 'sortBy=%2Bheadline', rows: HIDES_ADDED, anonymous: BOTH },
   { name: 'GET /updates in the default order', read: native, qs: '', rows: HIDES_ADDED, anonymous: OPEN_ONLY },
   { name: 'GET /updates by publishDate, run on dateAdded', read: native, qs: 'sort=-publishDate', rows: HIDES_ADDED, anonymous: OPEN_ONLY },
-  { name: 'GET /updates by another field', read: native, qs: 'sort=headline', rows: HIDES_ADDED, anonymous: BOTH }
+  { name: 'GET /updates by another field', read: native, qs: 'sort=headline', rows: HIDES_ADDED, anonymous: BOTH },
+  { name: 'GET /updates by keyword rank', read: native, qs: 'q=update', rows: HIDES_ADDED, anonymous: BOTH }
 ];
 
 for (const { name, read, qs, backfilled = false, rows, anonymous } of CASES) {
