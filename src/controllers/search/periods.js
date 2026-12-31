@@ -66,7 +66,7 @@ async function periodList({ access, keywords, status, pageNum, pageSize, sortBy 
   const filters = await periodListFilters(access, keywords, status);
   const [rows, count] = await Promise.all([
     commentPeriodsRepo.listAll(access, { ...filters, pageNum, pageSize, sortBy }),
-    commentPeriodsRepo.countAll(access, filters)
+    commentPeriodsRepo.countAll(access, { ...filters, sortBy })
   ]);
   logger.debug('[search] CommentPeriod list', {
     rows: rows.length, count, status: filters.status || null, keywordProjects: filters.keywordProjectIds.length

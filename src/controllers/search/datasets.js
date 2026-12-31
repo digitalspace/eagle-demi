@@ -77,7 +77,7 @@ const COSMOS_DATASETS = {
     }
     const [rows, count] = await Promise.all([
       commentPeriodsRepo.listByProject(projectId, access, { pageNum, pageSize, sortBy }),
-      commentPeriodsRepo.countByProject(projectId, access)
+      commentPeriodsRepo.countByProject(projectId, access, { sortBy })
     ]);
     return { searchResults: await periodRows(access, rows), count, applied: ['project'], sortDropped };
   },
@@ -106,7 +106,7 @@ const COSMOS_DATASETS = {
     const [rows, count] = await Promise.all([
       commentsRepo.listByPeriod(periodId, access, { pageNum, pageSize, sortBy, eaoStatuses }),
       // The total for the WHOLE period under the same filter, which eagle-public pages against.
-      commentsRepo.countByPeriod(periodId, access, { eaoStatuses })
+      commentsRepo.countByPeriod(periodId, access, { sortBy, eaoStatuses })
     ]);
     return {
       searchResults: commentRows(access, rows),
@@ -148,7 +148,7 @@ const COSMOS_DATASETS = {
       updatesRepo.list(access, { ...criteria, pageNum, pageSize, sortBy }),
       // The SAME criteria as the page: a total built from a looser predicate describes rows the
       // page cannot hold, and eagle-public pages against it.
-      updatesRepo.count(access, criteria)
+      updatesRepo.count(access, { ...criteria, sortBy })
     ]);
     return {
       searchResults: await updateResults(access, rows),
@@ -187,7 +187,7 @@ const COSMOS_DATASETS = {
 
     const [rows, count] = await Promise.all([
       notificationsRepo.list(access, { ...filters, pageNum, pageSize, sortBy }),
-      notificationsRepo.count(access, filters)
+      notificationsRepo.count(access, { ...filters, sortBy })
     ]);
     return {
       searchResults: await notificationRows(access, rows),
@@ -221,7 +221,7 @@ async function listRows({ access, query, pageNum, pageSize, sortBy }, kind) {
   const opts = { ...filters, pageNum, pageSize, sortBy };
   const [rows, count] = await Promise.all([
     listsRepo.listByKind(kind, access, opts),
-    listsRepo.countByKind(kind, access, filters)
+    listsRepo.countByKind(kind, access, opts)
   ]);
   return { searchResults: cosmosRows('lists', rows, access, kind, listRow), count, applied };
 }

@@ -12,8 +12,8 @@ const { canRead, sameAccess } = require('../helpers/access-sql');
 const { DUPLICATE_ID } = require('../helpers/duplicate-id');
 const { logger } = require('../utils/logger');
 const {
-  eq, inList, selectWhere, selectFor, countWhere, orderByFrom, readPage, upsertItem, readForWriteIn, fetchAll,
-  readDemiRowByEagleId, listDemiSyncPending, RELEASABLE_PENDING
+  eq, inList, selectWhere, selectFor, countWhere, orderByFrom, orderDials, readPage, upsertItem, readForWriteIn,
+  fetchAll, readDemiRowByEagleId, listDemiSyncPending, RELEASABLE_PENDING
 } = require('./_sql');
 const { firstByIdAcross } = require('./_first-by-id');
 const { cascadeAcl } = require('../helpers/acl-cascade');
@@ -86,7 +86,7 @@ function byPeriodSpec(periodId, access, orderBy, eaoStatuses) {
   return selectWhere({
     access,
     partitionField: SCOPE_FIELD,
-    criteria: criteriaFor(periodId, eaoStatuses),
+    criteria: [...criteriaFor(periodId, eaoStatuses), ...orderDials(access, orderBy)],
     select: selectFor(CONTAINER, access, SCOPE_FIELD),
     orderBy
   });
@@ -101,8 +101,11 @@ async function listEveryByPeriod(periodId, access) {
  * The same predicate as the read. eagle-public renders this number as "N comments", so a count
  * built from a different filter would advertise the size of a set the caller cannot open.
  */
-async function countByPeriod(periodId, access, { eaoStatuses } = {}) {
-  const spec = countWhere({ access, partitionField: SCOPE_FIELD, criteria: criteriaFor(periodId, eaoStatuses) });
+async function countByPeriod(periodId, access, { sortBy, eaoStatuses } = {}) {
+  const criteria = [
+    ...criteriaFor(periodId, eaoStatuses), ...orderDials(access, orderByFrom(sortBy, SORTABLE, DEFAULT_ORDER))
+  ];
+  const spec = countWhere({ access, partitionField: SCOPE_FIELD, criteria });
   const { items } = await cosmos.query(CONTAINER, spec, { partitionKey: String(periodId) });
   return items[0] || 0;
 }

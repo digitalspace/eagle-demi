@@ -6,7 +6,7 @@
 const cosmos = require('../db/cosmos-nosql');
 const { canRead } = require('../helpers/access-sql');
 const {
-  eq, inList, selectWhere, selectFor, countWhere, pageOptions, orderByFrom, pageSlice, upsertItem,
+  eq, inList, selectWhere, selectFor, countWhere, pageOptions, orderByFrom, orderDials, pageSlice, upsertItem,
   assertFilterable, readForWriteIn, oneRowOf, fetchAll, readPage, NOT_DELETED, withCriteria, EAGLE_SYNC_PENDING
 } = require('./_sql');
 const { firstByIdAcross } = require('./_first-by-id');
@@ -22,6 +22,7 @@ const PARTITION_FIELD = 'projectId';
 /** Order keys the mirror writes on every row, so a single-property ORDER BY drops nothing. */
 const SORTABLE = ['dateStarted', 'dateCompleted', 'dateAdded'];
 const DEFAULT_ORDER = 'c.dateStarted DESC';
+const sortDials = (access, sortBy) => orderDials(access, orderByFrom(sortBy, SORTABLE, DEFAULT_ORDER));
 
 /** `listOpen` when the caller named no limit. A rail, not a registry — see `listOpen`. */
 const DEFAULT_OPEN_ROWS = 20;
@@ -106,7 +107,7 @@ function byProjectSpec(projectId, access, orderBy, criteria = []) {
   return selectWhere({
     access,
     partitionField: PARTITION_FIELD,
-    criteria: [...criteriaFor(projectId), ...criteria],
+    criteria: [...criteriaFor(projectId), ...criteria, ...orderDials(access, orderBy)],
     select: selectFor(CONTAINER, access, PARTITION_FIELD),
     orderBy
   });
@@ -224,9 +225,7 @@ function keywordCriterion(access, keywords, projectIds) {
   };
 }
 
-// A deleted period keeps its upstream `public` ACL (see `aclRowsForProject`), so `NOT_DELETED` is
-// what leaves it out of every read below, not the ACL.
-
+// A deleted period keeps its upstream `public` ACL, so only `NOT_DELETED` leaves it out of the reads below.
 /** The one WHERE every cross-partition read and count here builds on; `parentIds` keeps to those parents' periods. */
 function listCriteria(access, { status, keywords, keywordProjectIds, parentIds, now } = {}) {
   const criteria = [NOT_DELETED];
@@ -285,7 +284,7 @@ async function listAll(access, { pageNum, pageSize, sortBy, ...filters } = {}) {
   const spec = selectWhere({
     access,
     partitionField: PARTITION_FIELD,
-    criteria: listCriteria(access, filters),
+    criteria: [...listCriteria(access, filters), ...sortDials(access, sortBy)],
     select: selectFor(CONTAINER, access, PARTITION_FIELD),
     orderBy: orderByFrom(sortBy, SORTABLE, DEFAULT_ORDER)
   });
@@ -295,13 +294,14 @@ async function listAll(access, { pageNum, pageSize, sortBy, ...filters } = {}) {
   return cosmos.queryPage(CONTAINER, spec, { size, skip });
 }
 
-async function countAll(access, filters) {
-  return countMatching(access, listCriteria(access, filters));
+async function countAll(access, { sortBy, ...filters } = {}) {
+  return countMatching(access, [...listCriteria(access, filters), ...sortDials(access, sortBy)]);
 }
 
 /** The same predicate as the read, so the total cannot describe rows the page may not carry. */
-async function countByProject(projectId, access) {
-  return countMatching(access, [...criteriaFor(projectId), NOT_DELETED], { partitionKey: String(projectId) });
+async function countByProject(projectId, access, { sortBy } = {}) {
+  const criteria = [...criteriaFor(projectId), NOT_DELETED, ...sortDials(access, sortBy)];
+  return countMatching(access, criteria, { partitionKey: String(projectId) });
 }
 
 /** `listEveryByProject`'s predicate, deleted periods counted: the reconcile's truncation guard. */
