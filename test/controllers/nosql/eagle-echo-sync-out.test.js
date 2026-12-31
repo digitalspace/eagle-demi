@@ -72,7 +72,7 @@ test('an eagle-api echo keeps the sync-out state', async (t) => {
       read: ['public'], ownRead: ['public'], isPublished: true, ...structuredClone(SYNC_STATE)
     };
     documentReadForWriteFromGet(t);
-    t.mock.method(projects, 'getByEagleId', async () => storedEagleProject());
+    t.mock.method(projects, 'readByEagleId', async () => storedEagleProject());
     t.mock.method(documents, 'getById', async () => structuredClone(stored));
     let written;
     t.mock.method(documents, 'upsert', async (item) => { written = item; return item; });
@@ -121,7 +121,7 @@ test('a document echo and the row sync-out sent it from', async (t) => {
   async function mirror(rows, doc = echo) {
     t.mock.method(logger, 'info', () => {});
     t.mock.method(logger, 'warn', () => {});
-    t.mock.method(projects, 'getByEagleId', async () => storedEagleProject());
+    t.mock.method(projects, 'readByEagleId', async () => storedEagleProject());
     t.mock.method(documents, 'readForWrite', async (id) => structuredClone(rows.find(r => r.id === id) || null));
     t.mock.method(documents, 'readForWriteByEagleId', async (eagleId) =>
       structuredClone(rows.find(r => r.eagleId === eagleId) || null));

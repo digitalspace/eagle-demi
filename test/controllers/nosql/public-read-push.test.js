@@ -118,7 +118,7 @@ test('PUT /eagle/commentperiods/:eagleId', async (t) => {
   t.afterEach(() => t.mock.restoreAll());
 
   await t.test('the Eagle record is stored as a period row under its project', async () => {
-    t.mock.method(projects, 'getByEagleId', async () => storedProject());
+    t.mock.method(projects, 'readByEagleId', async () => storedProject());
 
     const { res, written } = await pushTo(
       commentPeriodController, commentPeriods, PERIOD_EAGLE_ID, eaglePeriod(), t);
@@ -154,7 +154,7 @@ test('PUT /eagle/commentperiods/:eagleId', async (t) => {
   await t.test('a period under an unpublished project is stored private', async () => {
     // Eagle publishes periods and projects independently, so this is the case that decides whether
     // an unpublished project's engagement tab is readable through this container.
-    t.mock.method(projects, 'getByEagleId', async () => storedProject(PRIVATE_ACL));
+    t.mock.method(projects, 'readByEagleId', async () => storedProject(PRIVATE_ACL));
 
     const { written } = await pushTo(
       commentPeriodController, commentPeriods, PERIOD_EAGLE_ID, eaglePeriod(), t);
@@ -165,7 +165,7 @@ test('PUT /eagle/commentperiods/:eagleId', async (t) => {
 
   await t.test('a period Eagle marks compliance-only lands privileged-only, not sealed', async () => {
     // Eagle has no sealed compartment; keeping the token would hide the row from DEMI's privileged readers too.
-    t.mock.method(projects, 'getByEagleId', async () => storedProject());
+    t.mock.method(projects, 'readByEagleId', async () => storedProject());
 
     const { written } = await pushTo(commentPeriodController, commentPeriods, PERIOD_EAGLE_ID,
       eaglePeriod({ read: ['compliance'] }), t);
@@ -181,7 +181,7 @@ test('PUT /eagle/commentperiods/:eagleId', async (t) => {
   async function refusedPeriod(t, stored, doc = eaglePeriod()) {
     t.mock.method(projects, 'getByEagleId', async () => null);
     for (const read of ['readForWrite', 'readForWriteByEagleId']) t.mock.method(notifications, read, async () => null);
-    t.mock.method(projects, 'readForWriteByEagleId', async () => stored);
+    t.mock.method(projects, 'readByEagleId', async () => stored);
     const warned = [];
     t.mock.method(logger, 'warn', (message, meta) => { warned.push({ message, meta }); });
     let upserts = 0;
@@ -235,7 +235,7 @@ test('PUT /eagle/commentperiods/:eagleId', async (t) => {
 
   // Eagle's `project` reference holds either a project or a notification id.
   await t.test('a period under a ProjectNotification is stored under it, ACL verbatim', async () => {
-    t.mock.method(projects, 'getByEagleId', async () => null);
+    t.mock.method(projects, 'readByEagleId', async () => null);
     t.mock.method(notifications, 'readForWrite', async () => ({
       id: NOTIFICATION_EAGLE_ID, read: PRIVATE_ACL
     }));
@@ -254,9 +254,9 @@ test('PUT /eagle/commentperiods/:eagleId', async (t) => {
   });
 
   // Some Track projects carry a ProjectNotification _id in `epic_guid`, copied onto `eagleId`, so
-  // `getByEagleId` answers with the Track project for a ref that names the notification.
+  // `readByEagleId` answers with the Track project for a ref that names the notification.
   await t.test('a project row carrying the notification id does not claim the period', async () => {
-    t.mock.method(projects, 'getByEagleId', async () =>
+    t.mock.method(projects, 'readByEagleId', async () =>
       ({ id: '353', eagleId: NOTIFICATION_EAGLE_ID, read: ['staff'] }));
     t.mock.method(notifications, 'readForWrite', async () =>
       ({ id: NOTIFICATION_EAGLE_ID, read: PUBLIC_ACL }));
@@ -275,7 +275,7 @@ test('PUT /eagle/commentperiods/:eagleId', async (t) => {
 
   await t.test('a period misfiled under the Track project moves out and leaves nothing behind',
     async () => {
-      t.mock.method(projects, 'getByEagleId', async () =>
+      t.mock.method(projects, 'readByEagleId', async () =>
         ({ id: '353', eagleId: NOTIFICATION_EAGLE_ID, read: ['staff'] }));
       t.mock.method(notifications, 'readForWrite', async () =>
         ({ id: NOTIFICATION_EAGLE_ID, read: PUBLIC_ACL }));
@@ -306,7 +306,7 @@ test('PUT /eagle/commentperiods/:eagleId', async (t) => {
   // asked for a write, never that the write could land. Reparenting is precisely where it could not.
   await t.test('a period that changed project moves to the new partition and leaves nothing behind',
     async () => {
-      t.mock.method(projects, 'getByEagleId', async () => storedProject());
+      t.mock.method(projects, 'readByEagleId', async () => storedProject());
       const stale = { id: PERIOD_EAGLE_ID, projectId: '208', sourceSystem: 'eagle', read: PUBLIC_ACL, _etag: '"stale"' };
       const { store } = partitionedCosmos(t, 'projectId', [stale]);
 
@@ -324,7 +324,7 @@ test('PUT /eagle/commentperiods/:eagleId', async (t) => {
   await t.test('a period that stayed put is written under the etag it was read at', async () => {
     // The reparent path drops the etag guard because there is no item to match; it must not drop
     // it for the ordinary update, or a concurrent push stops racing and starts winning silently.
-    t.mock.method(projects, 'getByEagleId', async () => storedProject());
+    t.mock.method(projects, 'readByEagleId', async () => storedProject());
     const current = { id: PERIOD_EAGLE_ID, projectId: '207', read: PUBLIC_ACL, _etag: '"v1"' };
     const { store, replaced } = partitionedCosmos(t, 'projectId', [current]);
 
@@ -345,7 +345,7 @@ test('PUT /eagle/commentperiods/:eagleId — a deleted period', async (t) => {
   t.afterEach(() => t.mock.restoreAll());
 
   await t.test('the row is kept, flagged, and narrowed out of the public\'s reach', async () => {
-    t.mock.method(projects, 'getByEagleId', async () => storedProject());
+    t.mock.method(projects, 'readByEagleId', async () => storedProject());
     stubCommentCascade(t, []);
 
     const { res, written } = await pushTo(commentPeriodController, commentPeriods,
@@ -365,7 +365,7 @@ test('PUT /eagle/commentperiods/:eagleId — a deleted period', async (t) => {
   });
 
   await t.test('its comments are narrowed with it, each capped by its own Eagle ACL', async () => {
-    t.mock.method(projects, 'getByEagleId', async () => storedProject());
+    t.mock.method(projects, 'readByEagleId', async () => storedProject());
     const writes = stubCommentCascade(t, [
       { id: 'c1', read: ['staff', 'idir', 'public'], eagleRead: PUBLIC_ACL },
       // Eagle never published this one; the cascade must not widen it on the way down either.
@@ -391,7 +391,7 @@ test('PUT /eagle/commentperiods/:eagleId — a deleted period', async (t) => {
     async () => {
       // The period's own write has already happened. A 200 here would tell the log nothing, and
       // the comments that failed are still public.
-      t.mock.method(projects, 'getByEagleId', async () => storedProject());
+      t.mock.method(projects, 'readByEagleId', async () => storedProject());
       stubCommentCascade(t, [{ id: 'c1', read: PUBLIC_ACL, eagleRead: PUBLIC_ACL }], { failed: 1 });
 
       const { res, written } = await pushTo(commentPeriodController, commentPeriods,
@@ -405,7 +405,7 @@ test('PUT /eagle/commentperiods/:eagleId — a deleted period', async (t) => {
   await t.test('only eagle-api sending the record again brings it back', async () => {
     // Nothing inside DEMI clears the flag (acl-cascade.test.js), but Mongo never reuses an
     // ObjectId, so a push of the record means Eagle holds it again.
-    t.mock.method(projects, 'getByEagleId', async () => storedProject());
+    t.mock.method(projects, 'readByEagleId', async () => storedProject());
     stubCommentCascade(t, []);
     const deleted = { id: PERIOD_EAGLE_ID, projectId: '207', read: ['staff'], isDeleted: true };
 
@@ -427,7 +427,7 @@ test('PUT /eagle/commentperiods/:eagleId — a period that changed level', async
   const storedAt = (read) => ({ id: PERIOD_EAGLE_ID, projectId: '207', read });
 
   await t.test('an unpublish narrows the comments under it', async () => {
-    t.mock.method(projects, 'getByEagleId', async () => storedProject());
+    t.mock.method(projects, 'readByEagleId', async () => storedProject());
     const writes = stubCommentCascade(t, [
       { id: 'c1', read: PUBLIC_READ, eagleRead: PUBLIC_ACL }
     ]);
@@ -448,7 +448,7 @@ test('PUT /eagle/commentperiods/:eagleId — a period that changed level', async
   });
 
   await t.test('a re-publish restores exactly the comments Eagle published', async () => {
-    t.mock.method(projects, 'getByEagleId', async () => storedProject());
+    t.mock.method(projects, 'readByEagleId', async () => storedProject());
     const writes = stubCommentCascade(t, [
       { id: 'c1', read: ['staff'], eagleRead: PUBLIC_ACL },
       // Eagle never published this one. A cascade that assigned rather than narrowed would.
@@ -471,7 +471,7 @@ test('PUT /eagle/commentperiods/:eagleId — a period that changed level', async
 
   await t.test('a move inside level 1 still narrows the comments under it', async () => {
     // `['sysadmin','project-team']` and `['sysadmin']` are both level 1, with different readers.
-    t.mock.method(projects, 'getByEagleId', async () => storedProject());
+    t.mock.method(projects, 'readByEagleId', async () => storedProject());
     const writes = stubCommentCascade(t, [
       { id: 'c1', read: ['sysadmin', 'project-team'], eagleRead: ['sysadmin', 'project-team'] }
     ]);
@@ -489,7 +489,7 @@ test('PUT /eagle/commentperiods/:eagleId — a period that changed level', async
   await t.test('a push that did not move the level costs no cascade', async () => {
     // Most pushes are an edit to the text. Re-deriving every comment on each of them is a bulk
     // patch per push for no change.
-    t.mock.method(projects, 'getByEagleId', async () => storedProject());
+    t.mock.method(projects, 'readByEagleId', async () => storedProject());
     const writes = stubCommentCascade(t, [{ id: 'c1', read: PUBLIC_READ, eagleRead: PUBLIC_ACL }]);
 
     const { res } = await pushTo(commentPeriodController, commentPeriods, PERIOD_EAGLE_ID,
@@ -502,7 +502,7 @@ test('PUT /eagle/commentperiods/:eagleId — a period that changed level', async
   await t.test('a legacy ACL that means the same level is not a change', async () => {
     // The seed wrote `['public','sysadmin','staff']`; the mirror writes ladder tokens. Both are
     // level 4, and comparing the arrays instead of the levels would cascade on every push.
-    t.mock.method(projects, 'getByEagleId', async () => storedProject());
+    t.mock.method(projects, 'readByEagleId', async () => storedProject());
     const writes = stubCommentCascade(t, [{ id: 'c1', read: PUBLIC_READ, eagleRead: PUBLIC_ACL }]);
 
     const { res } = await pushTo(commentPeriodController, commentPeriods, PERIOD_EAGLE_ID,
@@ -905,7 +905,7 @@ test('a push over a row the ACL hides replaces it under its etag', async (t) => 
   };
 
   await t.test('a comment period sealed to compliance takes the push and stays sealed', async () => {
-    t.mock.method(projects, 'getByEagleId', async () => storedProject());
+    t.mock.method(projects, 'readByEagleId', async () => storedProject());
     stubCommentCascade(t, []);
     const { store, replaced, created } = partitionedCosmos(t, 'projectId', [
       {
@@ -950,7 +950,7 @@ test('a push over a row the ACL hides replaces it under its etag', async (t) => 
 
   // Stored ['compliance'] by a push from before the strip, no `sealedAt`: not a DEMI seal.
   await t.test('a comment period an Eagle push sealed takes the pushed read', async () => {
-    t.mock.method(projects, 'getByEagleId', async () => storedProject());
+    t.mock.method(projects, 'readByEagleId', async () => storedProject());
     stubCommentCascade(t, []);
     const { store } = partitionedCosmos(t, 'projectId', [{
       id: PERIOD_EAGLE_ID, projectId: '207', read: ['compliance'], isPublished: false, _etag: '"v1"'
@@ -1021,7 +1021,7 @@ test('every mirror refuses a body whose doc._id disagrees with the path', async 
   for (const [controller, repo, eagleId, make] of cases) {
     let upserts = 0;
     t.mock.method(repo, 'upsert', async () => { upserts++; });
-    t.mock.method(projects, 'getByEagleId', async () => { throw new Error('must not be read'); });
+    t.mock.method(projects, 'readByEagleId', async () => { throw new Error('must not be read'); });
     t.mock.method(commentPeriods, 'getById', async () => { throw new Error('must not be read'); });
 
     for (const body of [{ doc: make({ _id: 'somethingelse' }) }, {}, { doc: null }]) {
@@ -1072,7 +1072,7 @@ test('the four mirror routes reject anonymous and admit eagle-api', async (t) =>
     const eagleApi = gatewayCaller(t, 'eagle-api', ['demi-service-write']);
     stubRegistry(t, [eagleApi.row]);
 
-    t.mock.method(projects, 'getByEagleId', async () => storedProject());
+    t.mock.method(projects, 'readByEagleId', async () => storedProject());
     const written = [];
     for (const repo of [commentPeriods, comments, lists, notifications]) {
       t.mock.method(repo, 'readForWrite', async () => null);
@@ -1102,7 +1102,7 @@ test('the four mirror routes reject anonymous and admit eagle-api', async (t) =>
 
 /** An Eagle period push under the project `storedProject` holds. */
 async function pushPeriod(t, doc, pushedAt) {
-  t.mock.method(projects, 'getByEagleId', async () => storedProject());
+  t.mock.method(projects, 'readByEagleId', async () => storedProject());
   const res = mockRes();
   await commentPeriodController.upsertFromEagle({
     params: { eagleId: PERIOD_EAGLE_ID }, query: {}, body: { doc, pushedAt }, user: STAFF

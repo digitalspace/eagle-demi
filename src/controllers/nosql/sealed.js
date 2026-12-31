@@ -12,8 +12,9 @@ const projects = require('../../repositories/projects');
 const chunks = require('../../repositories/chunks');
 const { settleAclWrite } = require('../../domain/documents');
 const {
-  resolveAccess, systemAccess, pageSizeFor, readForLevel, levelOfRead
+  resolveAccess, systemAccess, pageSizeFor, readForLevel, levelOfRead, isDemiSeal
 } = require('../../helpers/access-sql');
+const { ownedOutsideEagle } = require('../../ownership/document');
 const { serverError } = require('../../helpers/response');
 const aiSearch = require('../../search/ai-search');
 const { logger } = require('../../utils/logger');
@@ -31,6 +32,13 @@ const RELEASE_LEVEL = 1;
  * else, so every read of a level-0 row happens on a route that audits it.
  */
 const compartmentAccess = (req) => ({ ...resolveAccess(req), compartment: true });
+
+/**
+ * A level-0 row no Eagle push reopens: sealed here, owned by DEMI, or held at its level. Release is
+ * the only exit for all three. Any other level-0 row came from an Eagle push and is not a seal.
+ */
+const inCompartment = (doc) => Boolean(doc) && levelOfRead(doc.read) === 0 &&
+  (isDemiSeal(doc) || ownedOutsideEagle(doc) || Boolean(doc.levelHeldAt));
 
 exports.createSealed = async (req, res) => {
   try {
@@ -119,7 +127,7 @@ exports.getSealed = async (req, res) => {
 
     // A record that is not sealed is not found HERE: this route is the compartment, not a second
     // door onto the ladder.
-    if (!doc || levelOfRead(doc.read) !== 0) {
+    if (!inCompartment(doc)) {
       return res.status(404).json({ error: 'Sealed record not found' });
     }
 
@@ -142,7 +150,7 @@ exports.downloadSealed = async (req, res) => {
     const access = compartmentAccess(req);
     const doc = await documents.getById(access, req.params.id, req.query.project);
 
-    if (!doc || levelOfRead(doc.read) !== 0) {
+    if (!inCompartment(doc)) {
       return res.status(404).json({ error: 'Sealed record not found' });
     }
     const store = doc.s3Key && await storeToSign(doc.s3Key);
@@ -191,7 +199,7 @@ exports.releaseSealed = async (req, res) => {
     }
 
     const existing = await documents.getById(access, req.params.id, req.query.project);
-    if (!existing || levelOfRead(existing.read) !== 0) {
+    if (!inCompartment(existing)) {
       return res.status(404).json({ error: 'Sealed record not found' });
     }
 

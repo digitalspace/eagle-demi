@@ -205,7 +205,7 @@ test('a document write re-stamps its chunks only when a parent field moved', asy
   }
 
   await t.test('a re-typed document pushed from eagle patches its chunks', async () => {
-    t.mock.method(projects, 'getByEagleId', async () => storedProject());
+    t.mock.method(projects, 'readByEagleId', async () => storedProject());
     t.mock.method(documents, 'readForWrite', async () => storedDocument());
     t.mock.method(documents, 'upsert', async (item) => item);
     const patched = watchChunks();
@@ -225,7 +225,7 @@ test('a document write re-stamps its chunks only when a parent field moved', asy
   await t.test('a document MOVED to another project has its chunks re-stamped', async () => {
     // Chunk reads scope access on `projectId`, and chunks are partitioned by documentId, so a move
     // that stops at the document row leaves them on the old project's roles.
-    t.mock.method(projects, 'getByEagleId', async () => ({ ...storedProject(), id: '208' }));
+    t.mock.method(projects, 'readByEagleId', async () => ({ ...storedProject(), id: '208' }));
     t.mock.method(documents, 'readForWrite', async () => storedDocument());
     t.mock.method(documents, 'upsert', async (item) => item);
     t.mock.method(documents, 'deleteById', async () => ({}));
@@ -246,7 +246,7 @@ test('a document write re-stamps its chunks only when a parent field moved', asy
   await t.test('a pending flag survives a push that has nothing to do with it', async () => {
     // The push rebuilds the row from Eagle's record and upsert replaces it, so an unrelated push
     // must not clear DEMI's own pending flag.
-    t.mock.method(projects, 'getByEagleId', async () => storedProject());
+    t.mock.method(projects, 'readByEagleId', async () => storedProject());
     t.mock.method(documents, 'readForWrite', async () =>
       storedDocument({ parentFieldsPending: true, parentFieldsPendingAt: '2026-09-01T00:00:00Z' }));
     const upserted = [];
@@ -266,7 +266,7 @@ test('a document write re-stamps its chunks only when a parent field moved', asy
   await t.test('a push that only renames the document patches nothing', async () => {
     // The push fires on EVERY eagle-api write, so patching unconditionally would walk every chunk
     // of the document on every unrelated edit — ~19 rows each, against 1.1M in the container.
-    t.mock.method(projects, 'getByEagleId', async () => storedProject());
+    t.mock.method(projects, 'readByEagleId', async () => storedProject());
     t.mock.method(documents, 'readForWrite', async () => storedDocument());
     t.mock.method(documents, 'upsert', async (item) => item);
     const patched = watchChunks();
@@ -281,7 +281,7 @@ test('a document write re-stamps its chunks only when a parent field moved', asy
 
   await t.test('a document DEMI has never seen patches nothing', async () => {
     // It has no chunks yet, and the ingest that creates them stamps the fields itself.
-    t.mock.method(projects, 'getByEagleId', async () => storedProject());
+    t.mock.method(projects, 'readByEagleId', async () => storedProject());
     t.mock.method(documents, 'readForWrite', async () => null);
     t.mock.method(documents, 'upsert', async (item) => item);
     const patched = watchChunks();
@@ -297,7 +297,7 @@ test('a document write re-stamps its chunks only when a parent field moved', asy
   await t.test('a failed patch is not allowed to fail the document write', async () => {
     // The document write already landed; a stale copy only makes a filter miss chunks, never
     // shows text, so unlike the ACL patch it must not 500.
-    t.mock.method(projects, 'getByEagleId', async () => storedProject());
+    t.mock.method(projects, 'readByEagleId', async () => storedProject());
     t.mock.method(documents, 'readForWrite', async () => storedDocument());
     t.mock.method(documents, 'upsert', async (item) => item);
     t.mock.method(chunks, 'setParentFieldsForDocument', async () => {
@@ -431,7 +431,7 @@ test('with a queue configured the write enqueues instead of walking the chunks',
   await t.test('a re-typed push queues the document and returns without patching', async () => {
     // The whole point: ~6k chunks is ~60 serial Cosmos bulk calls plus 429 backoff, and
     // eagle-api's pushClient.js aborts the push at 10 s and pushes again — the same walk twice.
-    t.mock.method(projects, 'getByEagleId', async () => storedProject());
+    t.mock.method(projects, 'readByEagleId', async () => storedProject());
     t.mock.method(documents, 'readForWrite', async () => storedDocument());
     t.mock.method(documents, 'upsert', async (item) => item);
     const { messages, patched } = watchQueue();
@@ -468,7 +468,7 @@ test('with a queue configured the write enqueues instead of walking the chunks',
   await t.test('a push that moves no parent field queues nothing', async () => {
     // The push fires on EVERY eagle-api write. Queueing unconditionally would trade a slow
     // request for a queue that re-walks every document in the corpus on every unrelated edit.
-    t.mock.method(projects, 'getByEagleId', async () => storedProject());
+    t.mock.method(projects, 'readByEagleId', async () => storedProject());
     t.mock.method(documents, 'readForWrite', async () => storedDocument());
     t.mock.method(documents, 'upsert', async (item) => item);
     const { messages } = watchQueue();
@@ -484,7 +484,7 @@ test('with a queue configured the write enqueues instead of walking the chunks',
   await t.test('a queue that refuses the message does not fail the document write', async () => {
     // The document write already landed and a stale copy only misses rows; the repair is
     // `scripts/backfill-chunk-parent-fields.js --project`.
-    t.mock.method(projects, 'getByEagleId', async () => storedProject());
+    t.mock.method(projects, 'readByEagleId', async () => storedProject());
     t.mock.method(documents, 'readForWrite', async () => storedDocument());
     t.mock.method(documents, 'upsert', async (item) => item);
     watchQueue(() => { throw new Error('queue not found'); });

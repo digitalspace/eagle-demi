@@ -6717,7 +6717,9 @@ paths:
       description: >-
         The record, redacted by the field catalog like any other document read. A record that is
         not sealed answers 404 here: this route is the compartment, not a second door onto the
-        ladder. Audited as `sealed.read` — reads are audited here and nowhere else in DEMI.
+        ladder. So does a level-0 row Eagle owns with neither `sealedAt` nor a level hold: its next
+        push reopens it, so it is not a seal. Audited as `sealed.read` — reads are audited here and
+        nowhere else in DEMI.
       security:
         - ApiKeyAuth: []
         - BearerAuth: []
@@ -6749,7 +6751,8 @@ paths:
       description: >-
         The same short-lived presigned URL `GET /api/documents/{id}/download` hands out, gated the
         same way `GET /api/sealed/{id}` is: only the compartment's own access opens a level-0 row.
-        A record that is not sealed answers 404 here, same as the metadata read. Audited as
+        A record that is not sealed answers 404 here, same as the metadata read, and so does a
+        level-0 row Eagle owns with neither `sealedAt` nor a level hold. Audited as
         `sealed.download`.
       security:
         - ApiKeyAuth: []
@@ -6793,7 +6796,8 @@ paths:
         in both directions. Rewrites `read[]` to level 1 (team only), re-derives the record's chunk
         ACLs and its search-index row, and audits `sealed.release` with the case number and the
         decision. One compliance holder is enough; two-person release is a later policy toggle.
-        That audit row is the record of the release; nobody is emailed.
+        That audit row is the record of the release; nobody is emailed. A level-0 row Eagle owns
+        with neither `sealedAt` nor a level hold is not sealed and answers 404.
       security:
         - ApiKeyAuth: []
         - BearerAuth: []

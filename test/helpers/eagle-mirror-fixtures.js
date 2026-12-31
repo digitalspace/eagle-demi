@@ -511,7 +511,7 @@ async function captureMirror(t, entity, doc, {
 } = {}) {
   const { controller, repo, eagleId } = MIRRORS[entity];
 
-  t.mock.method(projects, 'getByEagleId', async () => (project === undefined ? storedProject() : project));
+  t.mock.method(projects, 'readByEagleId', async () => (project === undefined ? storedProject() : project));
   t.mock.method(commentPeriods, 'getById', async () => (period === undefined ? storedPeriod() : period));
   const defaultParent = MIRRORS[entity].parent || (() => null);
   t.mock.method(inspections, 'findParent', async () => (parent === undefined ? defaultParent() : parent));

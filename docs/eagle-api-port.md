@@ -763,7 +763,7 @@ Front Door passes the CAC write routes on test and prod, because the eagle-edge 
 
 Ownership:
 - An Eagle push or re-merge keeps the stored CAC fields. Each CAC field the row lacks takes Eagle's value once; `false` seeds, an empty string does not (`seedEagleFields` in `src/merge/project.js`).
-- A re-seed drops all three from a row that lost its Eagle id (`src/scripts/seed-nosql.js`). Its members sit under `cac:<old Eagle id>` in eagle-notify, so the row loses the CAC.
+- A re-seed drops all three from a row that lost its Eagle id (`src/seed/project-carry.js`). Its members sit under `cac:<old Eagle id>` in eagle-notify, so the row loses the CAC.
 - The fields are top-level in Eagle's Mongo model too (`helpers/models/project.js`), never in a `legislation_<year>` block, so no block strip is needed.
 - `PUT /projects/:id` ignores all three (`PUT_IGNORED_FIELDS`). A PUT setting `projectCAC` false would skip ending the members in eagle-notify, and one setting `cacEmail` would skip the email check.
 - Each CAC write queues the project for sync-out, as the extension routes do. The project consumer sends only native rows, and no CAC field. eagle-public never reads the fields on `react` (29451c1c) or `develop` (5f191b4b), and no eagle-api route writes them.
@@ -867,7 +867,10 @@ Decisions:
 - Sync-out: the project consumer PUTs an owned row that holds an `eagleId`, then calls `syncLevel`. It POSTs a DEMI-created row under a minted id once `SYNC_OUT_EAGLE_NATIVE_ENABLED` is on, and never creates a taken-over project.
 - eagle-api's PUT clears every field the body leaves out. So the sync-out body takes a field the row lacks from the current block of its Eagle copy. The body carries the `[lng, lat]` centroid mirrored rows store, because eagle-api clears a centroid the PUT leaves out.
 - A `/level` year switch on an owned row keeps Eagle's real year on the row's Eagle copy. Sync-out sees the year move and skips the row with a warn line for as long as the years differ, because Eagle's PUT cannot carry a year. A deleted owned row is not sent.
-- Existing rows get their blocks on their next Eagle push, which sends every block (`demiPush.js`). No DEMI backfill script: DEMI has no other source for the blocks, as the seed feed hoists only the current one. Until a row is re-pushed, a switch to another year is a 409 (no content), never a wrong write.
+- Existing rows get their blocks on their next Eagle push, which sends every block (`demiPush.js`). No DEMI backfill script: DEMI has no other source for the blocks, as the seed feed hoists only the current one.
+- A re-seed keeps the blocks a stored row holds and refreshes the current one from the feed (`src/seed/project-carry.js`).
+- A row DEMI does not own loses its blocks in a re-seed when its Eagle id changed. It also loses them when its Eagle project is missing from the feed, or the feed names no known legislation year. Those last two cases are logged and counted in `blocksSkipped`, and the next Eagle push restores the blocks.
+- A row seeded for the first time has no blocks. Until a row without blocks is pushed, a switch to another year is a 409 (no content), never a wrong write.
 - To fill all at once, run eagle-api `scripts/demi-repush.js --kind project --concurrency 1 --ids-file <ids> --state <state> --live --rate 60` from the eagle-api pod with `LOG_LEVEL=info`. Dry run without `--state`, `--live` and `--rate`. The docs site page `/eagle-api/runbooks/demi-re-push-and-backfill/` lists the flags and the ids to remove from the id file first.
 - Backfill state: every project is re-pushed on test (377 of 377, 0 failed) and prod (365 of 365, 0 failed). Prod leaves out 4 nameless Eagle projects DEMI never held and 1 hidden notification carrying a Track project id.
 - eagle-admin v2.5.35 or later needs DEMI prod on a tag containing 47412c65 and the prod re-push above. Prod meets both from v0.230.0. Without them, project edit pages show the load-failed toast.

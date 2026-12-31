@@ -92,7 +92,7 @@ test('a failed push is logged under its own controller name', async (t) => {
 
 test('an inspection whose cascade fails answers 500 after its push is audited', async (t) => {
   t.afterEach(() => t.mock.restoreAll());
-  t.mock.method(projects, 'getByEagleId', async () => storedProject());
+  t.mock.method(projects, 'readByEagleId', async () => storedProject());
   mirrorStore(t, [{
     container: 'inspections', id: INSPECTION_EAGLE_ID, inspection: INSPECTION_EAGLE_ID, projectId: '207', read: ['sysadmin']
   }]);

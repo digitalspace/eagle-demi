@@ -55,12 +55,11 @@ function badRefReason(ref) {
 }
 
 /**
- * How long a refusal waits to learn why before it logs `unknown`. eagle-api aborts a push at 10 s,
- * and the project classify is a cross-partition lookup that may drain many pages.
+ * How long `classify` waits to learn why before it answers `unknown`: eagle-api aborts a push at 10 s.
  */
 const CLASSIFY_TIMEOUT_MS = 2000;
 
-const TIMED_OUT = Symbol('timed out or failed');
+const TIMED_OUT = Symbol('timed out');
 
 /** The ref's Eagle id if it is a 24-hex ObjectId, else null: nothing else reaches a read or log. */
 function eagleRef(ref) {
@@ -118,25 +117,16 @@ function warnNotAdmitted(ids, reasons) {
 
 /**
  * Name why a refused parent did not admit, from its unfiltered row. Awaited before the 404, since
- * Functions may drop work after the response; a failed or timed-out read answers `unknown`.
+ * Functions may drop work after the response; a failed or timed-out read is logged and answers `unknown`.
  */
-async function classify(readRow, target) {
-  const row = await readBounded(readRow, target);
-  return row === TIMED_OUT ? 'unknown' : missReason(row, target.partitionField);
-}
-
-/**
- * `readRow` raced against `CLASSIFY_TIMEOUT_MS`; `TIMED_OUT` for a failed or timed-out read,
- * which is logged here.
- */
-async function readBounded(readRow, { eagleId, container }) {
+async function classify(readRow, { eagleId, container, partitionField }) {
   let timer;
   const timeout = new Promise((resolve) => {
     timer = setTimeout(resolve, CLASSIFY_TIMEOUT_MS, TIMED_OUT);
   });
   try {
     const row = await Promise.race([readRow(), timeout]);
-    if (row !== TIMED_OUT) return row;
+    if (row !== TIMED_OUT) return missReason(row, partitionField);
     logger.warn('[parent-admit] could not classify parent',
       { eagleId, container, error: `timed out after ${CLASSIFY_TIMEOUT_MS} ms` });
   } catch (err) {
@@ -145,7 +135,7 @@ async function readBounded(readRow, { eagleId, container }) {
   } finally {
     clearTimeout(timer);
   }
-  return TIMED_OUT;
+  return 'unknown';
 }
 
 /**
@@ -164,39 +154,39 @@ async function admitParent(ref, { childId } = {}) {
   }
 
   // Both reads always: the notification decides, so a project hit may not end the lookup early.
-  // systemAccess, else a private parent is missed and its child dropped as drift.
-  const [project, notificationById] = await Promise.all([
-    projects.getByEagleId(systemAccess(), eagleId),
+  // Unfiltered, else a hidden Track row leaves its `eagle-<id>` twin as the only row to pick.
+  const [storedProject, notificationById] = await Promise.all([
+    projects.readByEagleId(eagleId),
     notifications.readForWrite(eagleId)
   ]);
+  const project = admissible(storedProject, projects.PARTITION_FIELD);
+  const readableAsStored = project !== null && project === storedProject;
   // A DEMI-created notification is stored under its own id, so only its `eagleId` matches the ref.
-  const notificationRow = project || notificationById
+  const notificationRow = notificationById || readableAsStored
     ? notificationById
     : await notifications.readForWriteByEagleId(eagleId);
   const notification = admissible(notificationRow, notifications.SCOPE_FIELD);
 
   let parent = pickParent(project, notification);
-  if (!parent) {
-    // Accepted cost: the seed-public-reads backfill pays this read once per orphan period too.
-    const target = { eagleId, container: projects.CONTAINER, partitionField: projects.PARTITION_FIELD };
-    const stored = await readBounded(() => projects.readForWriteByEagleId(eagleId), target);
-    // The system read above filters every level-0 row, so an Eagle-sealed project is only seen here.
-    const unsealed = stored !== TIMED_OUT && stored !== asPushed(stored)
-      ? admissible(stored, target.partitionField)
-      : null;
-    if (unsealed) {
-      parent = pickParent(unsealed, null);
-      logger.warn('[parent-admit] project stored sealed by an Eagle push, admitted at its Eagle read',
-        { eagleId, ...child, projectId: parent.id });
-    } else {
-      warnNotAdmitted({ eagleId, ...child }, {
-        project: stored === TIMED_OUT ? 'unknown' : missReason(stored, target.partitionField),
-        notification: missReason(notificationRow, notifications.SCOPE_FIELD)
-      });
+  if (!parent && storedProject) {
+    // A refusal here would also refuse an unpublish or delete, leaving the copy under the twin public.
+    parent = pickParent(await projects.getByEagleId(systemAccess(), eagleId), null);
+    if (parent) {
+      logger.warn('[parent-admit] hidden project passed its children to its twin',
+        { eagleId, ...child, hiddenProjectId: String(storedProject.id), projectId: parent.id });
     }
   } else if (notification && notification !== notificationRow) {
     logger.warn('[parent-admit] notification stored sealed by an Eagle push, admitted at its Eagle read',
       { eagleId, ...child, notificationId: parent.id });
+  } else if (parent && !notification && !readableAsStored) {
+    logger.warn('[parent-admit] project stored sealed by an Eagle push, admitted at its Eagle read',
+      { eagleId, ...child, projectId: parent.id });
+  }
+  if (!parent) {
+    warnNotAdmitted({ eagleId, ...child }, {
+      project: missReason(storedProject, projects.PARTITION_FIELD),
+      notification: missReason(notificationRow, notifications.SCOPE_FIELD)
+    });
   }
   if (parent && parent.kind === 'project' && notificationRow) {
     logger.warn('[parent-admit] hidden notification passed its children to a same-id project',

@@ -14,6 +14,7 @@ import {
   routeEnv,
   routeTiles
 } from '../parity/capture.mjs';
+import { routeSignIn, signedInEnv } from './e2e-signed-in.mjs';
 import { checkActs, checkFilterBand, checkJump, checkResize } from './e2e-workplans.mjs';
 
 // One entry per screen in src/routes.tsx. /projects/901 is the fixture project.
@@ -164,36 +165,98 @@ async function check(context, base, entry, timeout) {
   return reasons;
 }
 
-/** Reasons the page scrolls sideways at `width`: the document, or the app's own scrolling <main>. */
+/** Open a FITS entry with its edited fixture and let it settle. Reasons its h1 never rendered. */
+async function openFit(page, base, entry, timeout) {
+  const reasons = [];
+  if (entry.api) {
+    const body = entry.api.edit(JSON.parse(readFileSync(path.join(FIXTURE_DIR, entry.api.file), 'utf-8')));
+    await page.route((url) => new URL(url).pathname === `/api${entry.path}`, (route) => route.fulfill({ json: body }));
+  }
+  await page.goto(new URL(entry.path, base).toString(), { waitUntil: 'domcontentloaded' });
+  await page
+    .waitForFunction((want) => [...document.querySelectorAll('h1')].some((h) => h.textContent.trim() === want), entry.h1, { timeout })
+    .catch(() => reasons.push(`h1 "${entry.h1}" never rendered`));
+  await page.waitForLoadState('networkidle', { timeout }).catch(() => {});
+  return reasons;
+}
+
+/** What scrolls sideways: the document, the app's own scrolling <main>, or `panel`. */
+const sideways = (page, panel) =>
+  page.evaluate((panel) =>
+    [document.documentElement, document.querySelector('main'), ...(panel ? document.querySelectorAll(panel) : [])]
+      .filter((el) => el && el.scrollWidth > el.clientWidth)
+      .map((el) => `${el.tagName.toLowerCase()}${el.className ? `.${el.className.split(' ').join('.')}` : ''} ${el.scrollWidth}px in ${el.clientWidth}px`),
+    panel
+  );
+
+/** Reasons the page scrolls sideways at `width`. */
 async function checkFit(context, base, entry, width, timeout) {
   const reasons = [];
   const page = await context.newPage();
   try {
     await page.setViewportSize({ width, height: 900 });
-    if (entry.api) {
-      const body = entry.api.edit(JSON.parse(readFileSync(path.join(FIXTURE_DIR, entry.api.file), 'utf-8')));
-      await page.route((url) => new URL(url).pathname === `/api${entry.path}`, (route) => route.fulfill({ json: body }));
-    }
-    await page.goto(new URL(entry.path, base).toString(), { waitUntil: 'domcontentloaded' });
-    await page
-      .waitForFunction((want) => [...document.querySelectorAll('h1')].some((h) => h.textContent.trim() === want), entry.h1, { timeout })
-      .catch(() => reasons.push(`h1 "${entry.h1}" never rendered`));
-    await page.waitForLoadState('networkidle', { timeout }).catch(() => {});
+    reasons.push(...(await openFit(page, base, entry, timeout)));
     const panel = entry.panel && width >= entry.panelFrom ? entry.panel : null;
     if (panel && !(await page.$(`${panel} tbody tr`))) reasons.push(`${panel} has no rows to measure`);
-    const wide = await page.evaluate((panel) =>
-      [document.documentElement, document.querySelector('main'), ...(panel ? document.querySelectorAll(panel) : [])]
-        .filter((el) => el && el.scrollWidth > el.clientWidth)
-        .map((el) => `${el.tagName.toLowerCase()}${el.className ? `.${el.className.split(' ').join('.')}` : ''} ${el.scrollWidth}px in ${el.clientWidth}px`),
-      panel
-    );
-    reasons.push(...wide);
+    reasons.push(...(await sideways(page, panel)));
   } catch (e) {
     reasons.push(String(e.message ?? e));
   } finally {
     await page.close();
   }
   return reasons;
+}
+
+/** Reasons a signed-in sysadmin cannot open the project's short URL form, or it scrolls the page sideways. Saves nothing. */
+async function checkEditor(context, base, signIn, timeout) {
+  const entry = FITS.find((fit) => fit.path === '/projects/901');
+  const reasons = [];
+  const logged = [];
+  const page = await context.newPage();
+  page.on('console', (msg) => (msg.type() === 'error' || /\[keycloak\]/i.test(msg.text())) && logged.push(msg.text()));
+  page.on('pageerror', (err) => logged.push(String(err.message ?? err)));
+  const bearers = [];
+  page.on('request', (request) => {
+    if (new URL(request.url()).pathname === `/api${entry.path}`) bearers.push(request.headers().authorization);
+  });
+  try {
+    reasons.push(...(await openFit(page, base, entry, timeout)));
+    if (!bearers.length || bearers.some((bearer) => bearer !== `Bearer ${signIn.accessToken}`)) {
+      reasons.push('the project read did not carry the signed-in bearer token');
+    }
+
+    await page.getByRole('button', { name: 'Edit short URL' }).click({ timeout });
+    const code = page.getByRole('textbox', { name: 'Short URL', exact: true });
+    await code.waitFor({ timeout });
+    await page.getByRole('textbox', { name: 'Points to', exact: true }).waitFor({ timeout });
+    for (const width of [390, 1440]) {
+      await page.setViewportSize({ width, height: 900 });
+      reasons.push(...(await sideways(page)).map((wide) => `at ${width}px: ${wide}`));
+    }
+
+    const save = page.getByRole('button', { name: 'Save', exact: true });
+    if (!(await save.isDisabled())) reasons.push('Save is on before anything changes');
+    await code.fill('sample-new-code');
+    if (!(await save.isEnabled())) reasons.push('Save stays off after the code changes');
+  } catch (e) {
+    reasons.push(String(e.message ?? e));
+  } finally {
+    await page.close();
+  }
+  if (logged.length) reasons.push(`console: ${logged.slice(0, 3).join(' | ')}`);
+  return [...reasons, ...signIn.problems()];
+}
+
+/** A browser context whose env.js, API, map tiles and outside reads are all answered here. `env` overrides env.js keys. */
+async function newSmokeContext(browser, setupFailures, misses, env) {
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  await routeEnv(context, setupFailures, 'app', env);
+  await routeApi(context, misses);
+  await routeTiles(context);
+  await routeDataBc(context, misses);
+  // NrptiPanel reads NRPTI's prod API straight from the browser; the smoke must not depend on it.
+  await context.route((url) => url.hostname.startsWith('nrpti-api-'), (route) => route.fulfill({ json: [{ searchResults: [] }] }));
+  return context;
 }
 
 async function main() {
@@ -212,16 +275,10 @@ async function main() {
   const chromium = await loadChromium();
   if (!chromium) process.exit(1);
   const browser = await chromium.launch({ headless: true });
-  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
 
   const setupFailures = [];
   const misses = new Set();
-  await routeEnv(context, setupFailures, 'app');
-  await routeApi(context, misses);
-  await routeTiles(context);
-  await routeDataBc(context, misses);
-  // NrptiPanel reads NRPTI's prod API straight from the browser; the smoke must not depend on it.
-  await context.route((url) => url.hostname.startsWith('nrpti-api-'), (route) => route.fulfill({ json: [{ searchResults: [] }] }));
+  const context = await newSmokeContext(browser, setupFailures, misses);
 
   let ok = 0;
   let fail = 0;
@@ -244,10 +301,15 @@ async function main() {
   report('/workplans resize with the 2018 Act minimized', await checkResize(context, args.base, args.timeout));
   report('/workplans Team filter keeps the filter band still', await checkFilterBand(context, args.base, args.timeout));
 
+  // Its own context: every check above runs with Keycloak off.
+  const signedIn = await newSmokeContext(browser, setupFailures, misses, signedInEnv(args.base));
+  const editor = await checkEditor(signedIn, args.base, await routeSignIn(signedIn), args.timeout);
+  report('/projects/901 signed in, short URL form opens', [...editor, ...setupFailures.splice(0)]);
+
   await browser.close();
   if (misses.size) console.log(`no fixture (answered {}): ${[...misses].sort().join(', ')}`);
   console.log(
-    `smoke: screens=${SCREENS.length} redirects=${REDIRECTS.length} fits=${FITS.length * FIT_WIDTHS.length} jump=1 acts=1 resize=1 filterband=1 ok=${ok} fail=${fail}`
+    `smoke: screens=${SCREENS.length} redirects=${REDIRECTS.length} fits=${FITS.length * FIT_WIDTHS.length} jump=1 acts=1 resize=1 filterband=1 editor=1 ok=${ok} fail=${fail}`
   );
   process.exit(fail > 0 ? 1 : 0);
 }

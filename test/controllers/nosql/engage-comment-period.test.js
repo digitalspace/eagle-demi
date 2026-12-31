@@ -94,8 +94,7 @@ function stage(t, {
     cascades.push({ periodId, read });
     return cascade;
   });
-  t.mock.method(projects, 'getByEagleId', async () => parent);
-  t.mock.method(projects, 'readForWriteByEagleId', async () => null);
+  t.mock.method(projects, 'readByEagleId', async () => parent);
   t.mock.method(notifications, 'readForWrite', async () => notification);
   // The repository's order: the asked partition, then any other.
   t.mock.method(commentPeriods, 'readForWriteByEngagementId', readByEngagement || (async (engagementId, projectId) => {

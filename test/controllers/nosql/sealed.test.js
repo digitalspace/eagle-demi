@@ -416,6 +416,49 @@ test('the sealed compartment routes', async (t) => {
     assert.strictEqual(released, false, 'a public row is never rewritten by the release route');
   });
 
+  await t.test('a level-0 row an Eagle push sealed is not the compartment\'s to open or release', async () => {
+    const { sealedAt: _sealedAt, ...eagleSealed } = SEALED_ROW;
+    t.mock.method(documents, 'getById', async () => ({ ...eagleSealed, sourceSystem: 'eagle' }));
+    t.mock.method(documents, 'setPublished', async () => assert.fail('a row nobody sealed must not be released'));
+    t.mock.method(storage, 'getDownloadUrl', async () => assert.fail('a row nobody sealed must not be signed'));
+
+    const req = {
+      params: { id: 's1' }, query: {}, user: COMPLIANCE,
+      body: { caseNumber: 'CE-2026-014', decision: 'released' }
+    };
+    for (const route of ['getSealed', 'downloadSealed', 'releaseSealed']) {
+      const res = mockRes();
+      await sealedController[route](req, res);
+      assert.deepStrictEqual([route, res.statusCode, res.body], [route, 404, { error: 'Sealed record not found' }]);
+    }
+    assert.strictEqual(rows.length, 0, 'the audit table names no act on a record nobody sealed');
+  });
+
+  // No push reopens either row and `PUT /documents/:id/level` refuses level 0, so release is their only exit.
+  await t.test('a level-0 row without sealedAt still releases when DEMI owns or holds it', async () => {
+    const { sealedAt: _sealedAt, ...unstamped } = SEALED_ROW;
+    const released = [];
+    t.mock.method(documents, 'setPublished', async (id, _projectId, level) => {
+      released.push([id, level]);
+      return { ...unstamped, id, read: ['team'] };
+    });
+    stubCascade(t);
+
+    for (const row of [
+      { ...unstamped, id: 'demi-owned', sourceSystem: 'demi' },
+      { ...unstamped, id: 'held', sourceSystem: 'eagle', levelHeldAt: '2026-10-01T00:00:00.000Z' }
+    ]) {
+      t.mock.method(documents, 'getById', async () => row);
+      const res = mockRes();
+      await sealedController.releaseSealed({
+        params: { id: row.id }, query: {}, user: COMPLIANCE,
+        body: { caseNumber: 'CE-2026-014', decision: 'released' }
+      }, res);
+      assert.strictEqual(res.statusCode, 200, row.id);
+    }
+    assert.deepStrictEqual(released, [['demi-owned', 1], ['held', 1]]);
+  });
+
   await t.test('release without a caseNumber is 400', async () => {
     t.mock.method(documents, 'setPublished',
       async () => assert.fail('a refused release must not write'));

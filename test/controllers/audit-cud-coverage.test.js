@@ -387,7 +387,7 @@ test('authenticated CUD audit coverage', async (t) => {
   await t.test('an Eagle document push writes one document.push', async () => {
     // A 24-hex ObjectId, as Eagle sends: the mirror admits no other shape of parent ref.
     const PROJECT_EAGLE_ID = '588511d0aaecd9001b825604';
-    t.mock.method(projects, 'getByEagleId', async () => ({
+    t.mock.method(projects, 'readByEagleId', async () => ({
       id: '207', read: ['public', 'staff', 'sysadmin'], isPublished: true
     }));
     t.mock.method(documents, 'readForWrite', async () => null);
@@ -413,7 +413,7 @@ test('authenticated CUD audit coverage', async (t) => {
   await t.test('an Eagle push onto a sealed document writes one ignored document.push', async () => {
     const { logger } = require('../../src/utils/logger');
     const { SEALED_TOKEN } = require('../../src/helpers/access-sql');
-    t.mock.method(projects, 'getByEagleId', async () => ({
+    t.mock.method(projects, 'readByEagleId', async () => ({
       id: '207', read: ['public', 'staff', 'sysadmin'], isPublished: true
     }));
     t.mock.method(documents, 'readForWrite', async () => ({
@@ -445,7 +445,7 @@ test('authenticated CUD audit coverage', async (t) => {
     async () => {
       // Stored ['compliance'] by a push from before the strip, no `sealedAt`: not a DEMI seal.
       const { SEALED_TOKEN } = require('../../src/helpers/access-sql');
-      t.mock.method(projects, 'getByEagleId', async () => ({
+      t.mock.method(projects, 'readByEagleId', async () => ({
         id: '207', read: ['public', 'staff', 'sysadmin'], isPublished: true
       }));
       t.mock.method(documents, 'readForWrite', async () => ({
@@ -711,7 +711,7 @@ test('authenticated CUD audit coverage', async (t) => {
     assert.strictEqual(created[0].ProjectId, '207');
 
     t.mock.method(documents, 'getById', async () => ({
-      id: 's1', projectId: '207', displayName: 'Warrant.pdf', read: ['compliance']
+      id: 's1', projectId: '207', displayName: 'Warrant.pdf', read: ['compliance'], sealedAt: '2026-09-01T00:00:00.000Z'
     }));
     t.mock.method(documents, 'setPublished', async () => ({ id: 's1', read: ['team'] }));
     t.mock.method(aiSearch, 'indexes', () => ({ documents: 'documents' }));
