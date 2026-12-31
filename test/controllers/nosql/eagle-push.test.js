@@ -926,7 +926,7 @@ test('PUT /eagle/documents/:eagleId', async (t) => {
 
   await t.test('a push that moves an index field writes the row; a repeat of it does not', async () => {
     t.mock.method(projects, 'readByEagleId', async () => storedProject());
-    let stored ={ id: DOC_EAGLE_ID, projectId: '207', isPublished: true, read: ['public', 'sysadmin'] };
+    let stored = { id: DOC_EAGLE_ID, projectId: '207', isPublished: true, read: ['public', 'sysadmin'] };
     t.mock.method(documents, 'getById', async () => structuredClone(stored));
     t.mock.method(documents, 'upsert', async (item) => { stored = item; return item; });
     const indexWrites = [];
