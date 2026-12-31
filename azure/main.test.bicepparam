@@ -158,9 +158,9 @@ param searchDefinitionsQueue = 'search-definitions'
 // `eagle-sync-out-client-secret` in demi-kv-test, named in optionalSecretNames above.
 param syncOutQueue = 'sync-out'
 param syncOutEagleEnabled = true
-// Test sends DEMI-native rows to eagle-api; prod stays off.
+// Test and prod send DEMI-native rows to eagle-api.
 param syncOutEagleNativeEnabled = true
-// Test sends documents to eagle-api; prod stays off.
+// Test and prod send documents to eagle-api.
 param syncOutEagleDocumentEnabled = true
 // Test sends organizations to eagle-api (409 on a duplicate _id); prod stays off.
 param syncOutEagleOrganizationEnabled = true

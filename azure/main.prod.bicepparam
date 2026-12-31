@@ -67,6 +67,8 @@ param optionalSecretNames = [
   'pdf-title-worker-api-key'
   // The edge ban policy JSON; see the Edge ban timer section below.
   'edge-ban-policy'
+  // The Keycloak client secret the Eagle sync-out consumer uses; see the Sync-out section below.
+  'eagle-sync-out-client-secret'
 ]
 
 // No sync app in prod. The prod spoke has no route table and policy forbids creating one, so the
@@ -253,24 +255,25 @@ param cosmosRuPerHourAlert = 3000000
 param searchDefinitionsQueue = ''
 
 // ── Sync-out to eagle-api ─────────────────────────────────────────────────────────────────────
-// OFF: set syncOutQueue = 'sync-out' and name `eagle-sync-out-client-secret` in optionalSecretNames
-// after test has run the cutover and demi-kv-prod holds the secret.
-param syncOutQueue = ''
-param syncOutEagleEnabled = false
-param syncOutEagleNativeEnabled = false
+// Comment periods need only the main and native switches. With projects and notifications off, a document
+// upload under one that Eagle lacks is refused (409), and a comment period under such a project fails to send.
+param syncOutQueue = 'sync-out'
+param syncOutEagleEnabled = true
+param syncOutEagleNativeEnabled = true
 param syncOutEagleDocumentEnabled = true
-// Per-kind switches stay off until test has run each kind's cutover.
 param syncOutEagleOrganizationEnabled = false
 param syncOutEagleProjectEnabled = false
 param syncOutEagleUpdateEnabled = false
 param syncOutEagleNotificationEnabled = false
 param syncOutEagleCommentEnabled = false
 param eagleProtectedApiBase = 'https://projects.eao.gov.bc.ca/api'
+// Eagle List item "Time Limit Imposition", the milestone on every ENGAGE comment period in Eagle prod.
+param eagleEngageMilestone = '5e152bc0ee4d476b56fa2175'
 param engageApiBase = 'https://epic-engage-web-prod.apps.gold.devops.gov.bc.ca/api'
 
 // ── Cost ──────────────────────────────────────────────────────────────────────────────────────
-// Monthly anomaly guard, CAD. Run rate about 17.5 CAD a day (about 530 a month, measured 2026-11-23). The 80% alert sits above the run rate.
-param budgetAmount = 700
+// Monthly anomaly guard, CAD. The 80% alert (720) sits just above the expected 646 to 716 a month.
+param budgetAmount = 900
 
 param contactEmails = [
   'Daniel.T.Truong@gov.bc.ca'

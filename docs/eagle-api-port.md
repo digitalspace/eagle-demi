@@ -62,7 +62,7 @@ Business rules measured 2026-10-14 against eagle-api `origin/develop` and eagle-
 
 A flip is live in an environment when both halves run there. F1 to F9 are live on prod with DEMI v0.388.1 and eagle-admin v2.5.46 (measured 2026-12-30).
 
-Prod sync-out is off (`syncOutEagleEnabled = false` in `azure/main.prod.bicepparam`). So on prod, project edits and other DEMI edits do not reach Eagle.
+Prod sync-out sends documents and comment periods only (`azure/main.prod.bicepparam`). So on prod, organization, project, Update, notification and comment edits in DEMI do not reach Eagle.
 
 ### Decisions
 
@@ -502,7 +502,7 @@ Decisions:
 - Eagle push onto a DEMI-owned period (`eagleOwnedOnto` in `controllers/nosql/comment-period.js`): 200, and only `eagleId`, `sources.eagle`, Eagle's staff-side fields other than `metURLAdmin`, `milestone` and `dateUpdated`, and a higher `commentIdCount` change. Fields DEMI writes stay as DEMI wrote them.
 - Before sync-out first sends a taken-over period, an Eagle publish, unpublish or delete echo applies to it and raises `syncVersion` (`takenOverUnsent`, `echoedRead`). Only eagle-api writes produce an echo. After the first send, echoes change none of them.
 - Sync-out sends the period's own level as `isPublished`. A period under a notification parent, or whose project row is gone, takes its Eagle parent id from `sources.eagle.project`.
-- Accepted gap: sends of DEMI rows need `SYNC_OUT_EAGLE_NATIVE_ENABLED`, which is `false` on prod. A taken-over or DEMI-created period stays unsent while it is off, so DEMI edits do not reach Eagle. Eagle text edits to a taken-over period stop landing on it.
+- Accepted gap: sends of DEMI rows need `SYNC_OUT_EAGLE_NATIVE_ENABLED`, which is `true` on test and prod. A taken-over or DEMI-created period stays unsent while it is off, so DEMI edits do not reach Eagle. Eagle text edits to a taken-over period stop landing on it.
 - `nextCommentId(periodId, projectId?)` in `repositories/comment-periods.js` is the atomic counter comment create calls. It is a Cosmos patch increment conditioned on `commentIdCount` being a number, else a set to 1 conditioned on it not being one, retried three times.
 - It answers the count after the increment, as eagle-api's `$inc` does.
 
@@ -539,7 +539,7 @@ Decisions:
 - Eagle push onto a DEMI-owned comment (`upsertKeepingDemiRows` in `controllers/nosql/comment.js`): 200, and only `eagleId`, `sources.eagle` and Eagle's `commentId` change. Text, status and read stay as DEMI wrote them.
 - The nightly reconcile does not count a taken-over comment as `eagleOnly`, and leaves it out of `aclMismatch`, because DEMI sets its read.
 - Accepted gap on prod: `SYNC_OUT_EAGLE_COMMENT_ENABLED` is `true` on test, so a DEMI moderation or a comment created in DEMI reaches Eagle there. On prod it is `false`, so neither reaches Eagle.
-- Attachments do not use the comment switch: a staff level move takes the attachment over, and the document kind sends it. That works on test. On prod `SYNC_OUT_EAGLE_ENABLED` is `false`, so nothing is sent.
+- Attachments do not use the comment switch: a staff level move takes the attachment over, and the document kind sends it. That works on test and prod.
 - With the switch on, the queued DEMI row PUTs over newer Eagle edits.
 
 Caller: eagle-admin `CommentService`. `add` uploads attachments to eagle-api, then creates the comment in DEMI with their ids in `documents`. `save` PUTs the comment to DEMI. DEMI moves an attachment on `PUT /documents/:id/level`, level 4 for `Published` and level 2 for `Rejected`, and writes its `eaoStatus` (see Documents).

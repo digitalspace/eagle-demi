@@ -1535,7 +1535,7 @@ changed since the last foundation run and deploys the foundation.
 | `apim-gateway-secret` | value APIM stamps as `X-Gateway-Secret`; written once through the ARM control plane, see `azure/modules/apim.bicep` | only where `deployApim` is true (both environments) | rotate |
 | `access-gate-password` | password `POST /api/gate` accepts, gating the public site | only where the site runs a curtain; not prod | renew |
 | `pdf-title-worker-api-key` | registry key the PDF title worker presents as `X-Api-Key` | only where `deployPdfTitleWorker` is true; see [PDF title worker](#pdf-title-worker) | renew; replace by hand before the key's own `expiresAt` |
-| `eagle-sync-out-client-secret` | Keycloak client secret the Eagle sync-out consumer uses | only where `syncOutQueue` is set: test | renew |
+| `eagle-sync-out-client-secret` | Keycloak client secret the Eagle sync-out consumer uses | only where `syncOutQueue` is set: test and prod | renew |
 | `core-client-secret` | Keycloak client secret of the CORE mines sync, issued by the MDS team | only where `coreSyncSchedule` is set: test | renew |
 | `edge-ban-policy` | the edge ban policy JSON, config and not a credential | only where the ban timer runs | renew |
 | `openshift-token-<env>` | ServiceAccount token the secret sync writes OpenShift Secrets with | `demi-kv-test` only; prod runs no sync | renew |
@@ -2154,7 +2154,7 @@ Everything below mails one action group, `demi-alerts-<env>`, created in
 | `demi-reconcile-drift-<env>` | `AppTraces` | 2 | The nightly reconcile line says `drift=` over 0. Prod only |
 | `demi-bulk-download-failed-<env>` | `AppTraces` | 2 | A bulk download job failed after its retries. Test only |
 | `demi-chunk-restamp-failed-<env>` | `AppTraces` | 2 | A chunk parent-field re-stamp job failed after its retries. Wherever `chunkRestampQueue` is set |
-| `demi-sync-out-failed-<env>` | `AppTraces` | 2 | A `[sync-out] job failed`, `enqueue failed` or `enqueue timed out` line, or a `[document-resend]` line with `overdue=` over 0 or `run failed`. Wherever `syncOutQueue` is set: test only |
+| `demi-sync-out-failed-<env>` | `AppTraces` | 2 | A `[sync-out] job failed`, `enqueue failed` or `enqueue timed out` line, or a `[document-resend]` line with `overdue=` over 0 or `run failed`. Wherever `syncOutQueue` is set: test and prod |
 | `demi-intake-attention-<env>` | `AppTraces` | 2 | An `[intake] attention` line with any number over 0. Checked every 15 minutes, wherever `deployDocumentIntake` is true |
 | `demi-store-sync-<env>` | `AppTraces` | 2 | No `[store-sync] pass=full` line in 26 hours; in the last 2 hours `failed`, `conflict` or `originalsRemoved` over 0, or a full pass with `deferred` over 0; or `nrsDeleted` rose between the last two full passes. A failed or deferred full pass can log a low or zero `nrsDeleted`, so the next good pass can report a rise: compare with the last `deferred=0 failed=0` pass before acting. Needs `deployStoreSyncAlert` true |
 | `demi-track-projects-poll-<env>` | `AppTraces` | 2 | No `[track-projects-poll] mode=live` line in 20 minutes, or one with `failures=` over 0, or `run failed`. Checked every 5 minutes, wherever `syncProjectsSchedule` is set |
