@@ -2313,7 +2313,7 @@ test('a re-seed carries extraction state forward', async (t) => {
 
   await t.test('the partition is read once per project, not once per batch', async () => {
     const { partitions } = await run(true);
-    assert.deepStrictEqual(partitions, ['207']);
+    assert.deepStrictEqual(partitions, ['207', `eagle-${matchedGuid}`]);
   });
 
   await t.test('a re-seed that moves a List ref re-stamps that document\'s chunks', async () => {

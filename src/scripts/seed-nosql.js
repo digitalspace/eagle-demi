@@ -649,11 +649,11 @@ async function runSeed(args, deps, summary) {
     // projectId -> (documentId -> extraction state already in Cosmos). One partition read per
     // project, not per batch: a project's documents flush more than once.
     const existingByProject = new Map();
-    // A native project's documents may sit under its stale `eagle-<id>` twin or a Track row that lost the
-    // id to it: they keep their extraction there, and the projectId change re-stamps their chunks.
-    const formerPartitionsOf = new Map((nativeRows || []).filter(row => nativeIds.has(String(row.id))).map(row => [
-      String(row.id),
-      [...(row.eagleId ? [eagleOnlyProjectId(String(row.eagleId))] : []), ...(clashTrackIds.get(String(row.id)) || [])]
+    // A Track or native project's documents may sit under its `eagle-<id>` twin, or a Track row that lost the
+    // id to a native one: they keep their extraction there, and the projectId change re-stamps their chunks.
+    const formerPartitionsOf = new Map(projects.filter(p => p.eagleId && !isEagleOnlyProjectId(p.id)).map(p => [
+      String(p.id),
+      [eagleOnlyProjectId(String(p.eagleId)), ...(clashTrackIds.get(String(p.id)) || [])]
     ]));
     // The same for documents an earlier seed filed under a DEMI-created notification's Eagle id.
     sent.forEach((id, eagleId) => formerPartitionsOf.set(id, [eagleId]));
@@ -661,12 +661,12 @@ async function runSeed(args, deps, summary) {
       if (!cosmosReady) return null;
       if (!existingByProject.has(projectId)) {
         const rows = [];
-        for (const partition of [...(formerPartitionsOf.get(String(projectId)) || []), projectId]) {
+        for (const partition of [...(formerPartitionsOf.get(String(projectId)) || []), projectId].reverse()) {
           const read = await repos.documents.extractionRowsForProject(access, partition);
           // Only the project's own rows sit where the upsert lands, so only their `_etag` can guard it.
-          rows.push(...(partition === projectId ? read : read.map(({ _etag, ...row }) => row)));
+          rows.unshift(...(partition === projectId ? read : read.map(({ _etag, ...row }) => row)));
         }
-        // Later partitions win, so the project's own row beats a former one.
+        // The project's own rows: read first, so a write during the other reads trips the guard; put last, so they win.
         existingByProject.set(projectId, new Map(rows.map(r => [String(r.id), r])));
       }
       return existingByProject.get(projectId);

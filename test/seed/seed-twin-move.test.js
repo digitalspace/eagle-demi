@@ -7,7 +7,7 @@ process.env.NODE_ENV = 'test';
 const test = require('node:test');
 const assert = require('node:assert');
 
-const { seed } = require('../../src/scripts/seed-nosql');
+const { seed, FLUSH_THRESHOLD } = require('../../src/scripts/seed-nosql');
 const documentsRepo = require('../../src/repositories/documents');
 const { NOW, stubSources, makeRepos, matchedGuid, eagleDoc } = require('../helpers/seed-fixtures');
 
@@ -18,25 +18,32 @@ const storedDoc = (projectId, title) => ({
   id: 'doc1', projectId, _etag: `etag-${projectId}`, contentExtracted: true, pdfTitle: { title }
 });
 
-/** Seeds one Eagle document of the matched project over the stored rows, given per partition. */
-async function seedOver(storedByPartition) {
+/** Seeds pages of the matched project's Eagle documents over the stored rows, given per partition. */
+async function seedOver(storedByPartition, pages = [['doc1']]) {
   const { written, repos } = makeRepos();
-  repos.documents.extractionRowsForProject = async (_access, projectId) => storedByPartition[projectId] || [];
+  const partitionsRead = [];
+  repos.documents.extractionRowsForProject = async (_access, projectId) => {
+    partitionsRead.push(projectId);
+    return storedByPartition[projectId] || [];
+  };
   repos.documents.pendingRaiseOps = documentsRepo.pendingRaiseOps;
   repos.documents.setParentFieldsPending = async () => ({ status: 'cleared', pendingAt: null });
   const sources = {
     ...stubSources,
     streamEagleDocuments: async (onPage) => {
       // Eagle knows nothing of the extraction, so a kept flag can only come from the stored row.
-      await onPage([{ ...eagleDoc('doc1', matchedGuid), contentExtracted: undefined }], 1, 1);
-      return { count: 1, total: 1 };
+      const total = pages.flat().length;
+      for (const ids of pages) {
+        await onPage(ids.map(id => ({ ...eagleDoc(id, matchedGuid), contentExtracted: undefined })), total, total);
+      }
+      return { count: total, total };
     }
   };
   const summary = await seed(['--live', '--only', 'projects,documents'],
     { sources, repos, now: NOW, cosmosReady: true });
   assert.deepStrictEqual(summary.failures, []);
   const [[partition, [doc]]] = written.documents;
-  return { partition, doc, reStamped: written.reStamped };
+  return { partition, doc, reStamped: written.reStamped, partitionsRead, batches: written.documents.length };
 }
 
 test('a document moved from the eagle-<id> partition to a first-seeded Track row keeps its stored state', async () => {
@@ -56,4 +63,13 @@ test('the Track row\'s own copy of a document wins over the one left in the eagl
 
   assert.deepStrictEqual(doc.pdfTitle, { title: 'Track title' });
   assert.deepStrictEqual(reStamped, [], 'its chunks already carry the Track id');
+});
+
+test('a project written in several batches has each of its partitions read once, its own first', async () => {
+  const page = (name) => Array.from({ length: FLUSH_THRESHOLD }, (_, i) => `${name}${i}`);
+
+  const { partitionsRead, batches } = await seedOver({}, [page('a'), page('b')]);
+
+  assert.strictEqual(batches, 2);
+  assert.deepStrictEqual(partitionsRead, [TRACK_ROW, TWIN]);
 });
